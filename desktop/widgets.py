@@ -162,14 +162,6 @@ def apps():
     return sorted(found, key=str.casefold)
 
 
-BINDINGS = {
-    "Ctrl + Space": (2, (17, 32)),
-    "Ctrl + Shift + Space": (6, (17, 16, 32)),
-    "Alt + Space": (1, (18, 32)),
-    "Ctrl + Alt + F": (3, (17, 18, 70)),
-}
-
-
 class Display(QComboBox):
     def __init__(self):
         super().__init__()

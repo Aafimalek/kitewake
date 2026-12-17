@@ -17,6 +17,7 @@ import win32con
 import win32file
 from engine import DEMO, SPEECH, Config, Desktop, Request, input_devices, keys, worker_path
 from history import show_history
+from hotkeys import Hotkeys
 from identity import VERSION
 from ink import Ink
 from library import Library
@@ -41,7 +42,7 @@ from PySide6.QtWidgets import (
 )
 from settings import Settings
 from tray import Tray
-from widgets import BINDINGS, STYLE, Buddy, Display, Target, button, icon, kite, note, theme
+from widgets import STYLE, Buddy, Display, Target, button, icon, kite, note, theme
 
 from freefall.audio.stt import make_stt
 from freefall.providers._http import aclose_all
@@ -165,6 +166,7 @@ MODES = {
     "background": "Works inside one app. Your pointer stays put.",
     "drive": "Controls your mouse and keyboard after you approve.",
 }
+TALK = 1
 
 
 class Panel(QWidget):
@@ -174,7 +176,8 @@ class Panel(QWidget):
         self.job = None
         self.questions = []  # nested: a new request can arrive while an older box is open
         self.restore_after_drive = False
-        self.quitting = self.hot = self.registered = False
+        self.quitting = False
+        self.hotkeys = Hotkeys(self)
         self.library = Library()
         if not testing:
             self.library.load()
@@ -382,19 +385,14 @@ class Panel(QWidget):
         self.planner = DEMO if self.testing else self.prefs["model"]
         self.speech = SPEECH[0] if self.planner == DEMO else self.prefs["speech"]
         self.decision = self.prefs["decision"]
-        if self.registered:
-            ctypes.windll.user32.UnregisterHotKey(ctypes.c_void_p(self.winId()), 1)
-            self.registered = False
+        self.hotkeys.unregister(TALK)
         msg = "Hold the mic"
         if not self.testing and self.prefs["hotkey"]:
             binding = self.prefs["binding"]
-            modifiers, self.hotkeys = BINDINGS.get(binding, BINDINGS["Ctrl + Space"])
-            self.registered = bool(
-                ctypes.windll.user32.RegisterHotKey(
-                    ctypes.c_void_p(self.winId()), 1, 0x4000 | modifiers, self.hotkeys[-1]
-                )
-            )
-            msg = "Hold " + binding if self.registered else "Shortcut busy • Hold the mic"
+            if self.hotkeys.register(TALK, binding, self.push_to_talk):
+                msg = "Hold " + binding
+            else:
+                msg = "Shortcut busy • Hold the mic"
         self.voice.setText(msg + "  ·  " + self.speech)
         self.mic.setToolTip(self.voice.text())
         demo = self.planner == DEMO
@@ -417,27 +415,18 @@ class Panel(QWidget):
         self.busy(False)
 
     def nativeEvent(self, kind, address):
-        msg = wintypes.MSG.from_address(int(address))
-        if (
-            msg.message == 0x312
-            and msg.wParam == 1
-            and self.registered
-            and not self.job
-            and not QApplication.activeModalWidget()
-        ):
-            self.hot = True
-            self.reveal()
-            self.talk()
-            self.poll_hotkey()
+        if self.hotkeys.handle(wintypes.MSG.from_address(int(address))):
             return True, 0
         return super().nativeEvent(kind, address)
 
-    def poll_hotkey(self):
-        if self.hot and self.job and self.job.speech:
-            if all(ctypes.windll.user32.GetAsyncKeyState(k) & 0x8000 for k in self.hotkeys):
-                QTimer.singleShot(40, self.poll_hotkey)
-            else:
-                self.release()
+    def push_to_talk(self):
+        if self.job or QApplication.activeModalWidget():
+            return False
+        self.reveal()
+        self.talk()
+        job = self.job
+        self.hotkeys.hold(TALK, lambda: self.job is job and job.speech, self.release)
+        return True
 
     def configure(self, setup=False):
         if self.job:
@@ -719,7 +708,6 @@ class Panel(QWidget):
             self.erase()
         for box in self.questions:
             box.reject()
-        self.hot = False
         self.busy(False)
         self.status.setText("●  " + job.result)
         if job.result == "Failed":

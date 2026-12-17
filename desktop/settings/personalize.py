@@ -1,8 +1,9 @@
 """Appearance, the push-to-talk shortcut, Guide ink, the companion, Drive and saved history."""
 
+from hotkeys import BINDINGS
 from PySide6.QtWidgets import QCheckBox
 from settings.form import PrefCheck, PrefCombo, Tab
-from widgets import BINDINGS, note
+from widgets import note
 
 
 class Personalize(Tab):
