@@ -1,6 +1,7 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use crate::frames::LumaGrid;
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -14,6 +15,10 @@ pub struct Frame {
     /// The process the pixels came from: Some(binding) for a Private-mode
     /// frame built only from that process's windows, None for full screen.
     pub owner: Option<TargetBinding>,
+    /// The frame's luma grid, sampled from the pixels that were encoded
+    /// (after masking and scaling). None: this backend does not sample one,
+    /// and the session cannot tell where the screen changed.
+    pub luma: Option<LumaGrid>,
 }
 
 pub trait Capture {
@@ -39,6 +44,11 @@ pub enum AxAction {
     Focus,
     Insert(String),
 }
+
+/// `Accessibility::act`'s error for a press on an element that offers no
+/// action to press it with. The session then clicks the element's centre,
+/// checked like any click. No other refusal ever turns into a click.
+pub const NO_PRESS_ACTION: &str = "bad_command: element has no press action";
 
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame

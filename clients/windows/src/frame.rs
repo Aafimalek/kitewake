@@ -35,6 +35,15 @@ pub fn has_pixels(width: i32, height: i32) -> bool {
 }
 
 impl Bgra {
+    /// The luma grid the session compares frames with (stale targets).
+    pub fn luma(&self) -> freefall_client_core::frames::LumaGrid {
+        let row = self.width as usize * 4;
+        freefall_client_core::frames::LumaGrid::sample(self.width, self.height, |x, y| {
+            let o = y as usize * row + x as usize * 4;
+            [self.data[o + 2], self.data[o + 1], self.data[o]]
+        })
+    }
+
     pub fn black(width: u32, height: u32) -> Bgra {
         let mut data = vec![0u8; width as usize * height as usize * 4];
         for px in data.chunks_exact_mut(4) {
@@ -230,6 +239,22 @@ pub fn capture_unavailable(session: Option<u32>, supported: Result<bool, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_luma_grid_reads_bgra_pixels_as_the_picture_they_show() {
+        use freefall_client_core::frames::LumaGrid;
+        // Red on the left half, blue on the right, as BGRA bytes.
+        let (w, h) = (300u32, 200u32);
+        let mut img = Bgra::black(w, h);
+        for (i, px) in img.data.chunks_exact_mut(4).enumerate() {
+            let left = (i as u32 % w) < w / 2;
+            px.copy_from_slice(if left { &[0, 0, 255, 255] } else { &[255, 0, 0, 255] });
+        }
+        let picture = LumaGrid::sample(w, h, |x, _| if x < w / 2 { [255, 0, 0] } else { [0, 0, 255] });
+        assert_eq!(img.luma(), picture);
+        let swapped = LumaGrid::sample(w, h, |x, _| if x < w / 2 { [0, 0, 255] } else { [255, 0, 0] });
+        assert_ne!(img.luma(), swapped, "red and blue are not mixed up");
+    }
 
     #[test]
     fn capture_in_session_zero_names_the_session_not_the_windows_version() {

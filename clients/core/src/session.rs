@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
-use crate::lines::{self, Line};
+use crate::backend::{AxAction, Backends, NO_PRESS_ACTION};
+use crate::frames::{ChangeGate, FrameHistory, SentFrame};
+use crate::lines::{self, Button, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
 use crate::plan::{self, Mapping};
@@ -111,10 +112,50 @@ fn interrupted(cmd_id: String, at: f64) -> CommandResult {
     }
 }
 
+/// What names an element apart from where it is: its role, names and
+/// automation id.
+fn identity(e: &AxElement) -> (&str, Option<&str>, Option<&str>, Option<&str>, Option<&str>) {
+    (
+        e.role.as_str(),
+        e.title.as_deref(),
+        e.label.as_deref(),
+        e.placeholder.as_deref(),
+        e.id.as_deref(),
+    )
+}
+
+fn same_frame(a: &AxElement, b: &AxElement) -> bool {
+    (a.x - b.x).abs() <= 1 && (a.y - b.y).abs() <= 1 && (a.w - b.w).abs() <= 1 && (a.h - b.h).abs() <= 1
+}
+
+/// The element `el` of the model's `table` after it moved: the one element
+/// of `now` with its identity, in a dialog with the same text (the safety
+/// gate judged the line with that text: an "OK" of another dialog is
+/// another button). None when it has no name and no automation id (a role
+/// alone names nothing), when the model's table already held another
+/// element like it, or when `now` holds none or several.
+fn refind<'a>(el: &AxElement, table: &[AxElement], now: &'a [AxElement]) -> Option<&'a AxElement> {
+    let (_, title, label, placeholder, id) = identity(el);
+    if [title, label, placeholder, id].iter().all(Option::is_none) {
+        return None;
+    }
+    let like_el = |e: &&AxElement| identity(e) == identity(el) && e.dialog == el.dialog;
+    if table.iter().filter(like_el).count() != 1 {
+        return None;
+    }
+    let mut like = now.iter().filter(like_el);
+    match (like.next(), like.next()) {
+        (Some(e), None) => Some(e),
+        _ => None,
+    }
+}
+
+/// The session clock: seconds since the session began.
+pub type Clock = Box<dyn Fn() -> f64>;
+
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
-const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
 const POINTER_REFUSAL_HINT: &str =
@@ -152,11 +193,13 @@ pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
     b: Backends,
-    started: Instant,
+    /// The session clock in seconds (`now`).
+    clock: Clock,
     ids: u64,
     pub session: Option<String>,
     seq: u32,
-    frames: VecDeque<(u32, Mapping)>,
+    frames: FrameHistory,
+    gate: ChangeGate,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
@@ -191,11 +234,15 @@ impl<T: Transport> Client<T> {
             cfg,
             t,
             b,
-            started: Instant::now(),
+            clock: {
+                let started = Instant::now();
+                Box::new(move || started.elapsed().as_secs_f64())
+            },
             ids: 0,
             session: None,
             seq: 0,
-            frames: VecDeque::new(),
+            frames: FrameHistory::default(),
+            gate: ChangeGate::default(),
             guard,
             tables: VecDeque::new(),
             last_table: None,
@@ -216,7 +263,13 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn now(&self) -> f64 {
-        self.started.elapsed().as_secs_f64()
+        (self.clock)()
+    }
+
+    /// Replace the session clock (seconds since the session began), as
+    /// tests do to age a frame without waiting.
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
     }
 
     pub fn stopped(&self) -> bool {
@@ -367,16 +420,16 @@ impl<T: Transport> Client<T> {
             captured: Some(captured),
         };
         self.send(ev::FRAME_META, &meta)?;
-        self.frames.push_back((
+        let changed = self.gate.feed(frame.luma, plan.region);
+        self.frames.push(SentFrame {
             seq,
-            Mapping {
+            map: Mapping {
                 region: plan.region,
                 frame: size,
             },
-        ));
-        while self.frames.len() > KEEP_FRAMES {
-            self.frames.pop_front();
-        }
+            at: captured,
+            changed,
+        });
         if let Some(target) = self.binding() {
             self.send_table(target, seq, plan.region, size)?;
         }
@@ -485,7 +538,7 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+                let (elements, frame) = match (self.binding(), self.frames.latest().map(|f| f.map)) {
                     (Some(target), Some(m)) => {
                         let tree = self.b.ax.tree(target, m.region, m.frame)?;
                         (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
@@ -591,19 +644,24 @@ impl<T: Transport> Client<T> {
             return self.open(target);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
-        let mapping = self
-            .frames
-            .iter()
-            .find(|(s, _)| *s == seq)
-            .map(|(_, m)| *m)
-            .ok_or("no_frame_mapping")?;
+        let mapping = self.frames.get(seq).ok_or("no_frame_mapping")?.map;
+        // The screen changed near the point since an old frame: the model
+        // aimed at something that may have moved (macOS `FrameHistory`).
+        if self.frames.is_stale(seq, self.now(), &line.points()) {
+            return Err("stale_target".into());
+        }
         let events = plan::plan(&line, &mapping)?;
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
-            Ok(via) => Ok(json!({ "via": via })),
+        self.post(&c.cmd_id, &events).map(|via| json!({ "via": via }))
+    }
+
+    /// Post planned events in drive or background mode.
+    fn post(&mut self, cmd_id: &str, events: &[plan::PlannedEvent]) -> Result<&'static str, String> {
+        match self.b.input.post(events, self.cfg.mode, self.binding()) {
+            Ok(via) => Ok(via),
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
                 // the agent still holds before reporting the failure.
@@ -614,10 +672,10 @@ impl<T: Transport> Client<T> {
                 if self.cfg.platform.as_deref() == Some("windows")
                     && self.cfg.mode == Mode::Background
                     && e == "off_target_window"
-                    && let Some(hint) = refusal_hint(&events)
+                    && let Some(hint) = refusal_hint(events)
                 {
                     self.refusals.push(InputRefusal {
-                        cmd_id: c.cmd_id.clone(),
+                        cmd_id: cmd_id.to_string(),
                         hint,
                     });
                 }
@@ -712,29 +770,15 @@ impl<T: Transport> Client<T> {
         }
         let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
         let el = table.iter().find(|e| e.n == Some(n)).cloned().ok_or("stale_target")?;
-        // Re-read: the element must still be there with the same role, name and frame.
-        let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        // Re-read: the element must still be there with the same role, name
+        // and frame, or have moved with nothing else that could be it.
+        let m = self.frames.latest().map(|f| f.map).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
-        let same = |e: &AxElement| {
-            e.role == el.role
-                && (
-                    e.title.as_ref(),
-                    e.label.as_ref(),
-                    e.placeholder.as_ref(),
-                    e.id.as_ref(),
-                ) == (
-                    el.title.as_ref(),
-                    el.label.as_ref(),
-                    el.placeholder.as_ref(),
-                    el.id.as_ref(),
-                )
-                && (e.x - el.x).abs() <= 1
-                && (e.y - el.y).abs() <= 1
-                && (e.w - el.w).abs() <= 1
-                && (e.h - el.h).abs() <= 1
+        let current = match now.iter().find(|e| identity(e) == identity(&el) && same_frame(e, &el)) {
+            Some(e) => e.clone(),
+            None => refind(&el, table, &now).ok_or("stale_target")?.clone(),
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
@@ -767,7 +811,22 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
-        let via = self.b.ax.act(target, &current, &action)?;
+        let via = match self.b.ax.act(target, &current, &action) {
+            // Nothing to press it with: click its centre (the macOS
+            // client's fallback), through the input backend's checks for
+            // any click (Private mode: on the target, not covered).
+            Err(e) if e == NO_PRESS_ACTION && action == AxAction::Press => {
+                let centre = Line::Click {
+                    x: current.x + current.w / 2,
+                    y: current.y + current.h / 2,
+                    button: Button::Left,
+                    count: 1,
+                };
+                let events = plan::plan(&centre, &m)?;
+                self.post(&c.cmd_id, &events)?
+            }
+            other => other?,
+        };
         Ok(json!({ "via": via, "element": read_back }))
     }
 

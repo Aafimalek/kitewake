@@ -72,6 +72,20 @@ A drag goes out as the macOS app posts it: press, a 50 ms pause, eight steps
 along the line 12 ms apart, release. In Private mode every step must be on
 the target. Background mode posts only the press and the release.
 
+Each sent frame carries a 256 x 160 luma grid sampled after masking and
+scaling, and the session keeps where each frame changed since the one before
+(core `frames.rs`, the macOS `FrameGate`). A pixel command written against a
+frame older than 1.5 s is refused with `stale_target` when a later frame
+changed within 48 px of its point, or of either end of a drag. The brain then
+waits for a fresh frame and plans again.
+
+An element line re-reads the element first. When it moved and exactly one
+element has its role, names, automation id and dialog text, and the table
+the model saw held only one such element, the line acts on it. An element with no name and
+no automation id, or with look-alikes, stays `stale_target`. `press #N` on an
+element with no UI Automation action to press it clicks its centre instead,
+through the same on-target checks as any click.
+
 Esc twice may not reach Freefall while a window running as administrator
 has focus: Windows does not pass input meant for an elevated window to a
 non-elevated process's hooks. Click a normal window first, or close the

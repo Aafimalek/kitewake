@@ -103,14 +103,15 @@ impl Line {
             Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
         )
     }
-    /// The frame-pixel point a pointer line acts on (first point for drag).
-    pub fn point(&self) -> Option<(i64, i64)> {
+    /// The frame pixels a pointer line acts on: both ends of a drag, one
+    /// point for the others, none for a line without a point.
+    pub fn points(&self) -> Vec<(i64, i64)> {
         match *self {
             Line::Move { x, y } | Line::Click { x, y, .. } | Line::Double { x, y } | Line::Scroll { x, y, .. } => {
-                Some((x, y))
+                vec![(x, y)]
             }
-            Line::Drag { x1, y1, .. } => Some((x1, y1)),
-            _ => None,
+            Line::Drag { x1, y1, x2, y2 } => vec![(x1, y1), (x2, y2)],
+            _ => Vec::new(),
         }
     }
     pub fn posts_input(&self) -> bool {
@@ -405,7 +406,9 @@ mod tests {
             parse(r#"say "This is a dry run.""#).unwrap(),
             Line::NoInput { verb: "say".into() }
         );
-        assert_eq!(parse("drag 1 2 3 4").unwrap().point(), Some((1, 2)));
+        assert_eq!(parse("drag 1 2 3 4").unwrap().points(), [(1, 2), (3, 4)]);
+        assert_eq!(parse("click 5 6").unwrap().points(), [(5, 6)]);
+        assert!(parse("press a").unwrap().points().is_empty());
         assert_eq!(parse("hold Control").unwrap(), Line::Hold { key: "control".into() });
         assert_eq!(
             parse("hold mouse").unwrap(),

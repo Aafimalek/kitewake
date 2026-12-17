@@ -249,14 +249,15 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     assert_eq!(h.acted.borrow().len(), 2);
     assert!(h.posted.borrow().iter().all(|(m, _)| *m == Mode::Background));
 
-    // The element moved: the old table no longer holds.
+    // The element moved and nothing else is like it: it is found again.
     h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];
     let r = command(
         &mut brain,
         &mut c,
         json!([{"cmd_id": "c6", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)}]),
     );
-    assert_eq!(r[0]["error"], json!("stale_target"));
+    assert_eq!(r[0]["observed"]["via"], json!("ax-press"), "{r:?}");
+    assert_eq!(h.acted.borrow().last().unwrap().0, "Search");
     // Queries answer with the target's elements only.
     brain.say("ax.query", json!({"query_id": "q1"}));
     c.pump(T).unwrap();
@@ -264,6 +265,196 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     assert_eq!(res["app"], json!("FixtureApp"));
     assert_eq!(res["elements"].as_array().unwrap().len(), 2);
     assert!(h.ax_reads.borrow().iter().all(|b| *b == APP));
+}
+
+/// A Background session on the fixture app with `tree`, one frame sent;
+/// returns the element numbers by title.
+fn element_session(tree: Vec<AxNode>) -> (Client<MemTransport>, Brain, FakeHandles, Vec<(String, u64)>) {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    h.tree.borrow_mut().extend(tree);
+    assert!(c.capture_once().unwrap());
+    brain.expect("media");
+    brain.expect("media.frame.meta");
+    let table = brain.expect("ax.elements");
+    let numbers = table["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["title"].as_str().unwrap_or("").to_string(), e["n"].as_u64().unwrap()))
+        .collect();
+    (c, brain, h, numbers)
+}
+
+fn press(n: u64) -> Value {
+    json!({"cmd_id": format!("p{n}"), "line": format!("press #{n}"), "frame_seq": 1, "mode": "background",
+           "element": {"table": "t1", "n": n}})
+}
+
+#[test]
+fn a_moved_element_is_found_again_only_when_nothing_else_could_be_it() {
+    let unnamed = AxNode {
+        title: None,
+        ..button("", [100, 600, 40, 40], true)
+    };
+    let tree = vec![
+        button("Save", [600, 300, 80, 30], true),
+        button("Copy", [100, 100, 80, 30], true),
+        button("Copy", [300, 100, 80, 30], true),
+        unnamed,
+    ];
+    let (mut c, mut brain, h, numbers) = element_session(tree);
+    let n = |title: &str, i: usize| numbers.iter().filter(|(t, _)| t == title).nth(i).unwrap().1;
+    // Everything moves 40 px down.
+    for node in h.tree.borrow_mut().iter_mut() {
+        node.rect[1] += 40;
+    }
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([press(n("Save", 0)), press(n("Copy", 0)), press(n("", 0))]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("ax-press"), "one Save: {r:?}");
+    assert_eq!(r[1]["error"], json!("stale_target"), "the model saw two Copy buttons");
+    assert_eq!(r[2]["error"], json!("stale_target"), "a role alone names nothing");
+    // A second Save appears: the moved one could be either.
+    h.tree.borrow_mut().push(button("Save", [900, 500, 80, 30], true));
+    let r = command(&mut brain, &mut c, json!([press(n("Save", 0))]));
+    assert_eq!(r[0]["error"], json!("stale_target"));
+    assert_eq!(
+        h.acted.borrow().iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+        ["Save"]
+    );
+}
+
+#[test]
+fn a_moved_button_is_never_found_again_in_another_dialog() {
+    let dialog = |text: &str, ok: [i64; 4]| AxNode {
+        role: "window".into(),
+        title: Some(text.into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [0, 0, 1280, 800],
+        dialog: true,
+        children: vec![button("OK", ok, true)],
+        ..Default::default()
+    };
+    let (mut c, mut brain, h, numbers) = element_session(vec![dialog("Delete all files?", [600, 300, 80, 30])]);
+    let ok = numbers.iter().find(|(t, _)| t == "OK").unwrap().1;
+    // That dialog closed and another opened, with its own OK elsewhere.
+    *h.tree.borrow_mut() = vec![dialog("Keep the files?", [600, 400, 80, 30])];
+    let r = command(&mut brain, &mut c, json!([press(ok)]));
+    assert_eq!(r[0]["error"], json!("stale_target"), "{r:?}");
+    // The same dialog, its OK moved: found again.
+    *h.tree.borrow_mut() = vec![dialog("Delete all files?", [600, 400, 80, 30])];
+    let r = command(&mut brain, &mut c, json!([press(ok)]));
+    assert_eq!(r[0]["observed"]["via"], json!("ax-press"), "{r:?}");
+}
+
+#[test]
+fn an_element_with_nothing_to_press_is_clicked_at_its_centre() {
+    let (mut c, mut brain, h, numbers) = element_session(vec![
+        button("Icon", [600, 300, 80, 30], true),
+        button("Off", [100, 100, 80, 30], false),
+    ]);
+    h.no_press.borrow_mut().extend(["Icon".to_string(), "Off".to_string()]);
+    let n = |title: &str| numbers.iter().find(|(t, _)| t == title).unwrap().1;
+    let r = command(&mut brain, &mut c, json!([press(n("Icon")), press(n("Off"))]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(
+        r[0]["observed"]["via"],
+        json!("pid-events"),
+        "a click, not an AX action"
+    );
+    assert_eq!(
+        r[1]["error"],
+        json!("element_disabled"),
+        "a disabled element is never clicked"
+    );
+    assert!(h.acted.borrow().is_empty());
+    // The click lands on the element's centre, 640,315 in frame pixels.
+    let centre = freefall_client_core::plan::Mapping {
+        region: [92.0, 92.0, 816.0, 516.0],
+        frame: [1280, 800],
+    }
+    .to_global(640, 315)
+    .unwrap();
+    let posted: Vec<PlannedEvent> = h.posted.borrow().iter().map(|(_, e)| e.clone()).collect();
+    assert_eq!(
+        posted,
+        [
+            PlannedEvent::MouseMove {
+                x: centre.0,
+                y: centre.1
+            },
+            PlannedEvent::MouseDown {
+                button: freefall_client_core::lines::Button::Left
+            },
+            PlannedEvent::MouseUp {
+                button: freefall_client_core::lines::Button::Left
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_pixel_command_on_an_old_frame_is_dropped_when_its_point_changed() {
+    use freefall_client_core::frames::LumaGrid;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (mut c, mut brain, h) = drive_session();
+    let clock = Rc::new(Cell::new(10.0));
+    let now = clock.clone();
+    c.set_clock(Box::new(move || now.get()));
+    let screen = |block: bool| {
+        LumaGrid::sample(1280, 800, move |x, y| {
+            if block && (600..640).contains(&x) && (400..440).contains(&y) {
+                [255; 3]
+            } else {
+                [90; 3]
+            }
+        })
+    };
+    // Frame 2 at 10 s; frame 3 at 11 s, where a 40 px block appeared at 600,400.
+    *h.luma.borrow_mut() = Some(screen(false));
+    assert!(c.capture_once().unwrap());
+    clock.set(11.0);
+    *h.luma.borrow_mut() = Some(screen(true));
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    clock.set(12.0);
+    let on = |id: &str, seq: u32, line: &str| json!({"cmd_id": id, "line": line, "frame_seq": seq, "mode": "drive"});
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            on("near", 2, "click 660 420"),
+            on("far", 2, "click 100 100"),
+            on("drag", 2, "drag 100 100 590 420"),
+            on("fresh", 3, "click 620 420"),
+            // Frame 1 had no grid, so frame 2 counts as changed everywhere.
+            on("before", 1, "click 100 100"),
+        ]),
+    );
+    let errors: Vec<&Value> = r.iter().map(|r| &r["error"]).collect();
+    let stale = json!("stale_target");
+    assert_eq!(errors, [&stale, &Value::Null, &stale, &Value::Null, &stale], "{r:?}");
+    let downs = |h: &FakeHandles| {
+        h.posted
+            .borrow()
+            .iter()
+            .filter(|(_, e)| matches!(e, PlannedEvent::MouseDown { .. }))
+            .count()
+    };
+    assert_eq!(downs(&h), 2, "only the far and the fresh click were posted");
+
+    // A backend that samples no grid gives no evidence: nothing is dropped.
+    let (mut c, mut brain, h) = drive_session();
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    c.set_clock(Box::new(|| 60.0));
+    let r = command(&mut brain, &mut c, json!([on("blind", 1, "click 620 420")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(downs(&h), 1);
 }
 
 #[test]
