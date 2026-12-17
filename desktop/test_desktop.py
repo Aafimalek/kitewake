@@ -1,6 +1,7 @@
 """Offline desktop regressions. No microphone, keys, or physical input required."""
 
 import asyncio
+import json
 import os
 import struct
 from unittest.mock import patch
@@ -73,3 +74,44 @@ def test_demo():
     assert [cmd["line"].split()[0] for cmd in commands] == ["say", "move", "click", "type", "done"]
     assert all(cmd["mode"] == "dry-run" for cmd in commands)
     assert demo.writer.is_closing()
+
+
+@pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")
+def test_failed_task_reports_failed(monkeypatch):
+    from freefall.providers.fake import FakeProvider
+    from freefall.server import session
+
+    class Unavailable(FakeProvider):
+        async def stream(self, *args, **kwargs):
+            raise RuntimeError("model unavailable")
+            yield
+
+    monkeypatch.setattr(session, "get_provider", lambda *a, **kw: Unavailable("demo"))
+    events = []
+    demo = Desktop(Request("Demo"), lambda *args: events.append(args))
+    assert asyncio.run(asyncio.wait_for(demo.run(), 15)) == "Failed"
+    assert [kind for kind, _ in events].count("error") == 1
+
+
+@pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")
+def test_esc_twice_reports_stopped(monkeypatch):
+    from main import Job
+
+    from freefall.providers.fake import FakeProvider
+    from freefall.server import session
+
+    monkeypatch.setattr(session, "get_provider", lambda *a, **kw: FakeProvider("demo", first_token_s=30))
+    job = Job(Request("Demo"))
+    events = []
+    # The worker sends this when the user presses Esc twice.
+    escape = json.dumps({"type": "computer.input.nack", "data": {"scope": "escape"}})
+
+    def received(kind, data):
+        events.append(kind)
+        if kind == "task.updated" and data["state"] not in ("done", "stopped") and events.count(kind) == 1:
+            asyncio.get_running_loop().create_task(job.engine.session.receive(escape))
+
+    job.event.connect(received)
+    job.run()  # on this thread, so the model is still thinking when Esc arrives
+    assert job.result == "Stopped"
+    assert "error" not in events
