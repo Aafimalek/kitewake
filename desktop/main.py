@@ -482,11 +482,15 @@ class Panel(QWidget):
         """At launch, put a fresh install on the first planner that works on this PC. A planner the user chose stays.
 
         The Codex sign-in and Ollama's list are slow, so they run off the GUI thread, and only when they could
-        improve the pick or the offer. first_model_done follows once the pick is final.
+        improve the pick or the offer. Until they answer, a planner picked at an earlier launch stays.
+        first_model_done follows once the pick is final.
         """
-        if not self.prefs.stored("model") or self.prefs["model_picked"]:
-            self.use_model(choice.first(False, []), picked=True)
-        if (self.prefs["model_picked"] and choice.may_improve(self.planner)) or self.offer:
+        fresh = not self.prefs.stored("model")
+        picked = fresh or self.prefs["model_picked"]
+        spec = choice.first(False, [])
+        if fresh or (picked and not choice.may_improve(spec)):
+            self.use_model(spec, picked=True)
+        if (picked and choice.may_improve(spec)) or self.offer:
             Background(lambda: (choice.chatgpt_signed_in(), choice.ollama_models()), self.checked_this_pc, self)
         else:
             self.first_model_done.emit()

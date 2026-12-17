@@ -283,6 +283,20 @@ def test_a_fresh_install_starts_on_the_first_planner_that_works(app, panel, this
         assert this_pc == []  # a saved key decided, so Codex and Ollama were never asked
 
 
+@pytest.mark.parametrize(("chatgpt", "planner"), [(True, "chatgpt:default"), (False, DEMO)])
+def test_a_planner_picked_at_an_earlier_launch_stays_until_the_checks_answer(app, panel, this_pc, chatgpt, planner):
+    this_pc.chatgpt = chatgpt
+    panel.prefs["model"] = "chatgpt:default"
+    panel.prefs["model_picked"] = True
+    panel.load()
+    done = []
+    panel.first_model_done.connect(lambda: done.append(True))
+    panel.pick_first_model()
+    assert panel.planner == "chatgpt:default"  # a request sent now still goes to the ChatGPT plan
+    wait_until(app, lambda: done)
+    assert panel.prefs["model"] == panel.planner == planner
+
+
 def test_a_planner_the_user_chose_is_never_replaced(app, panel, this_pc):
     this_pc.chatgpt, this_pc.pulled = True, ["qwen3-vl:4b-instruct"]
     panel.prefs["model"] = "openai:gpt-6-luna"  # chosen in Settings, so not picked by Kitewake
@@ -360,6 +374,21 @@ def test_an_instant_command_needs_no_planner_key(launched):
     assert mode == "dry-run"
     assert "openai" not in recipients and recipients != DEMO
     assert "notes" not in recipients  # notes go only to the planner
+
+
+@pytest.mark.parametrize(
+    ("text", "instant"),
+    [("scroll down", True), ("next tab", True), ("undo", True), ("open Notepad", True), ("reload", False)],
+)
+def test_kitewake_skips_the_planner_only_where_the_brain_does_in_any_app(text, instant):
+    from engine import Request
+
+    from freefall.instant import match
+
+    # With no target the brain checks the app in front, which Kitewake cannot know before the task starts.
+    assert Request(text, "openai:gpt-6-luna").instant() == instant
+    if instant:
+        assert all(match(text, platform="windows", app=app) for app in (None, "Notepad", "chrome", "Code"))
 
 
 @pytest.mark.parametrize(("text", "decision"), [("write a poem", "local"), ("scroll down", "openai:gpt-6-luna")])
