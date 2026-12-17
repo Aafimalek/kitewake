@@ -325,11 +325,12 @@ pub fn selection_in(value: &str, before: &str, selected: &str) -> Option<Range<u
         .then(|| before.len()..before.len() + selected.len())
 }
 
-/// Whether a window class is a classic edit control (Edit, or a RichEdit
-/// version): UI Automation shows those with a value but no TextPattern, and
-/// they answer EM_GETSEL and EM_SETSEL in UTF-16 units of their text.
+/// Whether a window class is the classic edit control. UI Automation shows
+/// it with a value but no TextPattern, and it answers EM_GETSEL and
+/// EM_SETSEL in UTF-16 units of that value. RichEdit is left out: it counts
+/// a line break as one unit while its text has two.
 pub fn is_edit_class(class: &str) -> bool {
-    class.eq_ignore_ascii_case("Edit") || class.to_ascii_lowercase().starts_with("richedit")
+    class.eq_ignore_ascii_case("Edit")
 }
 
 /// An EM_GETSEL selection, in UTF-16 units of `value`, as a byte range.
@@ -721,8 +722,10 @@ mod tests {
 
     #[test]
     fn a_classic_edit_selection_maps_from_utf16_units() {
-        assert!(is_edit_class("Edit") && is_edit_class("RICHEDIT50W") && is_edit_class("RichEditD2DPT"));
-        assert!(!is_edit_class("Button") && !is_edit_class("Chrome_RenderWidgetHostHWND"));
+        assert!(is_edit_class("Edit") && is_edit_class("EDIT"));
+        for other in ["RICHEDIT50W", "RichEditD2DPT", "Button", "Chrome_RenderWidgetHostHWND"] {
+            assert!(!is_edit_class(other), "{other}");
+        }
         // "€" and "é" are one unit each, "😀" two; bytes differ from units.
         let value = "€é😀ab";
         assert_eq!(utf16_selection(value, 0..0), Some(0..0));

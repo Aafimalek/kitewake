@@ -703,8 +703,9 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
     std::thread::sleep(Duration::from_millis(300));
     let focus = focus_report();
 
-    // Five runs, each after the last: every one lands at the caret the one
-    // before left after its text.
+    // Five runs, each after the last, so the field grows from 0 to 5,000
+    // characters: every one lands at the caret the one before left after
+    // its text.
     let line: String = "0123456789".repeat(100);
     let mut uia = Vec::new();
     for _ in 0..5 {
@@ -715,7 +716,9 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
         );
         uia.push(took.as_millis());
     }
-    assert_eq!(insert(&mut b, "XYZ").0, "ax-insert");
+    // Three characters: what an insert costs apart from its length.
+    let (via, short) = insert(&mut b, "XYZ");
+    assert_eq!(via, "ax-insert");
     // One run of keys: 999 pauses of TYPE_GAP_MS set its floor at 14,985 ms.
     let keys = Instant::now();
     let typed = [PlannedEvent::Unicode { text: line.clone() }];
@@ -726,10 +729,15 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
     for _ in 0..5 {
         key(&mut b, "right");
     }
-    assert_eq!(insert(&mut b, ",").0, "ax-insert");
+    let (via, comma) = insert(&mut b, ",");
+    assert_eq!(via, "ax-insert");
     eprintln!(
-        "typing e2e: 1,000 characters through UI Automation in {uia:?} ms, as keys in {} ms",
-        keys.as_millis()
+        "typing e2e: 1,000 characters through UI Automation in {uia:?} ms (3 characters in {} ms, 1 in {} ms); \
+         as keys in {} ms, {:.1} ms a pause",
+        short.as_millis(),
+        comma.as_millis(),
+        keys.as_millis(),
+        keys.as_secs_f64() * 1000.0 / 999.0
     );
 
     assert_eq!(b.ax.act(target, &button, &AxAction::Press).unwrap(), "ax-press");
