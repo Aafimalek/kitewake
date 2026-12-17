@@ -57,7 +57,7 @@ If you installed this fork's **Freefall Desktop** MSI, quit the old app before y
 
 ## Verification
 
-The Windows test suite covers the offline demo, simulated audio at 44.1 and 48 kHz, native Windows speech from synthetic PCM, DPAPI storage, Credential Manager, annotation painting, target scope and routine validation. An opt-in interactive fixture exercises capture, password masking, Background input, routine replay and Guide with a scripted planner. Run it only on a dedicated test desktop. See [Contributing](CONTRIBUTING.md#required-checks).
+The Windows test suite covers the offline demo, simulated audio at 44.1 and 48 kHz, native Windows speech from synthetic PCM, DPAPI storage, Credential Manager, annotation painting, target scope and routine validation. An opt-in interactive fixture exercises capture, password masking, Background input, routine replay and Guide with a scripted planner. Run it only on a dedicated test desktop. See [Contributing](CONTRIBUTING.md#required-checks). [Parity with Freefall for Mac](desktop/PARITY.md) lists each Mac feature, its Windows verdict and the test that proves it.
 
 Before releasing a build, verify real planner and Live accounts, audio devices, mixed-DPI displays and takeover on the intended Windows versions. A passing offline demo only checks the local pipeline. Use the unsigned preview with test data.
 
