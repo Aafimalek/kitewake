@@ -573,102 +573,87 @@ class Panel(QWidget):
 
     def event_received(self, kind, data):
         job = self.job
-        if not job or job.cancelled.is_set():
-            return
-        if kind in ("status", "computer.label.updated"):
-            self.status.setText("●  " + (data if kind == "status" else data["label"]))
-        elif kind == "transcript":
-            self.transcribed = True
-            self.ask.setText(data)
-            self.log.setPlainText("Review your transcript and press Enter to run.")
-        elif kind == "say":
-            self.append(data["text"])
-            self.speak(data["text"])
-        elif kind == "desktop.copy":
-            import base64
+        if job and not job.cancelled.is_set() and (handle := self.EVENTS.get(kind)):
+            handle(self, job, data)
 
-            from PySide6.QtGui import QImage
+    def show_status(self, job, status):
+        self.status.setText("●  " + status)
 
-            cmd = data["cmds"][0]
-            mode = job.engine.req.mode
-            ok = mode == "dry-run"
-            if mode in ("drive", "background"):
-                png = QImage.fromData(base64.b64decode(cmd["image"]["png"]), "PNG")
-                if not png.isNull():
-                    box = QMessageBox(
-                        QMessageBox.Question,
-                        "Kitewake",
-                        "Replace your clipboard with this screenshot?",
-                        QMessageBox.Yes | QMessageBox.No,
-                        self,
-                    )
-                    box.setDefaultButton(QMessageBox.No)
-                    from PySide6.QtGui import QPixmap
+    def show_label(self, job, data):
+        self.status.setText("●  " + data["label"])
 
-                    box.setIconPixmap(
-                        QPixmap.fromImage(png).scaled(260, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                    )
-                    self.questions.append(box)
-                    timer = QTimer(box)
-                    timer.setSingleShot(True)
-                    timer.timeout.connect(box.reject)
-                    timer.start(25000)
-                    approved = box.exec() == QMessageBox.Yes
-                    self.questions.remove(box)
-                    if (
-                        approved
-                        and self.job is job
-                        and not job.cancelled.is_set()
-                        and job.engine.session.pending.get(cmd["cmd_id"])
-                    ):
-                        QApplication.clipboard().setImage(png)
-                        ok = True
-            job.post(job.engine.session.resolve, cmd["cmd_id"], {"ok": ok, "error": "" if ok else "copy refused"})
-        elif kind in ("desktop.draw", "ink.draw"):
-            cmd = data["cmds"][0] if kind == "desktop.draw" else None
-            drawing = cmd["drawing"] if cmd else data
-            ok = False
-            try:
-                if job.engine.req.drawing:
-                    ok = self.ink.draw(
-                        data.get("desktop_region"), drawing["shape"], drawing["params"], data.get("ttl_ms", 6000) / 1000
-                    )
-                    self.clear_ink.setVisible(bool(self.ink.marks))
-                    if text := drawing["params"].get("text"):
-                        self.append(text)
-                        if drawing["shape"] == "answer":
-                            self.speak(text)
-            finally:
-                if cmd:
-                    job.post(
-                        job.engine.session.resolve,
-                        cmd["cmd_id"],
-                        {"ok": ok, "error": "" if ok else "drawing unavailable"},
-                    )
-        elif kind == "error":
-            self.append(data["message"])
-        elif kind == "confirm.request":
-            self.confirm(job, data)
-        elif kind == "computer.commands":
-            for cmd in data["cmds"]:
-                line = cmd["line"]
-                verb = line.split(" ", 1)[0]
-                if verb not in ("say", "done"):
-                    self.append("›  " + ("Type text" if verb == "type" else line[:180]))
-                if self.planner != DEMO and self.prefs["buddy"]:
-                    self.buddy.fly(data.get("desktop_region"), cmd.get("target"))
-        elif kind == "task.updated":
-            if data.get("routine"):
-                self.candidate = data["routine"]
-            if data["notes"]:
-                self.append(data["notes"][-1])
-        elif kind == "live.transcript":
-            if data["final"]:
-                self.append(data["text"])
-        elif kind == "live.state":
-            if data.get("error"):
-                self.append(data["error"])
-            self.status.setText("●  Live" if data["on"] else "●  Stopped")
+    def review_transcript(self, job, text):
+        self.transcribed = True
+        self.ask.setText(text)
+        self.log.setPlainText("Review your transcript and press Enter to run.")
+
+    def say(self, job, data):
+        self.append(data["text"])
+        self.speak(data["text"])
+
+    def copy_screenshot(self, job, data):
+        import base64
+
+        from PySide6.QtGui import QImage
+
+        cmd = data["cmds"][0]
+        mode = job.engine.req.mode
+        ok = mode == "dry-run"
+        if mode in ("drive", "background"):
+            png = QImage.fromData(base64.b64decode(cmd["image"]["png"]), "PNG")
+            if not png.isNull():
+                box = QMessageBox(
+                    QMessageBox.Question,
+                    "Kitewake",
+                    "Replace your clipboard with this screenshot?",
+                    QMessageBox.Yes | QMessageBox.No,
+                    self,
+                )
+                box.setDefaultButton(QMessageBox.No)
+                from PySide6.QtGui import QPixmap
+
+                box.setIconPixmap(QPixmap.fromImage(png).scaled(260, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.questions.append(box)
+                timer = QTimer(box)
+                timer.setSingleShot(True)
+                timer.timeout.connect(box.reject)
+                timer.start(25000)
+                approved = box.exec() == QMessageBox.Yes
+                self.questions.remove(box)
+                if (
+                    approved
+                    and self.job is job
+                    and not job.cancelled.is_set()
+                    and job.engine.session.pending.get(cmd["cmd_id"])
+                ):
+                    QApplication.clipboard().setImage(png)
+                    ok = True
+        job.post(job.engine.session.resolve, cmd["cmd_id"], {"ok": ok, "error": "" if ok else "copy refused"})
+
+    def draw(self, job, data, cmd):
+        """Paint a Guide drawing. A desktop.draw command carries it in cmd and waits for the result."""
+        drawing = cmd["drawing"] if cmd else data
+        ok = False
+        try:
+            if job.engine.req.drawing:
+                ok = self.ink.draw(
+                    data.get("desktop_region"), drawing["shape"], drawing["params"], data.get("ttl_ms", 6000) / 1000
+                )
+                self.clear_ink.setVisible(bool(self.ink.marks))
+                if text := drawing["params"].get("text"):
+                    self.append(text)
+                    if drawing["shape"] == "answer":
+                        self.speak(text)
+        finally:
+            if cmd:
+                job.post(
+                    job.engine.session.resolve,
+                    cmd["cmd_id"],
+                    {"ok": ok, "error": "" if ok else "drawing unavailable"},
+                )
+
+    def show_error(self, job, data):
+        self.append(data["message"])
 
     def confirm(self, job, data):
         box = QMessageBox(QMessageBox.Warning, "Kitewake • Confirm action", "", QMessageBox.Yes | QMessageBox.No)
@@ -685,6 +670,46 @@ class Panel(QWidget):
         self.questions.remove(box)
         if self.job is job and not job.cancelled.is_set():
             job.post(job.engine.session.resolve, data["confirm_id"], approved)
+
+    def show_commands(self, job, data):
+        for cmd in data["cmds"]:
+            line = cmd["line"]
+            verb = line.split(" ", 1)[0]
+            if verb not in ("say", "done"):
+                self.append("›  " + ("Type text" if verb == "type" else line[:180]))
+            if self.planner != DEMO and self.prefs["buddy"]:
+                self.buddy.fly(data.get("desktop_region"), cmd.get("target"))
+
+    def update_task(self, job, data):
+        if data.get("routine"):
+            self.candidate = data["routine"]
+        if data["notes"]:
+            self.append(data["notes"][-1])
+
+    def live_transcript(self, job, data):
+        if data["final"]:
+            self.append(data["text"])
+
+    def live_state(self, job, data):
+        if data.get("error"):
+            self.append(data["error"])
+        self.status.setText("●  Live" if data["on"] else "●  Stopped")
+
+    EVENTS = {
+        "status": show_status,
+        "computer.label.updated": show_label,
+        "transcript": review_transcript,
+        "say": say,
+        "desktop.copy": copy_screenshot,
+        "desktop.draw": lambda self, job, data: self.draw(job, data, data["cmds"][0]),
+        "ink.draw": lambda self, job, data: self.draw(job, data, None),
+        "error": show_error,
+        "confirm.request": confirm,
+        "computer.commands": show_commands,
+        "task.updated": update_task,
+        "live.transcript": live_transcript,
+        "live.state": live_state,
+    }
 
     def cancel(self):
         self.erase()
