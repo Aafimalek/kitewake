@@ -325,6 +325,33 @@ pub fn selection_in(value: &str, before: &str, selected: &str) -> Option<Range<u
         .then(|| before.len()..before.len() + selected.len())
 }
 
+/// Whether a window class is a classic edit control (Edit, or a RichEdit
+/// version): UI Automation shows those with a value but no TextPattern, and
+/// they answer EM_GETSEL and EM_SETSEL in UTF-16 units of their text.
+pub fn is_edit_class(class: &str) -> bool {
+    class.eq_ignore_ascii_case("Edit") || class.to_ascii_lowercase().starts_with("richedit")
+}
+
+/// An EM_GETSEL selection, in UTF-16 units of `value`, as a byte range.
+/// EM_GETSEL packs each end in 16 bits, so a value longer than that has no
+/// readable selection; neither does one past the end or inside a character.
+pub fn utf16_selection(value: &str, units: Range<usize>) -> Option<Range<usize>> {
+    if value.encode_utf16().count() > usize::from(u16::MAX) || units.start > units.end {
+        return None;
+    }
+    let byte = |unit: usize| {
+        let mut seen = 0;
+        for (i, c) in value.char_indices() {
+            if seen >= unit {
+                return (seen == unit).then_some(i);
+            }
+            seen += c.len_utf16();
+        }
+        (seen == unit).then_some(value.len())
+    };
+    Some(byte(units.start)?..byte(units.end)?)
+}
+
 /// Text as a field reads it back, for comparison: line breaks as `\n` and
 /// no-break spaces as spaces (the macOS client's `normalizeAXText`).
 pub fn normalize(s: &str) -> String {
@@ -690,6 +717,25 @@ mod tests {
         assert_eq!(selection_in("hello\r\nworld", "hello\rw", ""), None);
         assert_eq!(selection_in("hello world", "hello", "planet"), None);
         assert_eq!(selection_in("hi", "hello", ""), None);
+    }
+
+    #[test]
+    fn a_classic_edit_selection_maps_from_utf16_units() {
+        assert!(is_edit_class("Edit") && is_edit_class("RICHEDIT50W") && is_edit_class("RichEditD2DPT"));
+        assert!(!is_edit_class("Button") && !is_edit_class("Chrome_RenderWidgetHostHWND"));
+        // "€" and "é" are one unit each, "😀" two; bytes differ from units.
+        let value = "€é😀ab";
+        assert_eq!(utf16_selection(value, 0..0), Some(0..0));
+        assert_eq!(utf16_selection(value, 2..2), Some(5..5));
+        assert_eq!(utf16_selection(value, 2..4), Some(5..9), "the emoji selected");
+        assert_eq!(utf16_selection(value, 6..6), Some(11..11), "the end");
+        assert_eq!(utf16_selection(value, 3..3), None, "inside the emoji");
+        assert_eq!(utf16_selection(value, 7..7), None, "past the end");
+        let (start, end) = (4, 2);
+        assert_eq!(utf16_selection(value, start..end), None, "ends the wrong way round");
+        // Ends packed in 16 bits cannot tell a longer value's selection.
+        let long = "x".repeat(70_000);
+        assert_eq!(utf16_selection(&long, 0..0), None);
     }
 
     #[test]
