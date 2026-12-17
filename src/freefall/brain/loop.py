@@ -717,10 +717,9 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
                 how = (
                     'To launch or switch to an app write open "App Name".'
-                    if can_open
+                    if self.client_opens()
                     else "Work inside the app you are given, or click inside one of its windows."
                 )
                 self.feedback.append(
@@ -1774,7 +1773,7 @@ class Brain:
             guide=self.cfg.guide,
             platform=self.cfg.platform,
             language=self.cfg.language,
-            app_client=self.cfg.app_client,
+            app_client=self.client_opens(),
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
@@ -2193,6 +2192,15 @@ class Brain:
     def frontmost_app(self) -> str | None:
         """The frontmost app's name, when the client reports it (None: unknown)."""
         return None
+
+    def client_opens(self) -> bool:
+        """The client runs `open "Name"` here: the macOS app in every mode,
+        the Windows client only outside Background and Private Drive (it opens
+        only from a full-screen Drive session)."""
+        platform = resolve_platform(self.cfg.platform)
+        if platform == "windows":
+            return self.cfg.app_client and not (self.cfg.background or self.cfg.private_drive)
+        return self.cfg.app_client and platform == "macos"
 
     def clicks_keep_app(self) -> bool:
         """A click cannot move where keys go (`keeps_app`). Never here: the
