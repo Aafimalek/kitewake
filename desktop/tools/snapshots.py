@@ -1,8 +1,8 @@
-"""Render the Kitewake panel and every Settings tab to PNG files, offscreen, from a fixed setup.
+"""Render the Kitewake panel, every Settings tab, History, Routines and About to PNG files, offscreen.
 
     python desktop/tools/snapshots.py OUT [BASELINE]
 
-Each panel is drawn in Light and Dark, with the demo planner and with a configured one. With
+Each window is drawn in Light and Dark, with the demo planner and with a configured one. With
 BASELINE, every image is compared pixel by pixel with the file of the same name there, and the
 exit code is 1 on any difference. Run it before and after a refactor that should not change pixels.
 
@@ -51,7 +51,7 @@ def isolate(scratch):
 def render(out):
     from PySide6.QtCore import QEvent, QTimer
     from PySide6.QtGui import QFont
-    from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QTabWidget
+    from PySide6.QtWidgets import QApplication, QPushButton, QSystemTrayIcon, QTabWidget
 
     app = QApplication(sys.argv[:1])
     if QSystemTrayIcon.isSystemTrayAvailable():
@@ -73,6 +73,7 @@ def render(out):
         store.sync()
         name = f"{theme.lower()}-{'model' if model else 'demo'}"
         panel = Panel()
+        panel.history.append(["17 Dec 18:00", "Done", "Opened Notepad.", "open notepad"])
         panel.show()
         app.processEvents()
         panel.grab().save(str(out / f"panel-{name}.png"))
@@ -88,6 +89,16 @@ def render(out):
 
         QTimer.singleShot(0, settings_tabs)
         panel.configure()
+        for title, kind in (("History", "history"), ("Routines", "routines"), ("Built on Freefall", "about")):
+
+            def window(path=out / f"{kind}-{name}.png"):
+                dialog = app.activeModalWidget()
+                app.processEvents()
+                dialog.grab().save(str(path))
+                dialog.reject()
+
+            QTimer.singleShot(0, window)
+            next(b for b in panel.findChildren(QPushButton) if b.text() == title).click()
         panel.hide()
         panel.deleteLater()
         app.sendPostedEvents(None, QEvent.DeferredDelete)
