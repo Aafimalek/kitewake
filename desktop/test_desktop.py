@@ -115,3 +115,39 @@ def test_esc_twice_reports_stopped(monkeypatch):
     job.run()  # on this thread, so the model is still thinking when Esc arrives
     assert job.result == "Stopped"
     assert "error" not in events
+
+
+@pytest.mark.parametrize(
+    ("events", "result"),
+    [
+        ([("live.state", {"on": False, "provider": "openai", "error": "live session closed"})], "Failed"),
+        ([("live.state", {"on": False, "provider": "openai"})], "Stopped"),
+        # A delegated task can fail while Live keeps running. Ending Live is still a stop.
+        ([("error", {"message": "Task failed"}), ("live.state", {"on": False, "provider": "openai"})], "Stopped"),
+    ],
+)
+def test_live_session_result(events, result):
+    desktop = Desktop(Request("", "ollama:fixture", live="openai-realtime:gpt-realtime"), lambda *args: None)
+
+    async def check():
+        for kind, data in events:
+            await desktop.send(json.dumps({"type": kind, "data": data}))
+
+    asyncio.run(check())
+    assert desktop.finished.is_set() and desktop.result == result
+
+
+def test_live_that_cannot_start_reports_failed():
+    from types import SimpleNamespace
+
+    async def unavailable(provider, speak):
+        raise RuntimeError("Live provider unavailable")
+
+    events = []
+    desktop = Desktop(
+        Request("", "ollama:fixture", live="openai-realtime:gpt-realtime"), lambda *args: events.append(args)
+    )
+    desktop.session = SimpleNamespace(live_start=unavailable)
+    asyncio.run(asyncio.wait_for(desktop.listen(), 2))
+    assert events == [("error", {"message": "Live provider unavailable"})]
+    assert desktop.finished.is_set() and desktop.result == "Failed"
