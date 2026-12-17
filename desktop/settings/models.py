@@ -2,7 +2,7 @@
 
 import keycheck
 from engine import DEFAULT_KEY_ENVS, DEMO, MODELS, VENDORS, Request, credential
-from PySide6.QtCore import QEventLoop, Signal
+from PySide6.QtCore import QEventLoop, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QMessageBox, QVBoxLayout, QWidget
 from settings.form import PrefCombo, Tab
 from widgets import Background, button, note
@@ -31,10 +31,8 @@ class KeyField(QWidget):
         entry.addWidget(self.secret, 1)
         entry.addWidget(self.check_button)
         layout.addLayout(entry)
-        answer = QHBoxLayout()
-        answer.addWidget(self.verdict, 1)
-        answer.addWidget(self.unchecked)
-        layout.addLayout(answer)
+        layout.addWidget(self.verdict)
+        layout.addWidget(self.unchecked, 0, Qt.AlignLeft)
         self.vendor = vendor
 
     @property
@@ -63,6 +61,8 @@ class KeyField(QWidget):
         self.verdict.setText(message)
         self.verdict.show()
         self.unchecked.setVisible(unchecked)
+        window = self.window()  # taller, so the form does not squeeze the wrapped message
+        window.resize(window.width(), max(window.height(), window.sizeHint().height()))
 
     def check(self):
         key = self.secret.text().strip()
