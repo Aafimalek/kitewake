@@ -248,7 +248,7 @@ jobs:
   release:
     name: draft-release
     needs: [version, dmg, appimage, msi]
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ github.repository == 'walidboulanouar/freefall' && !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
