@@ -8,6 +8,7 @@ import pytest
 from engine import SPEECH, Request, credential, worker_path
 
 
+@pytest.mark.real_credentials
 @pytest.mark.skipif(os.getenv("FREEFALL_DESKTOP_FIXTURE") != "1", reason="writes a temporary Windows credential")
 def test_credential_round_trip():
     vendor = "test-" + uuid.uuid4().hex
