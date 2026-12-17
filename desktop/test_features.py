@@ -369,6 +369,22 @@ def test_stop_closes_every_open_confirmation(app):
         panel.deleteLater()
 
 
+@pytest.mark.parametrize(("choice", "dark"), [("System", True), ("Light", False)])
+def test_theme_follows_windows_only_for_system(app, choice, dark):
+    from PySide6.QtCore import Qt
+    from widgets import theme
+
+    theme(choice)
+    try:
+        dark_styles = []
+        for scheme in (Qt.ColorScheme.Light, Qt.ColorScheme.Dark):
+            app.styleHints().colorSchemeChanged.emit(scheme)  # Windows switched its app mode
+            dark_styles.append("#24262e" in app.styleSheet())  # the dark panel background
+        assert dark_styles == [False, dark]
+    finally:
+        theme("Light")
+
+
 def test_product_name_and_attribution(app):
     from main import Panel
     from PySide6.QtWidgets import QLabel

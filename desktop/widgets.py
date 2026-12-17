@@ -72,8 +72,15 @@ QToolTip {background:#ffffff; color:#191b23; padding:5px}
 """
 
 
-def theme(choice):
-    dark = choice == "Dark" or choice == "System" and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+def theme(choice, scheme=None):
+    """Apply Light, Dark or System. System keeps following the Windows app mode."""
+    app = QApplication.instance()
+    if app.property("theme") is None:
+        app.styleHints().colorSchemeChanged.connect(lambda scheme: theme(app.property("theme"), scheme))
+    app.setProperty("theme", choice)
+    if scheme is None:
+        scheme = app.styleHints().colorScheme()
+    dark = choice == "Dark" or choice == "System" and scheme == Qt.ColorScheme.Dark
     style = STYLE
     if dark:
         for source, target in {
@@ -96,7 +103,7 @@ def theme(choice):
             "#e64012": "#ff7957",
         }.items():
             style = style.replace(source, target)
-    QApplication.instance().setStyleSheet(style)
+    app.setStyleSheet(style)
 
 
 def kite(size):
