@@ -10,6 +10,7 @@ pub mod backend;
 pub mod consent;
 pub mod disclosure;
 pub mod fakes;
+pub mod frames;
 pub mod lines;
 pub mod media;
 pub mod owner;

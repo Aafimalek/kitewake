@@ -350,6 +350,7 @@ impl WinCapture {
             width: img.width,
             height: img.height,
             owner,
+            luma: Some(img.luma()),
         })
     }
 }
