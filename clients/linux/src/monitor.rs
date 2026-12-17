@@ -36,7 +36,7 @@ pub fn from_raw(evtype: u16, detail: u32, sourceid: u16, escape: &[u32], xtest: 
         XI_RAW_BUTTON_PRESS => UserEventKind::MouseDown,
         XI_RAW_BUTTON_RELEASE if (4..=7).contains(&detail) => return None,
         XI_RAW_BUTTON_RELEASE => UserEventKind::MouseUp,
-        XI_RAW_MOTION => UserEventKind::MouseMove,
+        XI_RAW_MOTION => UserEventKind::MouseMove { at: None },
         _ => return None,
     };
     let tag = if xtest.contains(&sourceid) { EVENT_TAG } else { 0 };
@@ -223,7 +223,7 @@ mod tests {
         );
         assert_eq!(
             from_raw(XI_RAW_MOTION, 0, 3, &esc, &[], 1.0).unwrap().kind,
-            UserEventKind::MouseMove
+            UserEventKind::MouseMove { at: None }
         );
         assert_eq!(from_raw(2, 0, 3, &esc, &[], 1.0), None);
         assert!(is_xtest_device("Virtual core XTEST keyboard"));
