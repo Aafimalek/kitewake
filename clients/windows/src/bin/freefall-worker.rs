@@ -1,6 +1,8 @@
 //! One desktop task. No TCP listener. Stdin is newline-delimited brain JSON.
 //! Stdout carries a type byte, little-endian length and JSON or binary payload.
 //! Closing stdin stops the session even if the UI dies during a model call.
+use freefall_client_core::plan::Speed;
+use freefall_client_core::safety::PointerTolerance;
 use freefall_client_core::transport::{Incoming, Transport};
 use freefall_client_core::{Client, ClientConfig, fakes, protocol::Mode, session::UserMonitor};
 use std::io::{self, BufRead, Write};
@@ -121,13 +123,48 @@ fn desktop(
     Err("Windows required".into())
 }
 
+/// The task's settings, from optional flags anywhere among the positional
+/// arguments: `--pointer sensitive|standard|assistive` (how much pointer
+/// motion takes over) and `--speed careful|normal|fast` (Careful glides the
+/// pointer). Absent, they are Standard and Normal, as before the flags. An
+/// unknown flag, a missing or unknown value, or a flag given twice refuses
+/// to start. Returns the positional arguments.
+fn options(args: Vec<String>) -> Result<(Vec<String>, PointerTolerance, Speed), String> {
+    fn set<T>(
+        slot: &mut Option<T>,
+        flag: &str,
+        value: Option<String>,
+        parse: fn(&str) -> Option<T>,
+    ) -> Result<(), String> {
+        if slot.is_some() {
+            return Err(format!("{flag} given twice"));
+        }
+        let value = value.ok_or_else(|| format!("{flag} needs a value"))?;
+        *slot = Some(parse(&value).ok_or_else(|| format!("Unknown {flag} value {value:?}"))?);
+        Ok(())
+    }
+    let (mut pointer, mut speed, mut positional) = (None, None, Vec::new());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--pointer" => set(&mut pointer, "--pointer", args.next(), PointerTolerance::parse)?,
+            "--speed" => set(&mut speed, "--speed", args.next(), Speed::parse)?,
+            flag if flag.starts_with("--") => return Err(format!("Unknown option {flag}")),
+            _ => positional.push(arg),
+        }
+    }
+    Ok((positional, pointer.unwrap_or_default(), speed.unwrap_or_default()))
+}
+
 fn run() -> Result<(), String> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let (args, pointer, speed) = options(std::env::args().skip(1).collect())?;
     let [mode, target, model, screen @ ..] = args.as_slice() else {
         return Err("Start from Kitewake.".into());
     };
     let mut cfg = ClientConfig::new(freefall_windows::CLIENT_NAME);
     cfg.mode = Mode::parse(mode).ok_or("Unknown mode")?;
+    cfg.pointer = pointer;
+    cfg.speed = speed;
     let (backends, monitor): (_, UserMonitor) = if model == "fake:demo" {
         if cfg.mode != Mode::DryRun {
             return Err("Demo requires Dry-run".into());
@@ -173,5 +210,57 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<(Vec<String>, PointerTolerance, Speed), String> {
+        options(args.iter().map(|a| a.to_string()).collect())
+    }
+
+    #[test]
+    fn without_flags_the_worker_keeps_its_settings_and_arguments() {
+        let (rest, pointer, speed) = parse(&["drive", "", "gpt", ""]).unwrap();
+        assert_eq!(rest, ["drive", "", "gpt", ""]);
+        assert_eq!((pointer, speed), (PointerTolerance::Standard, Speed::Normal));
+    }
+
+    #[test]
+    fn the_flags_go_anywhere_among_the_arguments() {
+        let args = [
+            "--speed",
+            "careful",
+            "drive",
+            "Notepad",
+            "gpt",
+            "--pointer",
+            "assistive",
+            "0,0,1920,1080",
+        ];
+        let (rest, pointer, speed) = parse(&args).unwrap();
+        assert_eq!(rest, ["drive", "Notepad", "gpt", "0,0,1920,1080"]);
+        assert_eq!((pointer, speed), (PointerTolerance::Assistive, Speed::Careful));
+        // A screen left of the primary display starts with one dash only.
+        let (rest, ..) = parse(&["drive", "", "gpt", "-1920,0,1920,1080", "--speed", "fast"]).unwrap();
+        assert_eq!(rest[3], "-1920,0,1920,1080");
+    }
+
+    #[test]
+    fn an_unknown_flag_or_value_refuses_to_start() {
+        for (args, error) in [
+            (&["drive", "--speed", "slow"][..], r#"Unknown --speed value "slow""#),
+            (
+                &["--pointer", "Standard", "drive"],
+                r#"Unknown --pointer value "Standard""#,
+            ),
+            (&["drive", "--speed"], "--speed needs a value"),
+            (&["--speed", "fast", "--speed", "careful"], "--speed given twice"),
+            (&["drive", "--glide", "on"], "Unknown option --glide"),
+        ] {
+            assert_eq!(parse(args).unwrap_err(), error, "{args:?}");
+        }
     }
 }

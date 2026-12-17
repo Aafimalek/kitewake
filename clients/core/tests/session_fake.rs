@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use freefall_client_core::backend::{AxAction, Input};
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{GLIDE_STEP_MS, PlannedEvent, Speed};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
 use freefall_client_core::safety::{ConfirmPolicy, Decision, PointerTolerance, UserEvent, UserEventKind};
@@ -1384,4 +1384,172 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+fn events(h: &FakeHandles) -> Vec<PlannedEvent> {
+    h.posted.borrow().iter().map(|(_, e)| e.clone()).collect()
+}
+
+/// The glide steps before a line's own events: each a move, then a pause.
+fn glide_moves(steps: &[PlannedEvent]) -> Vec<(f64, f64)> {
+    steps
+        .chunks(2)
+        .map(|pair| match pair {
+            [
+                PlannedEvent::MouseMove { x, y },
+                PlannedEvent::Sleep { ms: GLIDE_STEP_MS },
+            ] => (*x, *y),
+            other => panic!("not a glide step: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn careful_drive_glides_the_pointer_to_a_click_and_the_other_speeds_jump() {
+    use freefall_client_core::lines::Button;
+    let to = (640.5, 360.5);
+    for (speed, glides) in [(Speed::Careful, true), (Speed::Normal, false), (Speed::Fast, false)] {
+        let (mut c, mut brain, h) = drive_session();
+        c.cfg.speed = speed;
+        *h.pointer.borrow_mut() = Some((0.0, 0.0));
+        let r = command(&mut brain, &mut c, json!([cmd("c1", "click 640 360")]));
+        assert_eq!(r[0]["observed"], json!({"via": "hid-events"}), "{speed:?}: {r:?}");
+        let posted = events(&h);
+        let (glide, click) = posted.split_at(posted.len() - 3);
+        assert_eq!(
+            click,
+            [
+                PlannedEvent::MouseMove { x: to.0, y: to.1 },
+                PlannedEvent::MouseDown { button: Button::Left },
+                PlannedEvent::MouseUp { button: Button::Left },
+            ]
+        );
+        if !glides {
+            assert!(glide.is_empty(), "{speed:?} jumps: {glide:?}");
+            continue;
+        }
+        // About half a second of steps, each closer to the click.
+        let moves = glide_moves(glide);
+        let ms = (moves.len() as u64 + 1) * GLIDE_STEP_MS;
+        assert!((340..=750).contains(&ms), "{ms} ms");
+        let left = |p: (f64, f64)| (to.0 - p.0).hypot(to.1 - p.1);
+        assert!(left(moves[0]) < left((0.0, 0.0)));
+        assert!(moves.windows(2).all(|w| left(w[1]) < left(w[0])), "{moves:?}");
+    }
+}
+
+#[test]
+fn a_takeover_between_glide_steps_stops_it_before_the_click_with_one_result_per_command() {
+    let start = |polls| {
+        let (mut c, mut brain, h) = drive_session();
+        c.cfg.speed = Speed::Careful;
+        *h.pointer.borrow_mut() = Some((0.0, 0.0));
+        c.set_user_monitor(monitor(polls));
+        brain.say(
+            "computer.commands",
+            json!({"cmds": [cmd("c1", "click 640 360"), cmd("c2", r#"type "hi""#)]}),
+        );
+        c.pump(T).unwrap();
+        (c, brain, h)
+    };
+    // One poll before c1, then one after each glide step: the user clicks
+    // during the third step.
+    let (c, mut brain, h) = start(vec![vec![], vec![], vec![], vec![CLICK]]);
+    let nack = brain.expect("computer.input.nack");
+    assert_eq!(
+        (&nack["scope"], &nack["cmd_ids"]),
+        (&json!("user-input"), &json!(["c1", "c2"]))
+    );
+    let results = brain.expect("computer.command.results")["results"].clone();
+    let answered: Vec<(&str, &str)> = results
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["cmd_id"].as_str().unwrap(), r["error"].as_str().unwrap()))
+        .collect();
+    let interrupted = "bad_command: interrupted by the user";
+    assert_eq!(answered, [("c1", interrupted), ("c2", interrupted)]);
+    assert!(brain.idle(), "no second result for the command that was gliding");
+    assert_eq!(
+        glide_moves(&events(&h)).len(),
+        3,
+        "three steps, then nothing pressed or typed"
+    );
+    assert!(!c.stopped());
+
+    // Esc twice mid-glide stops the session for good.
+    let (c, mut brain, h) = start(vec![vec![], vec![esc(1.0), esc(1.2)]]);
+    assert_eq!(brain.expect("computer.input.nack")["cmd_ids"], json!(["c1", "c2"]));
+    assert!(c.stopped());
+    assert_eq!(glide_moves(&events(&h)).len(), 1);
+}
+
+#[test]
+fn private_careful_glides_only_when_every_step_is_on_the_target_window() {
+    let (mut c, mut brain, h) = session(Mode::Drive, true);
+    c.cfg.drive_consent = true;
+    c.cfg.speed = Speed::Careful;
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    // The pointer is off the app's window at [100, 100, 800, 500]: the click jumps.
+    *h.pointer.borrow_mut() = Some((0.0, 0.0));
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "click 640 400")]));
+    assert_eq!(
+        r[0]["observed"]["glide"],
+        json!("jump: the glide would leave the target app's window")
+    );
+    assert_eq!(events(&h).len(), 3, "a move and a click");
+    // From there, the next click on the window glides, every step on it.
+    let r = command(&mut brain, &mut c, json!([cmd("c2", "click 300 300")]));
+    assert_eq!(r[0]["observed"], json!({"via": "hid-events"}));
+    let posted = events(&h);
+    let moves = glide_moves(&posted[3..posted.len() - 3]);
+    assert!(moves.len() >= 20, "{moves:?}");
+    let [wx, wy, w, hh] = h.window.borrow().unwrap();
+    assert!(
+        moves
+            .iter()
+            .all(|&(x, y)| (wx..wx + w).contains(&x) && (wy..wy + hh).contains(&y))
+    );
+}
+
+#[test]
+fn careful_says_why_the_pointer_jumped_and_never_glides_in_background() {
+    let (mut c, mut brain, h) = drive_session();
+    c.cfg.speed = Speed::Careful;
+    // The fake knows no pointer position yet.
+    let r = command(&mut brain, &mut c, json!([cmd("c1", "click 640 360")]));
+    assert_eq!(
+        r[0]["observed"]["glide"],
+        json!("jump: this client cannot read the pointer position")
+    );
+    // A move while the agent holds a key is part of a chord or a drag.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c2", "hold shift"), cmd("c3", "click 100 100")]),
+    );
+    assert_eq!(
+        r[1]["observed"]["glide"],
+        json!("jump: the agent holds a key or button")
+    );
+    // A move too short to follow is not a fallback: nothing to say.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c4", "release shift"), cmd("c5", "move 110 104")]),
+    );
+    assert_eq!(r[1]["observed"], json!({"via": "hid-events"}));
+    assert_eq!(events(&h).last(), Some(&PlannedEvent::MouseMove { x: 110.5, y: 104.5 }));
+
+    // Background never moves the pointer, so it never glides.
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    c.cfg.speed = Speed::Careful;
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    *h.pointer.borrow_mut() = Some((0.0, 0.0));
+    let bg = json!([{"cmd_id": "b1", "line": "click 640 400", "frame_seq": 1, "mode": "background"}]);
+    let r = command(&mut brain, &mut c, bg);
+    assert_eq!(r[0]["observed"], json!({"via": "pid-events"}));
+    assert_eq!(events(&h).len(), 3);
 }

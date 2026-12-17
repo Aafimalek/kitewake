@@ -47,6 +47,16 @@ fn owned_by(h: HWND, target: TargetBinding) -> bool {
     !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
 }
 
+/// The window under the point is the bound instance's.
+fn point_on_target(x: f64, y: f64, target: TargetBinding) -> bool {
+    let point = POINT {
+        x: x.floor() as i32,
+        y: y.floor() as i32,
+    };
+    // SAFETY: a plain query; the window is checked against the target.
+    owned_by(unsafe { WindowFromPoint(point) }, target)
+}
+
 /// The target's control that takes keys: the thread's focus window; when
 /// that is null (the app is in the background, so Windows reports no
 /// focus), the caret's window, then the thread's active window, then the
@@ -226,18 +236,7 @@ impl WinInput {
                 let _ = GetCursorPos(&mut cursor);
                 (cursor, GetForegroundWindow())
             };
-            let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                )
-            };
+            let on_target = |x: f64, y: f64| point_on_target(x, y, target);
             keys::require_on_target(
                 events,
                 (cursor.x as f64, cursor.y as f64),
@@ -296,6 +295,17 @@ impl Input for WinInput {
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
+    }
+
+    fn pointer(&self) -> Option<(f64, f64)> {
+        let mut p = POINT::default();
+        // SAFETY: a plain read into a local.
+        unsafe { GetCursorPos(&mut p) }.ok()?;
+        Some((f64::from(p.x), f64::from(p.y)))
+    }
+
+    fn on_target(&self, x: f64, y: f64, target: TargetBinding) -> bool {
+        point_on_target(x, y, target)
     }
 
     fn held(&self) -> Vec<String> {

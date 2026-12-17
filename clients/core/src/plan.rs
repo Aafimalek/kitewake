@@ -227,6 +227,66 @@ fn drag(a: (f64, f64), b: (f64, f64)) -> Vec<PlannedEvent> {
     events
 }
 
+/// Settings > Speed, the three stops of the macOS slider (Careful, the
+/// middle, Fast). The Mac stores the value and nothing reads it; its caption
+/// says Careful waits for the screen to settle after every step. Here
+/// Careful makes the real pointer glide to each target in Drive ([`glide`]),
+/// so the user can follow it and take over before it clicks. Normal (the
+/// Mac's default) and Fast jump, as the pointer always did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Speed {
+    Careful,
+    #[default]
+    Normal,
+    Fast,
+}
+
+impl Speed {
+    pub fn parse(s: &str) -> Option<Speed> {
+        match s {
+            "careful" => Some(Speed::Careful),
+            "normal" => Some(Speed::Normal),
+            "fast" => Some(Speed::Fast),
+            _ => None,
+        }
+    }
+}
+
+/// One glide step: a move, then this pause.
+pub const GLIDE_STEP_MS: u64 = 15;
+/// Shorter moves jump: there is nothing to follow.
+pub const GLIDE_MIN_POINTS: f64 = 24.0;
+
+/// `Flight.easeInOutCubic` of the macOS companion.
+fn ease_in_out_cubic(u: f64) -> f64 {
+    if u < 0.5 {
+        4.0 * u * u * u
+    } else {
+        1.0 - (-2.0 * u + 2.0).powi(3) / 2.0
+    }
+}
+
+/// The points a glide from `from` to `to` passes through, `to` excluded (the
+/// line's own move lands there), one every GLIDE_STEP_MS. Its length is the
+/// macOS companion's flight (`Theme.Buddy.flightDuration`: distance / 900
+/// per second, 0.55 to 1.2 s) at the companion's Fast pace (x1.6), so
+/// 0.34 to 0.75 s, eased in and out along a straight line. The companion
+/// arcs; a straight line stays on the target app's window more often.
+pub fn glide(from: (f64, f64), to: (f64, f64)) -> Vec<(f64, f64)> {
+    let distance = (to.0 - from.0).hypot(to.1 - from.1);
+    if !distance.is_finite() || distance < GLIDE_MIN_POINTS {
+        return Vec::new();
+    }
+    let seconds = (distance / 900.0).clamp(0.55, 1.2) / 1.6;
+    let steps = (seconds * 1000.0 / GLIDE_STEP_MS as f64).round() as u32;
+    (1..steps)
+        .map(|i| {
+            let e = ease_in_out_cubic(f64::from(i) / f64::from(steps));
+            (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e)
+        })
+        .collect()
+}
+
 /// Events for a pixel line. Element lines go through accessibility instead.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
@@ -371,6 +431,55 @@ mod tests {
             plan(&parse("drag 0 0 1280 0").unwrap(), &MAP).is_err(),
             "the end is checked too"
         );
+    }
+
+    #[test]
+    fn a_glide_eases_along_the_line_for_a_third_to_three_quarters_of_a_second() {
+        let steps = |from, to| glide(from, to).len() as u64 + 1;
+        // The macOS companion's flight at its Fast pace, one step every 15 ms.
+        assert_eq!(
+            steps((0.0, 0.0), (300.0, 0.0)) * GLIDE_STEP_MS,
+            345,
+            "0.55 s / 1.6 for short moves"
+        );
+        assert_eq!(steps((0.0, 0.0), (900.0, 0.0)) * GLIDE_STEP_MS, 630, "1 s / 1.6 at 900");
+        assert_eq!(
+            steps((0.0, 0.0), (5000.0, 0.0)) * GLIDE_STEP_MS,
+            750,
+            "1.2 s / 1.6 for long moves"
+        );
+        // Too short to follow: a jump. A point that is not finite never glides.
+        assert!(glide((10.0, 10.0), (20.0, 20.0)).is_empty());
+        assert!(glide((f64::NAN, 0.0), (500.0, 0.0)).is_empty());
+        assert!(glide((f64::INFINITY, 0.0), (500.0, 0.0)).is_empty());
+
+        let (from, to) = ((100.0, 700.0), (1100.0, 200.0));
+        let path = glide(from, to);
+        // On the line between the two, every step further on, never on either end.
+        let t: Vec<f64> = path.iter().map(|p| (p.0 - from.0) / (to.0 - from.0)).collect();
+        for (p, t) in path.iter().zip(&t) {
+            assert!(
+                (p.1 - (from.1 + (to.1 - from.1) * t)).abs() < 1e-9,
+                "{p:?} is off the line"
+            );
+        }
+        assert!(t.windows(2).all(|w| w[1] > w[0]));
+        assert!(t[0] > 0.0 && *t.last().unwrap() < 1.0);
+        // Eased: slow away from the start, fast in the middle, slow into the target.
+        let step = |i: usize| t[i + 1] - t[i];
+        let mid = t.len() / 2;
+        assert!(step(0) < step(mid) / 4.0 && step(t.len() - 2) < step(mid) / 4.0);
+    }
+
+    #[test]
+    fn speed_reads_the_three_stops_and_nothing_else() {
+        assert_eq!(Speed::parse("careful"), Some(Speed::Careful));
+        assert_eq!(Speed::parse("normal"), Some(Speed::Normal));
+        assert_eq!(Speed::parse("fast"), Some(Speed::Fast));
+        for bad in ["", "Careful", "0.5", "slow", " fast"] {
+            assert_eq!(Speed::parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(Speed::default(), Speed::Normal, "the Mac's default, which jumps");
     }
 
     #[test]
