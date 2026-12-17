@@ -246,7 +246,6 @@ class Buddy(QLabel):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.hide)
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(self.winId()), 0x11)
 
     def fly(self, region, target):
         if not region or not target:
@@ -423,7 +422,6 @@ class Settings(QDialog):
         actions.accepted.connect(self.save)
         actions.rejected.connect(self.reject)
         layout.addWidget(actions)
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(self.winId()), 0x11)
 
     def diagnostics(self):
         from engine import worker_path

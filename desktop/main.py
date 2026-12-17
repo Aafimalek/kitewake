@@ -14,7 +14,7 @@ from engine import DEMO, LIVE, SPEECH, Config, Desktop, Request, keys, worker_pa
 from identity import VERSION
 from ink import Ink
 from library import Library
-from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -314,8 +314,13 @@ class Panel(QWidget):
         QShortcut("Ctrl+,", self, activated=self.configure)
         QShortcut("Ctrl+H", self, activated=self.show_history)
         QShortcut("Ctrl+Shift+X", self, activated=self.cancel)
-        # Keep prompts and answers out of the primary-screen stream.
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(self.winId()), 0x11)
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        # Keep every Kitewake window, dialogs and menus included, out of the screen stream.
+        if event.type() == QEvent.Show and watched.isWidgetType() and watched.isWindow():
+            ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(watched.winId()), 0x11)
+        return False
 
     def about_dialog(self):
         dialog = QDialog(self)
@@ -617,7 +622,6 @@ class Panel(QWidget):
                     timer.setSingleShot(True)
                     timer.timeout.connect(box.reject)
                     timer.start(25000)
-                    ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(box.winId()), 0x11)
                     approved = box.exec() == QMessageBox.Yes
                     self.question = None
                     if (
@@ -682,7 +686,6 @@ class Panel(QWidget):
         box.setDefaultButton(QMessageBox.No)
         box.setWindowFlag(Qt.WindowStaysOnTopHint)
         self.question = box
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(box.winId()), 0x11)
         timer = QTimer(box)
         timer.setSingleShot(True)
         timer.timeout.connect(box.reject)
@@ -895,7 +898,6 @@ class Panel(QWidget):
         items.currentRowChanged.connect(show)
         search.textChanged.connect(refresh)
         refresh()
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(dlg.winId()), 0x11)
         dlg.exec()
         dlg.deleteLater()
 

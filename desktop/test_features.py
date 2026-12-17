@@ -259,6 +259,75 @@ def test_clear_all_history_when_search_hides_every_row(app, tmp_path):
         panel.deleteLater()
 
 
+def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
+    import ctypes
+    import threading
+    from types import SimpleNamespace
+
+    from main import Panel
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPushButton
+
+    excluded = set()
+
+    def set_affinity(hwnd, affinity):
+        if affinity == 0x11:  # WDA_EXCLUDEFROMCAPTURE
+            excluded.add(hwnd.value)
+        return 1
+
+    monkeypatch.setattr(ctypes.windll.user32, "SetWindowDisplayAffinity", set_affinity)
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    shown = []
+
+    def check(window):
+        shown.append((window.windowTitle(), int(window.winId()) in excluded))
+
+    def close_next_dialog(then=None):
+        def close():
+            dialog = app.activeModalWidget()
+            check(dialog)
+            if then:
+                then(dialog)
+            dialog.reject()
+
+        QTimer.singleShot(0, close)
+
+    def delete_entry(history):
+        close_next_dialog()
+        next(b for b in history.findChildren(QPushButton) if b.text() == "Delete").click()
+
+    try:
+        close_next_dialog()
+        panel.show_about()
+        panel.candidate = {"request": "open file"}
+        close_next_dialog()
+        panel.save_routine()
+        panel.history[:] = [["17:41", "Done", "log", "open notepad"]]
+        close_next_dialog(delete_entry)
+        panel.show_history()
+        panel.library.unavailable = True
+        close_next_dialog()
+        panel.persist()
+        close_next_dialog()
+        panel.configure()
+        session = SimpleNamespace(resolve=lambda *args: None)
+        panel.job = SimpleNamespace(
+            cancelled=threading.Event(), post=lambda *args: None, engine=SimpleNamespace(session=session)
+        )
+        close_next_dialog()
+        panel.event_received("confirm.request", {"confirm_id": "a", "summary": "press enter"})
+        panel.job = None
+        for overlay in (panel.ink, panel.buddy):
+            overlay.show()
+            check(overlay)
+            overlay.hide()
+        assert len(shown) == 9
+        assert [title for title, hidden in shown if not hidden] == []
+    finally:
+        panel.deleteLater()
+
+
 def test_product_name_and_attribution(app):
     from main import Panel
     from PySide6.QtWidgets import QLabel

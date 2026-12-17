@@ -1,6 +1,5 @@
 """Non-activating annotation layer. All coordinates arrive in frame pixels."""
 
-import ctypes
 import math
 import time
 
@@ -48,7 +47,6 @@ class Ink(QWidget):
         self.region = None
         self.clock = QTimer(self)
         self.clock.timeout.connect(self.tick)
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(self.winId()), 0x11)
 
     def clear(self):
         self.clock.stop()
