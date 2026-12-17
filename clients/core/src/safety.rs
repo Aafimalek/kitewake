@@ -55,11 +55,17 @@ impl KillSwitch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserEventKind {
-    KeyDown { escape: bool },
+    KeyDown {
+        escape: bool,
+    },
     KeyUp,
     MouseDown,
     MouseUp,
-    MouseMove,
+    /// `at`: where the pointer went (screen pixels), when the OS says.
+    /// The Assistive tolerance measures travel with it.
+    MouseMove {
+        at: Option<[i32; 2]>,
+    },
     Scroll,
 }
 
@@ -80,16 +86,77 @@ pub enum Decision {
     KillAll,
 }
 
-#[derive(Debug, Clone, Default)]
+/// How much pointer motion counts as "you took control", as in the macOS
+/// app (Settings > Safety). Gamepad, head and eye pointers drift and jitter
+/// by themselves, which Standard reads as a takeover.
+///
+/// Only motion changes: a key, click or scroll by the user takes over in
+/// every tolerance, and Esc twice always stops everything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerTolerance {
+    /// 2 moves within 0.25 s.
+    Sensitive,
+    /// 3 moves within 0.25 s, any distance.
+    #[default]
+    Standard,
+    /// 3 moves within 0.5 s that also travel 48 px in a straight line, so
+    /// drift in place never stops a task and a deliberate move still does.
+    Assistive,
+}
+
+/// Motion that takes over: `moves` events within `window_s` seconds whose
+/// oldest and newest positions are at least `min_travel` px apart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MotionRule {
+    moves: usize,
+    window_s: f64,
+    min_travel: f64,
+}
+
+impl PointerTolerance {
+    fn rule(self) -> MotionRule {
+        match self {
+            PointerTolerance::Sensitive => MotionRule {
+                moves: 2,
+                window_s: 0.25,
+                min_travel: 0.0,
+            },
+            PointerTolerance::Standard => MotionRule {
+                moves: 3,
+                window_s: 0.25,
+                min_travel: 0.0,
+            },
+            PointerTolerance::Assistive => MotionRule {
+                moves: 3,
+                window_s: 0.5,
+                min_travel: 48.0,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct InputArbiter {
     pub kill: KillSwitch,
-    moves: Vec<f64>,
+    rule: MotionRule,
+    moves: Vec<(f64, Option<[i32; 2]>)>,
+}
+
+impl Default for InputArbiter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl InputArbiter {
+    /// The Standard tolerance.
     pub fn new() -> Self {
+        Self::with_tolerance(PointerTolerance::Standard)
+    }
+    pub fn with_tolerance(tolerance: PointerTolerance) -> Self {
         InputArbiter {
             kill: KillSwitch::new(),
+            rule: tolerance.rule(),
             moves: Vec::new(),
         }
     }
@@ -112,10 +179,19 @@ impl InputArbiter {
         }
         match e.kind {
             UserEventKind::KeyDown { .. } | UserEventKind::MouseDown | UserEventKind::Scroll => Decision::Interrupt,
-            UserEventKind::MouseMove => {
-                self.moves.retain(|t| e.t - t <= 0.25);
-                self.moves.push(e.t);
-                if self.moves.len() >= 3 {
+            UserEventKind::MouseMove { at } => {
+                let rule = self.rule;
+                self.moves.retain(|(t, _)| e.t - t <= rule.window_s);
+                self.moves.push((e.t, at));
+                if self.moves.len() < rule.moves {
+                    return Decision::Ignore;
+                }
+                // Without positions the count alone decides.
+                let (Some([ax, ay]), Some([bx, by])) = (self.moves[0].1, at) else {
+                    return Decision::Interrupt;
+                };
+                let travel = (f64::from(bx) - f64::from(ax)).hypot(f64::from(by) - f64::from(ay));
+                if travel >= rule.min_travel {
                     Decision::Interrupt
                 } else {
                     Decision::Ignore
@@ -201,13 +277,98 @@ mod tests {
         );
         assert_eq!(a.observe(key(false, 0.2), false), Decision::Ignore);
         let mv = |t| UserEvent {
-            kind: UserEventKind::MouseMove,
+            kind: UserEventKind::MouseMove { at: None },
             tag: 0,
             t,
         };
         assert_eq!(a.observe(mv(1.0), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.1), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.2), true), Decision::Interrupt);
+    }
+
+    fn mv(t: f64, x: i32) -> UserEvent {
+        UserEvent {
+            kind: UserEventKind::MouseMove { at: Some([x, 100]) },
+            tag: 0,
+            t,
+        }
+    }
+
+    /// The decision for the last of `moves`, fed in order while the agent works.
+    fn after(tolerance: PointerTolerance, moves: &[UserEvent]) -> Decision {
+        let mut a = InputArbiter::with_tolerance(tolerance);
+        moves.iter().map(|e| a.observe(*e, true)).last().unwrap()
+    }
+
+    #[test]
+    fn each_pointer_tolerance_counts_motion_its_own_way() {
+        use PointerTolerance::*;
+        let two = [mv(0.0, 0), mv(0.1, 5)];
+        let three = [mv(0.0, 0), mv(0.1, 5), mv(0.2, 10)];
+        assert_eq!(after(Sensitive, &two), Decision::Interrupt);
+        assert_eq!(after(Standard, &two), Decision::Ignore);
+        assert_eq!(after(Standard, &three), Decision::Interrupt);
+        assert_eq!(PointerTolerance::default(), Standard);
+        // Standard and Sensitive forget moves older than 0.25 s.
+        let slow = [mv(0.0, 0), mv(0.3, 300), mv(0.6, 600)];
+        assert_eq!(after(Sensitive, &slow), Decision::Ignore);
+        assert_eq!(after(Standard, &slow), Decision::Ignore);
+        // Assistive: drift in place never takes over, however long it goes on.
+        let jitter: Vec<UserEvent> = (0..40).map(|i| mv(f64::from(i) * 0.05, (i % 2) * 30)).collect();
+        let mut a = InputArbiter::with_tolerance(Assistive);
+        assert!(jitter.iter().all(|e| a.observe(*e, true) == Decision::Ignore));
+        // A deliberate move of 48 px within 0.5 s does, and 47 px does not.
+        assert_eq!(
+            after(Assistive, &[mv(0.0, 0), mv(0.2, 20), mv(0.45, 48)]),
+            Decision::Interrupt
+        );
+        assert_eq!(
+            after(Assistive, &[mv(0.0, 0), mv(0.2, 20), mv(0.45, 47)]),
+            Decision::Ignore
+        );
+        // Three moves over 0.4 s are one motion only for Assistive (0.5 s window).
+        let spread = [mv(0.0, 0), mv(0.2, 100), mv(0.4, 200)];
+        assert_eq!(after(Assistive, &spread), Decision::Interrupt);
+        assert_eq!(after(Standard, &spread), Decision::Ignore);
+        // Without positions (Linux raw motion) the count alone decides.
+        let blind = |t| UserEvent {
+            kind: UserEventKind::MouseMove { at: None },
+            tag: 0,
+            t,
+        };
+        assert_eq!(
+            after(Assistive, &[blind(0.0), blind(0.1), blind(0.2)]),
+            Decision::Interrupt
+        );
+    }
+
+    #[test]
+    fn keys_clicks_scrolls_and_escape_twice_ignore_the_tolerance() {
+        for tolerance in [
+            PointerTolerance::Sensitive,
+            PointerTolerance::Standard,
+            PointerTolerance::Assistive,
+        ] {
+            for kind in [
+                UserEventKind::KeyDown { escape: false },
+                UserEventKind::MouseDown,
+                UserEventKind::Scroll,
+            ] {
+                let e = UserEvent { kind, tag: 0, t: 1.0 };
+                assert_eq!(after(tolerance, &[e]), Decision::Interrupt, "{tolerance:?} {kind:?}");
+            }
+            let mut a = InputArbiter::with_tolerance(tolerance);
+            assert_eq!(a.observe(key(true, 0.0), false), Decision::Ignore);
+            assert_eq!(a.observe(key(true, 0.5), false), Decision::KillAll, "{tolerance:?}");
+            // The agent's own moves never count.
+            let ours = UserEvent {
+                kind: UserEventKind::MouseMove { at: Some([500, 500]) },
+                tag: EVENT_TAG,
+                t: 2.0,
+            };
+            let mut a = InputArbiter::with_tolerance(tolerance);
+            assert!((0..5).all(|_| a.observe(ours, true) == Decision::Ignore));
+        }
     }
 
     #[test]

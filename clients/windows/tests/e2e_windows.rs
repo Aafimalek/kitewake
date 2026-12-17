@@ -426,3 +426,131 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+/// A Drive drag goes out in steps the hooks see as the agent's own moves,
+/// every step on the target, and leaves no button down.
+#[test]
+fn drive_drags_in_steps_over_the_target() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::plan::{self, Mapping};
+    use freefall_client_core::safety::{EVENT_TAG, UserEventKind};
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    let mut b = win::backends(Some(target), false).unwrap();
+    let monitor = win::monitor::Monitor::start().unwrap();
+    // Frame pixels are screen pixels here. The fixture sits at 120,120,
+    // 440x200 and has no control below y 270: drag along that strip.
+    let map = Mapping {
+        region: [0.0, 0.0, 4000.0, 4000.0],
+        frame: [4000, 4000],
+    };
+    let drag = |line: &str| plan::plan(&freefall_client_core::lines::parse(line).unwrap(), &map).unwrap();
+    let events = drag("drag 140 295 540 295");
+    assert_eq!(b.input.post(&events, Mode::Drive, Some(target)).unwrap(), "hid-events");
+    assert!(b.input.held().is_empty(), "the button is up");
+    std::thread::sleep(Duration::from_millis(200));
+    let moves: Vec<[i32; 2]> = monitor
+        .drain()
+        .into_iter()
+        .filter(|e| e.tag == EVENT_TAG)
+        .filter_map(|e| match e.kind {
+            UserEventKind::MouseMove { at } => at,
+            _ => None,
+        })
+        .collect();
+    assert!(moves.len() >= 9, "start and eight steps: {moves:?}");
+    assert!(moves.windows(2).all(|p| p[1][0] >= p[0][0]), "{moves:?}");
+    assert!(moves.iter().all(|p| (p[1] - 295).abs() <= 1), "{moves:?}");
+    let mut cursor = POINT::default();
+    // SAFETY: a plain read into a local.
+    unsafe { GetCursorPos(&mut cursor) }.unwrap();
+    assert!((cursor.x - 540).abs() <= 1 && (cursor.y - 295).abs() <= 1, "{cursor:?}");
+
+    // A drag whose end leaves the fixture is refused before anything is sent.
+    assert!(
+        b.input
+            .post(&drag("drag 140 295 900 295"), Mode::Drive, Some(target))
+            .unwrap_err()
+            .contains("off_target_window")
+    );
+    assert!(b.input.held().is_empty());
+}
+
+/// The real hooks feed the session: an untagged key while the model is
+/// thinking (no command yet) takes over; the agent's own tagged key does not.
+#[test]
+fn a_key_while_the_model_thinks_takes_over_through_the_hooks() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::fakes;
+    use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_F24,
+    };
+    win::init().unwrap();
+    let monitor = win::monitor::Monitor::start().unwrap();
+    // F24: a key no app on the runner acts on.
+    let f24 = |extra: usize| {
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_F24,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: extra,
+                },
+            },
+        };
+        let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+        // SAFETY: two initialized keyboard records.
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let say = |brain: &mut MemTransport, kind: &str, data: &str| {
+        let env = format!(r#"{{"type":"{kind}","id":"evt_b","session":"s_1","ts":1.0,"data":{data}}}"#);
+        brain.send_text(env).unwrap();
+    };
+    let (client_end, mut brain) = mem_pair();
+    say(
+        &mut brain,
+        "session.created",
+        r#"{"session":"s_1","brain":"freefall/0.2"}"#,
+    );
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+    c.set_user_monitor(Box::new(move || monitor.drain()));
+    c.start(Duration::from_secs(5)).unwrap();
+    say(&mut brain, "computer.label.updated", r#"{"label":"Thinking"}"#);
+    c.pump(Duration::from_millis(200)).unwrap();
+    f24(freefall_windows::keys::EXTRA_INFO);
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore, "the agent's own key");
+    f24(0);
+    assert_eq!(c.poll_user().unwrap(), Decision::Interrupt, "the user's key");
+    let nack = loop {
+        match brain.recv(Duration::from_secs(2)).unwrap().expect("no NACK") {
+            Incoming::Text(t) if t.contains("computer.input.nack") => break t,
+            _ => continue,
+        }
+    };
+    for part in [r#""scope":"user-input""#, r#""cmd_ids":[]"#, r#""released":[]"#] {
+        assert!(nack.contains(part), "{nack}");
+    }
+}

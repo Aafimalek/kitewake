@@ -58,9 +58,19 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 | Esc twice, takeover | `WH_KEYBOARD_LL` and `WH_MOUSE_LL` on their own thread, never swallowing input; the session polls them between brain messages and before every command; if the hook loop fails (`GetMessageW` returns -1) the session stops as if Esc was pressed twice | `hooks.rs`, core `safety.rs`, `session.rs` (`poll_user`) |
 
 Esc twice stops the session in every mode. Takeover (user input interrupting
-the agent) applies while commands run or the agent holds a key or button,
-and not in background or guide mode, as in the macOS app: the rest of the
-batch never runs and held keys are let go.
+the agent) applies while the model plans or acts (label Thinking or
+Working), commands run or the agent holds a key or button, and not in
+background or guide mode, as in the macOS app: the rest of the batch never
+runs, held keys are let go, and commands the brain sent before it read the
+NACK never run either. A key, click or scroll always takes over; pointer
+motion takes over by the pointer tolerance (`ClientConfig::pointer`):
+Standard, the default, is 3 moves within 0.25 s, Sensitive 2 moves, and
+Assistive 3 moves within 0.5 s that travel at least 48 px in a straight
+line, so a drifting head or gamepad pointer does not stop a task.
+
+A drag goes out as the macOS app posts it: press, a 50 ms pause, eight steps
+along the line 12 ms apart, release. In Private mode every step must be on
+the target. Background mode posts only the press and the release.
 
 Esc twice may not reach Freefall while a window running as administrator
 has focus: Windows does not pass input meant for an elevated window to a
