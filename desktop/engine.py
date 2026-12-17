@@ -174,6 +174,7 @@ class Desktop:
         self.notify = notify
         self.finished = asyncio.Event()
         self.result = "Stopped"
+        self.failed = False
         self.region = None
         self.closing = False
         self.playback = None
@@ -195,11 +196,15 @@ class Desktop:
             # expires its own unique confirmation id after 60 seconds.
             self.notify(kind, data)
             return
+        if kind == "error":
+            self.failed = True  # the brain then reports the failed task as stopped
         if kind == "task.updated" and not self.req.live and data["origin"] == "user":
             if data["state"] in ("done", "stopped"):
-                self.result = data["state"].capitalize()
+                self.result = "Failed" if self.failed and data["state"] == "stopped" else data["state"].capitalize()
                 self.finished.set()
         if kind == "live.state" and not data["on"]:
+            if data.get("error"):
+                self.result = "Failed"
             self.finished.set()
         if kind in ("computer.commands", "ink.draw", "computer.safety.started"):
             data["desktop_region"] = self.region
@@ -299,6 +304,7 @@ class Desktop:
                 await self.finished.wait()
         except Exception as exc:
             self.notify("error", {"message": redact(str(exc))})
+            self.result = "Failed"
             self.finished.set()
 
     async def run(self):

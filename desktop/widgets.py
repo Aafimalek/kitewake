@@ -72,8 +72,15 @@ QToolTip {background:#ffffff; color:#191b23; padding:5px}
 """
 
 
-def theme(choice):
-    dark = choice == "Dark" or choice == "System" and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+def theme(choice, scheme=None):
+    """Apply Light, Dark or System. System keeps following the Windows app mode."""
+    app = QApplication.instance()
+    if app.property("theme") is None:
+        app.styleHints().colorSchemeChanged.connect(lambda scheme: theme(app.property("theme"), scheme))
+    app.setProperty("theme", choice)
+    if scheme is None:
+        scheme = app.styleHints().colorScheme()
+    dark = choice == "Dark" or choice == "System" and scheme == Qt.ColorScheme.Dark
     style = STYLE
     if dark:
         for source, target in {
@@ -96,7 +103,7 @@ def theme(choice):
             "#e64012": "#ff7957",
         }.items():
             style = style.replace(source, target)
-    QApplication.instance().setStyleSheet(style)
+    app.setStyleSheet(style)
 
 
 def kite(size):
@@ -246,7 +253,6 @@ class Buddy(QLabel):
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.hide)
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(self.winId()), 0x11)
 
     def fly(self, region, target):
         if not region or not target:
@@ -423,7 +429,6 @@ class Settings(QDialog):
         actions.accepted.connect(self.save)
         actions.rejected.connect(self.reject)
         layout.addWidget(actions)
-        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(self.winId()), 0x11)
 
     def diagnostics(self):
         from engine import worker_path

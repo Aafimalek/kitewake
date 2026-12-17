@@ -222,6 +222,217 @@ def test_routine_rejects_wrong_scope_before_launch():
     Request("run open file", "ollama:fixture", target="Notepad", routines=rows, routine_only=True).validate()
 
 
+def answer_next_question(app, choice):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    def answer():
+        if isinstance(box := app.activeModalWidget(), QMessageBox):
+            box.button(choice).click()
+
+    QTimer.singleShot(0, answer)
+
+
+def test_clear_all_history_when_search_hides_every_row(app, tmp_path):
+    from main import Panel
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QLineEdit, QMessageBox, QPushButton
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    panel.history[:] = [["17:41", "Done", "first log", "open notepad"], ["17:42", "Done", "second log", "open paint"]]
+
+    def clear_all():
+        dialog = app.activeModalWidget()
+        try:
+            dialog.findChild(QLineEdit).setText("no task matches this")
+            answer_next_question(app, QMessageBox.Yes)
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == "Clear all").click()
+        finally:
+            dialog.reject()
+
+    QTimer.singleShot(0, clear_all)
+    try:
+        panel.show_history()
+        assert panel.history == []
+    finally:
+        panel.deleteLater()
+
+
+def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
+    import ctypes
+    import threading
+    from types import SimpleNamespace
+
+    from main import Panel
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QPushButton
+
+    excluded = set()
+
+    def set_affinity(hwnd, affinity):
+        if affinity == 0x11:  # WDA_EXCLUDEFROMCAPTURE
+            excluded.add(hwnd.value)
+        return 1
+
+    monkeypatch.setattr(ctypes.windll.user32, "SetWindowDisplayAffinity", set_affinity)
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    shown = []
+
+    def check(window):
+        shown.append((window.windowTitle(), int(window.winId()) in excluded))
+
+    def close_next_dialog(then=None):
+        def close():
+            dialog = app.activeModalWidget()
+            check(dialog)
+            if then:
+                then(dialog)
+            dialog.reject()
+
+        QTimer.singleShot(0, close)
+
+    def delete_entry(history):
+        close_next_dialog()
+        next(b for b in history.findChildren(QPushButton) if b.text() == "Delete").click()
+
+    try:
+        close_next_dialog()
+        panel.show_about()
+        panel.candidate = {"request": "open file"}
+        close_next_dialog()
+        panel.save_routine()
+        panel.history[:] = [["17:41", "Done", "log", "open notepad"]]
+        close_next_dialog(delete_entry)
+        panel.show_history()
+        panel.library.unavailable = True
+        close_next_dialog()
+        panel.persist()
+        close_next_dialog()
+        panel.configure()
+        session = SimpleNamespace(resolve=lambda *args: None)
+        panel.job = SimpleNamespace(
+            cancelled=threading.Event(), post=lambda *args: None, engine=SimpleNamespace(session=session)
+        )
+        close_next_dialog()
+        panel.event_received("confirm.request", {"confirm_id": "a", "summary": "press enter"})
+        panel.job = None
+        for overlay in (panel.ink, panel.buddy):
+            overlay.show()
+            check(overlay)
+            overlay.hide()
+        assert len(shown) == 9
+        assert [title for title, hidden in shown if not hidden] == []
+    finally:
+        panel.deleteLater()
+
+
+def test_stop_closes_every_open_confirmation(app):
+    import threading
+    from types import SimpleNamespace
+
+    from main import Panel
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    panel = Panel(testing=True)
+    replies = []
+    session = SimpleNamespace(
+        resolve=lambda key, approved: replies.append((key, approved)), draw_event=lambda event: None
+    )
+    job = SimpleNamespace(cancelled=threading.Event(), engine=SimpleNamespace(session=session))
+    job.post = lambda fn, *args: fn(*args)
+    job.stop = job.cancelled.set
+    left_open = []
+
+    def close_leftovers():
+        if isinstance(box := app.activeModalWidget(), QMessageBox):
+            left_open.append(box.text())
+            box.reject()
+
+    def ask_again():
+        # A Live barge-in drops the brain's pending confirmation, and the agent asks again.
+        QTimer.singleShot(0, panel.cancel)
+        panel.event_received("confirm.request", {"confirm_id": "b", "summary": "press delete"})
+        QTimer.singleShot(0, close_leftovers)
+
+    try:
+        panel.job = job
+        QTimer.singleShot(0, ask_again)
+        panel.event_received("confirm.request", {"confirm_id": "a", "summary": "press enter"})
+        assert job.cancelled.is_set()
+        assert left_open == []
+        assert replies == []
+    finally:
+        panel.job = None
+        panel.deleteLater()
+
+
+@pytest.mark.parametrize(("choice", "dark"), [("System", True), ("Light", False)])
+def test_theme_follows_windows_only_for_system(app, choice, dark):
+    from PySide6.QtCore import Qt
+    from widgets import theme
+
+    theme(choice)
+    try:
+        dark_styles = []
+        for scheme in (Qt.ColorScheme.Light, Qt.ColorScheme.Dark):
+            app.styleHints().colorSchemeChanged.emit(scheme)  # Windows switched its app mode
+            dark_styles.append("#24262e" in app.styleSheet())  # the dark panel background
+        assert dark_styles == [False, dark]
+    finally:
+        theme("Light")
+
+
+@pytest.fixture
+def launch(monkeypatch):
+    """Launch as a made-up Windows user, so no test ever reaches the user's real Kitewake."""
+    import uuid
+
+    user = "test-" + uuid.uuid4().hex
+    for name in ("LOGNAME", "USER", "LNAME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("USERNAME", user)
+    monkeypatch.setattr(sys, "argv", ["main.py"])
+    return "Kitewake." + user
+
+
+def test_second_launch_hands_off_to_the_running_copy(app, launch):
+    import ctypes
+
+    from main import main
+    from PySide6.QtNetwork import QLocalServer
+
+    # What a running Kitewake holds for this user: its session mutex and its pipe.
+    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\" + launch)
+    running = QLocalServer()
+    running.listen(launch)
+    try:
+        assert main() == 0  # no second panel or tray icon
+        assert running.waitForNewConnection(5000)[0]
+    finally:
+        running.close()
+
+
+def test_running_copy_comes_forward_when_launched_again(app, launch):
+    from main import Panel, main, running_copy
+    from PySide6.QtCore import QDeadlineTimer
+
+    panel = Panel(testing=True)  # hidden in the tray
+    try:
+        assert not running_copy(launch)
+        panel.answer_launches(launch)
+        assert main() == 0
+        deadline = QDeadlineTimer(5000)
+        while not panel.isVisible() and not deadline.hasExpired():
+            app.processEvents()
+        assert panel.isVisible()
+    finally:
+        panel.hide()
+        panel.deleteLater()
+
+
 def test_product_name_and_attribution(app):
     from main import Panel
     from PySide6.QtWidgets import QLabel

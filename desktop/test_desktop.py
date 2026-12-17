@@ -1,6 +1,7 @@
 """Offline desktop regressions. No microphone, keys, or physical input required."""
 
 import asyncio
+import json
 import os
 import struct
 from unittest.mock import patch
@@ -73,3 +74,80 @@ def test_demo():
     assert [cmd["line"].split()[0] for cmd in commands] == ["say", "move", "click", "type", "done"]
     assert all(cmd["mode"] == "dry-run" for cmd in commands)
     assert demo.writer.is_closing()
+
+
+@pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")
+def test_failed_task_reports_failed(monkeypatch):
+    from freefall.providers.fake import FakeProvider
+    from freefall.server import session
+
+    class Unavailable(FakeProvider):
+        async def stream(self, *args, **kwargs):
+            raise RuntimeError("model unavailable")
+            yield
+
+    monkeypatch.setattr(session, "get_provider", lambda *a, **kw: Unavailable("demo"))
+    events = []
+    demo = Desktop(Request("Demo"), lambda *args: events.append(args))
+    assert asyncio.run(asyncio.wait_for(demo.run(), 15)) == "Failed"
+    assert [kind for kind, _ in events].count("error") == 1
+
+
+@pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")
+def test_esc_twice_reports_stopped(monkeypatch):
+    from main import Job
+
+    from freefall.providers.fake import FakeProvider
+    from freefall.server import session
+
+    monkeypatch.setattr(session, "get_provider", lambda *a, **kw: FakeProvider("demo", first_token_s=30))
+    job = Job(Request("Demo"))
+    events = []
+    # The worker sends this when the user presses Esc twice.
+    escape = json.dumps({"type": "computer.input.nack", "data": {"scope": "escape"}})
+
+    def received(kind, data):
+        events.append(kind)
+        if kind == "task.updated" and data["state"] not in ("done", "stopped") and events.count(kind) == 1:
+            asyncio.get_running_loop().create_task(job.engine.session.receive(escape))
+
+    job.event.connect(received)
+    job.run()  # on this thread, so the model is still thinking when Esc arrives
+    assert job.result == "Stopped"
+    assert "error" not in events
+
+
+@pytest.mark.parametrize(
+    ("events", "result"),
+    [
+        ([("live.state", {"on": False, "provider": "openai", "error": "live session closed"})], "Failed"),
+        ([("live.state", {"on": False, "provider": "openai"})], "Stopped"),
+        # A delegated task can fail while Live keeps running. Ending Live is still a stop.
+        ([("error", {"message": "Task failed"}), ("live.state", {"on": False, "provider": "openai"})], "Stopped"),
+    ],
+)
+def test_live_session_result(events, result):
+    desktop = Desktop(Request("", "ollama:fixture", live="openai-realtime:gpt-realtime"), lambda *args: None)
+
+    async def check():
+        for kind, data in events:
+            await desktop.send(json.dumps({"type": kind, "data": data}))
+
+    asyncio.run(check())
+    assert desktop.finished.is_set() and desktop.result == result
+
+
+def test_live_that_cannot_start_reports_failed():
+    from types import SimpleNamespace
+
+    async def unavailable(provider, speak):
+        raise RuntimeError("Live provider unavailable")
+
+    events = []
+    desktop = Desktop(
+        Request("", "ollama:fixture", live="openai-realtime:gpt-realtime"), lambda *args: events.append(args)
+    )
+    desktop.session = SimpleNamespace(live_start=unavailable)
+    asyncio.run(asyncio.wait_for(desktop.listen(), 2))
+    assert events == [("error", {"message": "Live provider unavailable"})]
+    assert desktop.finished.is_set() and desktop.result == "Failed"
