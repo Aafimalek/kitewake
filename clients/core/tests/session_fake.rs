@@ -327,6 +327,30 @@ fn a_moved_element_is_found_again_only_when_nothing_else_could_be_it() {
 }
 
 #[test]
+fn a_moved_button_is_never_found_again_in_another_dialog() {
+    let dialog = |text: &str, ok: [i64; 4]| AxNode {
+        role: "window".into(),
+        title: Some(text.into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [0, 0, 1280, 800],
+        dialog: true,
+        children: vec![button("OK", ok, true)],
+        ..Default::default()
+    };
+    let (mut c, mut brain, h, numbers) = element_session(vec![dialog("Delete all files?", [600, 300, 80, 30])]);
+    let ok = numbers.iter().find(|(t, _)| t == "OK").unwrap().1;
+    // That dialog closed and another opened, with its own OK elsewhere.
+    *h.tree.borrow_mut() = vec![dialog("Keep the files?", [600, 400, 80, 30])];
+    let r = command(&mut brain, &mut c, json!([press(ok)]));
+    assert_eq!(r[0]["error"], json!("stale_target"), "{r:?}");
+    // The same dialog, its OK moved: found again.
+    *h.tree.borrow_mut() = vec![dialog("Delete all files?", [600, 400, 80, 30])];
+    let r = command(&mut brain, &mut c, json!([press(ok)]));
+    assert_eq!(r[0]["observed"]["via"], json!("ax-press"), "{r:?}");
+}
+
+#[test]
 fn an_element_with_nothing_to_press_is_clicked_at_its_centre() {
     let (mut c, mut brain, h, numbers) = element_session(vec![
         button("Icon", [600, 300, 80, 30], true),

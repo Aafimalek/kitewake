@@ -129,18 +129,21 @@ fn same_frame(a: &AxElement, b: &AxElement) -> bool {
 }
 
 /// The element `el` of the model's `table` after it moved: the one element
-/// of `now` with its identity. None when it has no name and no automation
-/// id (a role alone names nothing), when the model's table already held
-/// another element like it, or when `now` holds none or several.
+/// of `now` with its identity, in a dialog with the same text (the safety
+/// gate judged the line with that text: an "OK" of another dialog is
+/// another button). None when it has no name and no automation id (a role
+/// alone names nothing), when the model's table already held another
+/// element like it, or when `now` holds none or several.
 fn refind<'a>(el: &AxElement, table: &[AxElement], now: &'a [AxElement]) -> Option<&'a AxElement> {
     let (_, title, label, placeholder, id) = identity(el);
     if [title, label, placeholder, id].iter().all(Option::is_none) {
         return None;
     }
-    if table.iter().filter(|e| identity(e) == identity(el)).count() != 1 {
+    let like_el = |e: &&AxElement| identity(e) == identity(el) && e.dialog == el.dialog;
+    if table.iter().filter(like_el).count() != 1 {
         return None;
     }
-    let mut like = now.iter().filter(|e| identity(e) == identity(el));
+    let mut like = now.iter().filter(like_el);
     match (like.next(), like.next()) {
         (Some(e), None) => Some(e),
         _ => None,
