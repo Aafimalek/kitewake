@@ -1,6 +1,6 @@
 ## Problem and change
 
-Link the issue and describe what changes for someone using Freefall.
+Link the issue and describe what changes for someone using Kitewake.
 
 ## Evidence
 

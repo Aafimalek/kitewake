@@ -1,6 +1,8 @@
 # Weekly, grouped update pull requests for the workflows' actions, the Python
 # pins (pyproject.toml, the CI tools' lock) and the Rust lock. Every bump still
-# passes the full merge gate (make ci) before it lands.
+# passes the full merge gate (make ci) before it lands. Groups take minor and
+# patch updates only: a major bump (an API break, like windows 0.62 to 0.101)
+# arrives as its own pull request so the rest of the group can land.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -13,6 +15,7 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: pip
     directories: ["/", "/scripts/ci", "/desktop"]
@@ -24,6 +27,7 @@ updates:
     groups:
       python:
         patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: cargo
     directory: /clients
@@ -35,3 +39,4 @@ updates:
     groups:
       rust:
         patterns: ["*"]
+        update-types: [minor, patch]
