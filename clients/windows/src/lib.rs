@@ -15,6 +15,9 @@
 //!   EVENT_TAG only in drive mode, refused while a modifier is held ([`keys`]).
 //! - user monitor: low-level keyboard and mouse hooks; Esc twice stops
 //!   everything, user input takes over ([`hooks`], `win::monitor`).
+//! - open: a Start menu app, a folder or a link, in full-screen Drive only;
+//!   the launched app id always comes from the Start menu ([`open`],
+//!   `win::open`).
 //!
 //! Everything that decides something is OS-neutral and tested on any OS.
 //! The `win` module only calls the Windows APIs and is compiled on Windows

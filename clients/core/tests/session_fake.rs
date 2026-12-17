@@ -824,6 +824,67 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
         json!("bad_command: this client cannot open apps or folders yet")
     );
     assert!(h.posted.borrow().is_empty());
+    assert!(h.opened.borrow().is_empty());
+}
+
+#[test]
+fn full_screen_drive_opens_the_name_as_written_and_reports_it() {
+    let (mut c, mut brain, h) = drive_session();
+    let open = |id: &str, name: &str| json!([cmd(id, &format!("open \"{name}\""))]);
+    let r = command(&mut brain, &mut c, open("c1", "Google Chrome"));
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "open", "open": "app", "opened_app": "Google Chrome"})
+    );
+    let link = "https://Example.com/Watch?v=AbC";
+    let r = command(&mut brain, &mut c, open("c2", link));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert_eq!(*h.opened.borrow(), ["Google Chrome", link], "case kept");
+    assert!(h.posted.borrow().is_empty(), "open posts no input");
+}
+
+#[test]
+fn only_a_consented_full_screen_drive_session_opens() {
+    let cannot = "bad_command: this client cannot open apps or folders yet";
+    for (mode, consent, private, name, error) in [
+        (Mode::Drive, false, false, "Notepad", "bad_command: drive needs consent"),
+        (Mode::Drive, true, true, "FixtureApp", cannot),
+        (Mode::Drive, true, true, "Notepad", "off_target_app"),
+        (Mode::Background, false, true, "FixtureApp", cannot),
+        (
+            Mode::Guide,
+            false,
+            false,
+            "Notepad",
+            "bad_command: guide mode never acts",
+        ),
+    ] {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, h) = fakes::backends(private.then_some(APP));
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.mode = mode;
+        cfg.drive_consent = consent;
+        if private {
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: APP,
+                name: "FixtureApp".into(),
+            };
+        }
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        c.start(T).unwrap();
+        brain.expect("session.create");
+        let line = format!("open \"{name}\"");
+        let r = command(
+            &mut brain,
+            &mut c,
+            json!([{"cmd_id": "c1", "line": line, "frame_seq": 1, "mode": mode.as_str()}]),
+        );
+        assert_eq!(r[0]["error"], json!(error), "{} {name}", mode.as_str());
+        assert!(h.opened.borrow().is_empty(), "{} {name}", mode.as_str());
+    }
 }
 
 #[test]

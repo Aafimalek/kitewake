@@ -50,6 +50,29 @@ pub trait Accessibility {
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
 }
 
+/// What `open` started, reported in `observed` (`open`, `opened_app`) so the
+/// brain can check the screen against it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Opened {
+    /// An app, by the name the system shows for it.
+    App(String),
+    Folder,
+    Url,
+    /// A mailto draft.
+    Draft,
+}
+
+impl Opened {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Opened::App(_) => "app",
+            Opened::Folder => "folder",
+            Opened::Url => "url",
+            Opened::Draft => "draft",
+        }
+    }
+}
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
@@ -61,9 +84,11 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
-    /// Called only from a consented, full-screen Drive session. The backend
-    /// chooses known applications. Never interpret a model string as a path.
-    fn open_app(&self, _name: &str) -> Result<(), String> {
+    /// `open "name"`, called only from a consented, full-screen Drive
+    /// session. The backend resolves the name against what the system lists
+    /// (apps, folders) or a checked link, and never runs a model string as a
+    /// program.
+    fn open(&self, _name: &str) -> Result<Opened, String> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A

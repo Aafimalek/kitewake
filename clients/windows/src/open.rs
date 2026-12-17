@@ -10,6 +10,8 @@
 use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 
+use freefall_client_core::backend::Opened;
+
 /// The brain's wording (`freefall/open_links.py`).
 pub const REFUSED: &str = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft";
 pub const INVALID: &str = "open_invalid_url: check the address and encode spaces as %20";
@@ -26,6 +28,18 @@ pub enum OpenTarget {
     Folder(PathBuf),
     /// A Start menu app: its display name and its AppsFolder parsing name.
     App { display: String, id: String },
+}
+
+impl OpenTarget {
+    /// What the session reports: the kind, and an app's display name.
+    pub fn opened(self) -> Opened {
+        match self {
+            OpenTarget::App { display, .. } => Opened::App(display),
+            OpenTarget::Folder(_) => Opened::Folder,
+            OpenTarget::Link(url) if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) => Opened::Draft,
+            OpenTarget::Link(_) => Opened::Url,
+        }
+    }
 }
 
 /// The per-user folders Windows tracks (SHGetKnownFolderPath), so a
@@ -448,6 +462,15 @@ mod tests {
         for url in LINKS {
             assert_eq!(open(url), Ok(OpenTarget::Link(url.into())), "{url}");
         }
+    }
+
+    #[test]
+    fn the_session_hears_what_opened() {
+        let kind = |name: &str| open(name).unwrap().opened();
+        assert_eq!(kind("chrome"), Opened::App("Google Chrome".into()));
+        assert_eq!(kind("Downloads"), Opened::Folder);
+        assert_eq!(kind("https://Example.com/A"), Opened::Url);
+        assert_eq!(kind("MAILTO:a@example.com"), Opened::Draft);
     }
 
     #[test]

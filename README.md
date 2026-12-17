@@ -35,7 +35,7 @@ If you installed this fork's **Freefall Desktop** MSI, quit the old app before y
 | Dry-run | Plans without posting input. Real planners still receive the chosen screen scope. |
 | Guide | Answers and points to targets. You perform the actions. |
 | Background | Uses Windows UI Automation and window messages on one visible app. Some controls and shortcuts require Drive. |
-| Drive | Can move the real cursor, click and type after explicit approval. Private Drive only acts on its bound app. Full-screen Drive can directly open Notepad, Calculator, Paint, File Explorer and Snipping Tool when available. |
+| Drive | Can move the real cursor, click and type after explicit approval. Private Drive only acts on its bound app. Full-screen Drive can directly open any Start menu app ("open Chrome"), a folder ("open Downloads") or a web or mailto link ("open youtube.com"). |
 
 **Stop** from the app or its tray menu. Press **Esc twice within one second** during a real task. Elevated windows may block keyboard hooks. Close the panel to cancel and hide it, click the tray icon to reopen, or choose **Quit** to end the process. Uninstall via Windows Settings. Remove saved keys separately in the app or Windows Credential Manager.
 
