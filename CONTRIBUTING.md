@@ -8,6 +8,8 @@ Search issues for the same behavior. File a minimal reproduction with your Windo
 
 ## Run from source
 
+The upstream installer tests need Git for Windows and its POSIX tools. If PowerShell cannot find `sh`, add the Git `usr\bin` directory to this test session's PATH.
+
 Install the prerequisites in [README](README.md#build-locally) and create the virtual environment there. Use a topic branch from main. From the repository root in PowerShell run
 
 ```powershell

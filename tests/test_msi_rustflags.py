@@ -38,10 +38,16 @@ def test_msi_restores_rustflags(tmp_path, original, outcome):
         @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
             ConvertTo-Json -Compress
     }
+    # The synthetic artifact has no PE headers. Verify the script calls
+    # its import checker with the staged file before reaching the network.
+    function Test-StagedImports {
+        if ($args[2] -ne 'imports' -or !(Test-Path -LiteralPath $args[3])) { throw 'bad import check' }
+        $global:LASTEXITCODE = 0
+    }
     function Invoke-WebRequest { throw 'stopped before download' }
     $expected = @{ success = 'stopped before download'; failure = 'cargo build failed'; throw = 'cannot start cargo' }
     try {
-        & .\clients\windows\packaging\build-msi.ps1 -PythonUrl offline -PythonSha256 ('0' * 64)
+        & .\clients\windows\packaging\build-msi.ps1 -HostPython Test-StagedImports -PythonSha256 ('0' * 64)
     } catch {
         if ($_.Exception.Message -ne $expected[$env:CARGO_OUTCOME]) { throw }
         if ($observed -notlike '*--remap-path-prefix=*=freefall*--remap-path-prefix=*=cargo*') {

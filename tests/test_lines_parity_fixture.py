@@ -218,10 +218,16 @@ def test_element_tables_and_stores_are_the_same():
         assert _jsonable(got) == case["out"], case["in"]
 
 
-def test_event_plans_and_mappings_are_the_same():
+def test_event_plans_and_mappings_are_the_same(monkeypatch):
+    from types import SimpleNamespace
+
     from freefall.act import events
     from freefall.act.mapping import Mapping
 
+    # These fixture descriptions use Quartz codes. Test Windows virtual
+    # key descriptions independently in test_windows_input.py.
+    as_brain_host(monkeypatch, "macos")
+    monkeypatch.setattr(events, "sys", SimpleNamespace(platform="darwin"))
     act = fixture()["act"]
     assert len(act["plans"]) >= 40
     fields = ("kind", "x", "y", "button", "click_state", "keycode", "key", "flags", "text", "dx", "dy", "ms")

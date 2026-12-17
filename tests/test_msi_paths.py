@@ -34,10 +34,16 @@ def test_msi_uses_literal_checkout_paths(tmp_path, checkout):
         @{ reason = 'compiler-artifact'; target = @{ name = 'freefall-windows' }; executable = $exe } |
             ConvertTo-Json -Compress
     }
+    # The synthetic artifact has no PE headers. Verify the script calls
+    # its import checker with the staged file before reaching the network.
+    function Test-StagedImports {
+        if ($args[2] -ne 'imports' -or !(Test-Path -LiteralPath $args[3])) { throw 'bad import check' }
+        $global:LASTEXITCODE = 0
+    }
     function Invoke-WebRequest { throw 'stopped before download' }
     try {
         $script = Join-Path $env:CHECKOUT 'clients\windows\packaging\build-msi.ps1'
-        & $script -PythonUrl offline -PythonSha256 ('0' * 64)
+        & $script -HostPython Test-StagedImports -PythonSha256 ('0' * 64)
     } catch {
         if ($_.Exception.Message -ne 'stopped before download') { throw }
         exit 0
