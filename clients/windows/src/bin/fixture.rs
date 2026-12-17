@@ -29,8 +29,8 @@ mod app {
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD,
         GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostQuitMessage,
         RegisterClassW, SW_SHOW, SW_SHOWNOACTIVATE, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_POPUP,
-        WS_TABSTOP, WS_VISIBLE,
+        WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP,
+        WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -121,12 +121,20 @@ mod app {
                 ..Default::default()
             };
             RegisterClassW(&wc);
+            // --background-only shows the window without activating it, so a
+            // test never takes focus from the desktop it runs on. It must stay
+            // a normal window: Windows Graphics Capture refuses a window item
+            // for a WS_EX_NOACTIVATE window on the hosted runner (E_INVALIDARG).
             let passive = std::env::args().any(|arg| arg == "--background-only");
             let hwnd = CreateWindowExW(
-                if passive { WS_EX_NOACTIVATE } else { WINDOW_EX_STYLE(0) },
+                WINDOW_EX_STYLE(0),
                 class,
                 w!("Freefall Fixture"),
-                WS_POPUP | WS_BORDER | WS_VISIBLE,
+                if passive {
+                    WS_POPUP | WS_BORDER
+                } else {
+                    WS_POPUP | WS_BORDER | WS_VISIBLE
+                },
                 120,
                 120,
                 440,
