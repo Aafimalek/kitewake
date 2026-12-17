@@ -5,9 +5,10 @@ conftest.py gives each test a PC with no keys, no Codex sign-in and no Ollama. N
 
 import sys
 
+import choice
 import keycheck
 import pytest
-from engine import credential
+from engine import DEMO, credential
 from keycheck import Verdict
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
 from test_prefs import field
@@ -191,4 +192,153 @@ def test_save_with_a_refused_key_keeps_settings_open(app, panel, sent):
     assert Verdict.REFUSED.message in text and "Save without checking" in text
     assert KEY not in text
     assert credential("openai") == ""
-    assert panel.prefs["model"] == "fake:demo"
+    assert panel.prefs["model"] == DEMO
+
+
+def test_a_key_saved_on_the_demo_model_selects_its_provider(app, panel, sent):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    sent.status = 200
+
+    def paste_and_save():
+        dialog = app.activeModalWidget()
+        field(dialog, "Provider").setCurrentText("openai")
+        field(dialog, "API key").findChild(QLineEdit).setText(KEY)
+        dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Save).click()
+        if dialog.isVisible():
+            dialog.reject()
+
+    QTimer.singleShot(0, paste_and_save)
+    panel.configure()
+    assert len(sent) == 1 and credential("openai") == KEY
+    assert panel.prefs["model"] == panel.planner == "openai:gpt-6-luna"
+    assert not panel.prefs["model_picked"]  # the user's choice from now on
+    assert not panel.welcome.isVisibleTo(panel)
+
+
+def test_a_key_checked_then_cancelled_still_changes_the_offer(app, panel, sent):
+    from PySide6.QtCore import QTimer
+
+    sent.status = 200
+
+    def check_and_cancel():
+        dialog = app.activeModalWidget()
+        try:
+            paste_key(app, dialog, "openai")
+        finally:
+            dialog.reject()
+
+    QTimer.singleShot(0, check_and_cancel)
+    panel.configure()
+    assert panel.prefs["model"] == DEMO
+    shown(panel, "Use OpenAI").click()
+    assert panel.prefs["model"] == "openai:gpt-6-luna"
+
+
+def pick_first_model(app, panel):
+    """Run the launch pick and wait until it is final."""
+    done = []
+    panel.first_model_done.connect(lambda: done.append(True))
+    panel.pick_first_model()
+    wait_until(app, lambda: done)
+
+
+@pytest.fixture
+def this_pc(monkeypatch):
+    """What the slow checks answer, and whether they ran."""
+    pc = Requests()
+    pc.chatgpt, pc.pulled = False, []
+
+    def chatgpt_signed_in():
+        pc.append("codex")
+        return pc.chatgpt
+
+    def ollama_models():
+        pc.append("ollama")
+        return pc.pulled
+
+    monkeypatch.setattr(choice, "chatgpt_signed_in", chatgpt_signed_in)
+    monkeypatch.setattr(choice, "ollama_models", ollama_models)
+    return pc
+
+
+@pytest.mark.parametrize(
+    ("keys", "chatgpt", "pulled", "planner"),
+    [
+        (["openai", "gemini"], True, ["qwen3-vl:4b-instruct"], "openai:gpt-6-luna"),
+        (["gemini"], True, ["qwen3-vl:4b-instruct"], "chatgpt:default"),
+        ([], False, ["llama3.1:8b", "qwen2.5vl:7b"], "ollama:qwen2.5vl:7b"),
+        (["gemini"], False, ["llama3.1:8b"], DEMO),  # Gemini's default failed a benchmark safety check
+    ],
+)
+def test_a_fresh_install_starts_on_the_first_planner_that_works(app, panel, this_pc, keys, chatgpt, pulled, planner):
+    for vendor in keys:
+        credential(vendor, KEY)
+    this_pc.chatgpt, this_pc.pulled = chatgpt, pulled
+    pick_first_model(app, panel)
+    assert panel.prefs["model"] == panel.planner == planner
+    assert panel.model.text().startswith("Offline demo" if planner == DEMO else planner)
+    if "openai" in keys:
+        assert this_pc == []  # a saved key decided, so Codex and Ollama were never asked
+
+
+def test_a_planner_the_user_chose_is_never_replaced(app, panel, this_pc):
+    this_pc.chatgpt, this_pc.pulled = True, ["qwen3-vl:4b-instruct"]
+    panel.prefs["model"] = "openai:gpt-6-luna"  # chosen in Settings, so not picked by Kitewake
+    panel.load()
+    pick_first_model(app, panel)
+    assert panel.prefs["model"] == panel.planner == "openai:gpt-6-luna"
+    assert "OpenAI needs a key before it can work." in words(panel)
+    assert shown(panel, "Use my ChatGPT plan")
+
+
+def test_the_demo_model_offers_the_chatgpt_plan(app, panel, this_pc):
+    this_pc.chatgpt = True
+    panel.prefs["model"] = DEMO  # chosen, so only the offer changes
+    pick_first_model(app, panel)
+    assert panel.welcome.isVisibleTo(panel)
+    assert choice.DEMO_NOTE in words(panel) and "Other models" in words(panel)
+    shown(panel, "Use my ChatGPT plan").click()
+    assert panel.prefs["model"] == panel.planner == "chatgpt:default"
+    assert not panel.welcome.isVisibleTo(panel)
+
+
+def test_a_missing_key_offers_a_provider_whose_key_is_saved(app, panel):
+    credential("openrouter", KEY)
+    panel.prefs["model"] = "openai:gpt-6-luna"
+    panel.load()
+    assert "OpenAI needs a key before it can work. Your OpenRouter key is already saved." in words(panel)
+    shown(panel, "Use OpenRouter").click()
+    assert panel.prefs["model"] == panel.planner == "openrouter:anthropic/claude-haiku-5.5"
+    assert not panel.welcome.isVisibleTo(panel)
+
+
+def test_with_nothing_ready_the_offer_opens_settings_on_models(app, panel):
+    from PySide6.QtCore import QTimer
+
+    panel.prefs["model"] = "openai:gpt-6-luna"
+    panel.load()
+    assert "Paste it in Settings > Models, or pick another model." in words(panel)
+    assert "Other models" not in words(panel)
+    opened = []
+
+    def look():
+        dialog = app.activeModalWidget()
+        opened.append(dialog.tabs.tabText(dialog.tabs.currentIndex()))
+        dialog.reject()
+
+    QTimer.singleShot(0, look)
+    shown(panel, "Pick a real model").click()
+    assert opened == ["Models"]
+
+
+def test_the_command_box_names_instant_commands_that_need_no_model(panel):
+    import re
+
+    from freefall import instant
+
+    hint = next(label for label in panel.findChildren(QLabel) if label.text() == "Instant: “scroll down”")
+    examples = re.findall("“([^”]+)”", hint.toolTip())
+    assert "scroll down" in examples and len(examples) >= 3
+    assert [text for text in examples if not instant.match(text, platform="windows")] == []
