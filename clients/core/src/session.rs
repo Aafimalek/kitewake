@@ -735,7 +735,8 @@ impl<T: Transport> Client<T> {
 
     /// `open "name"`: no input events. A session with a target app opens only
     /// that app (`Notepad` is `notepad.exe`). Only full-screen Drive
-    /// may call the backend's restricted launcher. Dry-run only plans it.
+    /// may call the backend's launcher, with the name as written (a link's
+    /// case matters). Dry-run only plans it.
     fn open(&self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
@@ -747,8 +748,12 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
         if self.cfg.mode == Mode::Drive && self.cfg.drive_consent && self.binding().is_none() {
-            self.b.input.open_app(&app(name))?;
-            return Ok(json!({ "via": "open" }));
+            let opened = self.b.input.open(name.trim())?;
+            let mut observed = json!({ "via": "open", "open": opened.kind() });
+            if let crate::backend::Opened::App(display) = opened {
+                observed["opened_app"] = display.into();
+            }
+            return Ok(observed);
         }
         Err("bad_command: this client cannot open apps or folders yet".into())
     }

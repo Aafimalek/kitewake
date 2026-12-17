@@ -372,7 +372,8 @@ class WireSink(Executor):
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
 # unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# the real pointer and keyboard are in play, except an `open` name that matched
+# no app or several (OPEN_MISSES): the client launched nothing.
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
@@ -386,6 +387,7 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+OPEN_MISSES = {"open_not_found", "open_ambiguous"}
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -399,9 +401,17 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    code, _, detail = error.partition(":")
+    code = code.strip()
+    if mode not in ("background", "dry-run") and not (mode == "drive" and code in OPEN_MISSES):
+        return None
+    if code == "open_ambiguous":
+        # The Windows client names up to three Start menu apps that matched.
+        names = "".join(c for c in " ".join(detail.split()) if c.isprintable())[:160]
+        return f"several apps match that name ({names}). Write open with the full name of the one you need."
+    return RECOVERY_HINTS.get(code)
 
 
 def client_to_session(at, frame):

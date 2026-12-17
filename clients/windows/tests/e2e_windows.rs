@@ -369,6 +369,50 @@ fn the_hooks_see_the_users_escape_twice_and_ignore_the_agents() {
     assert!(decisions.contains(&Decision::KillAll), "{decisions:?}");
 }
 
+/// `open` in full-screen Drive on the runner's desktop: a folder and Notepad
+/// (found in the Start menu list) come up; a typed program path runs nothing.
+#[test]
+fn drive_opens_a_folder_and_notepad_from_the_start_menu() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::backend::Opened;
+    use freefall_windows::winlist::RawWindow;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    win::init().unwrap();
+    let b = win::backends(None, false).unwrap();
+    // Waits for a visible window `pick` accepts, then closes it.
+    let close_when_shown = |what: &str, pick: &dyn Fn(&RawWindow) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(w) = win::probe::raw_windows().into_iter().find(|w| w.visible && pick(w)) {
+                // SAFETY: a window just listed; a stale handle only fails the post.
+                let _ = unsafe { PostMessageW(Some(win::probe::hwnd(w.hwnd)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                return;
+            }
+            assert!(Instant::now() < deadline, "{what} showed no window");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+
+    let name = format!("freefall-open-{}", std::process::id());
+    let dir = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(b.input.open(dir.to_str().unwrap()), Ok(Opened::Folder));
+    close_when_shown("the folder", &|w| win::probe::title(w.hwnd).contains(&name));
+    let _ = std::fs::remove_dir(&dir);
+
+    let opened = b.input.open("Notepad").unwrap();
+    assert!(matches!(opened, Opened::App(_)), "{opened:?}");
+    close_when_shown("Notepad", &|w| {
+        win::probe::image_path(w.pid).is_some_and(|p| p.to_lowercase().ends_with("notepad.exe"))
+    });
+
+    let typed = b.input.open(r"C:\Windows\System32\cmd.exe").unwrap_err();
+    assert!(typed.starts_with("open_not_found"), "{typed}");
+}
+
 /// Drive mode is not reachable from the binary yet (runner.rs refuses it);
 /// this drives the real input backend directly on the runner's desktop.
 #[test]
