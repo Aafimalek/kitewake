@@ -12,6 +12,12 @@
 //! press choice LegacyIAccessible DoDefaultAction (classic Win32 controls with
 //! none of those patterns). One action is chosen in `uia::plan_act`; never a
 //! password field.
+//!
+//! `type #N` writes the field's whole value once, with the text at the caret
+//! (the TextPattern selection of a focused field) or after the old value,
+//! reads it back, and puts the caret after the text (`write`).
+
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
@@ -20,11 +26,12 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
+    TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree, UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
     UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
@@ -238,25 +245,14 @@ impl Accessibility for WinAx {
         let live = self.store.get(found.handle).ok_or("stale_target")?.clone();
         let mut e = found;
         e.patterns = Self::patterns(&live);
-        // The current text, to append to (never read for a password field:
-        // plan_act refuses those before anything is read or written).
-        let current = if matches!(action, AxAction::Insert(_)) && !e.is_password {
-            // SAFETY: ValuePattern on a live, non-password element of the target.
-            unsafe {
-                let p = live
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .ok();
-                if let Some(p) = &p
-                    && p.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true)
-                {
-                    return Err("bad_command: the field is read-only".into());
-                }
-                p.and_then(|p| p.CurrentValue().ok()).map(|v| v.to_string())
-            }
-        } else {
-            None
+        // The field as it is now (never read for a password field: plan_act
+        // refuses those before anything is read or written).
+        let field = match action {
+            // SAFETY: patterns of a live, non-password element of the target.
+            AxAction::Insert(_) if !e.is_password => unsafe { field(&live)? },
+            _ => None,
         };
-        let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        let act = uia::plan_act(&e, action, field.as_ref(), self.background)?;
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {
@@ -276,12 +272,120 @@ impl Accessibility for WinAx {
                     .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
                     .and_then(|p| p.DoDefaultAction()),
                 UiaAct::Focus => live.SetFocus(),
-                UiaAct::SetValue(v) => live
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
+                UiaAct::Insert(insert) => return write(&live, insert).map(|()| act.via()),
             }
         }
         .map_err(err("act"))?;
         Ok(act.via())
+    }
+}
+
+/// How long an insert reads the value back after SetValue, polling every
+/// READ_BACK_STEP: the macOS client's `axTypeSettleTimeout`.
+const READ_BACK: Duration = Duration::from_millis(200);
+const READ_BACK_STEP: Duration = Duration::from_millis(10);
+
+/// The field `type #N` writes to: its whole value and, when it has the
+/// keyboard focus, the TextPattern selection the text replaces. None when it
+/// has no value to read. Never called for a password field.
+unsafe fn field(live: &IUIAutomationElement) -> Result<Option<uia::Field>, String> {
+    // SAFETY: pattern reads on a live element of the bound target.
+    unsafe {
+        let Ok(p) = live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else {
+            return Ok(None);
+        };
+        if p.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
+            return Err("bad_command: the field is read-only".into());
+        }
+        let Ok(value) = p.CurrentValue().map(|v| v.to_string()) else {
+            return Ok(None);
+        };
+        // Without the keyboard focus a field shows no caret; the text then
+        // follows the value, as it did before carets were read.
+        let selection = if live.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool()) {
+            selection(live, &value)
+        } else {
+            None
+        };
+        Ok(Some(uia::Field { value, selection }))
+    }
+}
+
+/// The one TextPattern selection of a field, as a byte range of `value`.
+unsafe fn selection(live: &IUIAutomationElement, value: &str) -> Option<std::ops::Range<usize>> {
+    // SAFETY: text pattern reads on a live element of the bound target.
+    unsafe {
+        let text = live
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let ranges = text.GetSelection().ok()?;
+        if ranges.Length().ok()? != 1 {
+            return None;
+        }
+        let selected = ranges.GetElement(0).ok()?;
+        let before = text.DocumentRange().ok()?;
+        before
+            .MoveEndpointByRange(TextPatternRangeEndpoint_End, &selected, TextPatternRangeEndpoint_Start)
+            .ok()?;
+        uia::selection_in(
+            value,
+            &before.GetText(-1).ok()?.to_string(),
+            &selected.GetText(-1).ok()?.to_string(),
+        )
+    }
+}
+
+/// One SetValue, then the value is read back until `Insert::landed` confirms
+/// the text, for up to READ_BACK. Unconfirmed, it is an `insert_unverified`
+/// error: never a second write and never typed keys. Confirmed at the caret,
+/// the caret goes back after the text.
+unsafe fn write(live: &IUIAutomationElement, insert: &uia::Insert) -> Result<(), String> {
+    // SAFETY: ValuePattern on a live, non-password element of the target.
+    unsafe {
+        let p = live
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .map_err(err("value pattern"))?;
+        // Read back after a failed call too: a provider can time out after writing.
+        let wrote = p.SetValue(&BSTR::from(insert.value.as_str()));
+        let deadline = Instant::now() + READ_BACK;
+        loop {
+            if p.CurrentValue().is_ok_and(|now| insert.landed(&now.to_string())) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(match wrote {
+                    Ok(()) => uia::unverified("the field did not show the text within 200 ms of the write"),
+                    Err(e) => uia::unverified(&format!("the write failed ({e})")),
+                });
+            }
+            std::thread::sleep(READ_BACK_STEP);
+        }
+        if let Some(end) = insert.caret {
+            // Best effort: the text is confirmed either way.
+            let _ = place_caret(live, &insert.value[..end]);
+        }
+        Ok(())
+    }
+}
+
+/// Put the caret after the inserted text: SetValue leaves it at the start in
+/// Win32, WPF and WinUI text boxes, where the next `type #N` would land.
+/// `before` is the value up to there. Moved by UTF-16 units and selected
+/// only when the TextPattern then reads `before` ahead of it; otherwise the
+/// caret stays where SetValue left it.
+unsafe fn place_caret(live: &IUIAutomationElement, before: &str) -> windows::core::Result<()> {
+    // SAFETY: text pattern calls on a live element of the bound target.
+    unsafe {
+        let text = live.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+        let doc = text.DocumentRange()?;
+        let caret = doc.Clone()?;
+        caret.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start)?;
+        caret.Move(TextUnit_Character, before.encode_utf16().count() as i32)?;
+        let head = doc.Clone()?;
+        head.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start)?;
+        if uia::normalize(&head.GetText(-1)?.to_string()) == uia::normalize(before) {
+            caret.Select()?;
+        }
+        Ok(())
     }
 }

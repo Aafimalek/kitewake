@@ -3,6 +3,8 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
+use std::ops::Range;
+
 use freefall_client_core::backend::{AxAction, NO_PRESS_ACTION};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
@@ -248,24 +250,113 @@ pub enum UiaAct {
     /// LegacyIAccessiblePattern.DoDefaultAction: the last press fallback.
     DefaultAction,
     Focus,
-    /// ValuePattern.SetValue with the whole new value.
-    SetValue(String),
+    /// `type #N`: ValuePattern.SetValue with the whole new value, read back
+    /// before it counts.
+    Insert(Insert),
 }
 
 impl UiaAct {
-    /// `observed.via` for the result.
+    /// `observed.via` for the result: an insert at the caret is `ax-insert`,
+    /// one after the old value `ax-value` (the macOS client's names for
+    /// writing the selected text and the whole value).
     pub fn via(&self) -> &'static str {
         match self {
             UiaAct::Invoke | UiaAct::Toggle | UiaAct::Select | UiaAct::Expand | UiaAct::DefaultAction => "ax-press",
             UiaAct::Focus => "ax-focus",
-            UiaAct::SetValue(_) => "ax-value",
+            UiaAct::Insert(Insert { caret: Some(_), .. }) => "ax-insert",
+            UiaAct::Insert(Insert { caret: None, .. }) => "ax-value",
         }
     }
 }
 
-/// Pick the pattern for an action, without the pointer. `current` is the
-/// field's ValuePattern.Value read just before (never for a password field);
-/// typed text is appended to it. `background` is the session mode: in
+/// A text field just before `type #N` writes to it, read live (never a
+/// password field). UI Automation has no call that inserts at the caret, so
+/// the insert is a SetValue of the old value with the typed text spliced in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Field {
+    /// ValuePattern.Value, whole.
+    pub value: String,
+    /// What the typed text replaces, as a byte range of `value`: the
+    /// TextPattern selection (empty at the caret) of a field that has the
+    /// keyboard focus. None when it has no focus, no TextPattern, or a
+    /// selection that does not match its value: the text then goes after
+    /// the old value, as before carets were read.
+    pub selection: Option<Range<usize>>,
+}
+
+/// One insert: the whole value it writes, and what its read-back compares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Insert {
+    /// The value written.
+    pub value: String,
+    /// The end of the typed text in `value` (bytes) when it replaced the
+    /// selection: the caret goes back there afterwards, as typing leaves it.
+    pub caret: Option<usize>,
+    pub text: String,
+    /// The value before the write.
+    pub before: String,
+}
+
+impl Field {
+    pub fn insert(&self, text: &str) -> Insert {
+        let (value, caret) = match &self.selection {
+            Some(s) => (
+                [&self.value[..s.start], text, &self.value[s.end..]].concat(),
+                Some(s.start + text.len()),
+            ),
+            None => ([self.value.as_str(), text].concat(), None),
+        };
+        Insert {
+            value,
+            caret,
+            text: text.into(),
+            before: self.value.clone(),
+        }
+    }
+}
+
+/// Where a TextPattern selection sits in the ValuePattern value, from the
+/// text before it (`before`) and the selected text. None when the two
+/// patterns read the field differently: the insert never guesses an offset.
+pub fn selection_in(value: &str, before: &str, selected: &str) -> Option<Range<usize>> {
+    value
+        .strip_prefix(before)?
+        .starts_with(selected)
+        .then(|| before.len()..before.len() + selected.len())
+}
+
+/// Text as a field reads it back, for comparison: line breaks as `\n` and
+/// no-break spaces as spaces (the macOS client's `normalizeAXText`).
+pub fn normalize(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n").replace('\u{A0}', " ")
+}
+
+impl Insert {
+    /// Whether the field, reading `now`, shows the insert: the value
+    /// written, or, for an editor that adjusts what it is given (a trailing
+    /// newline), a changed value with one more copy of the text than
+    /// before. This is the macOS client's read-back of a value write
+    /// (`didAXInsert` with `requireCountIncrease`).
+    pub fn landed(&self, now: &str) -> bool {
+        let now = normalize(now);
+        if now == normalize(&self.value) {
+            return true;
+        }
+        let (text, before) = (normalize(&self.text), normalize(&self.before));
+        !text.is_empty() && now != before && now.matches(&text).count() > before.matches(&text).count()
+    }
+}
+
+/// The error for an insert the read-back could not confirm. The write is
+/// never repeated and never followed by typed keys: it may have landed
+/// late, and a second copy is worse than a stopped task.
+pub fn unverified(detail: &str) -> String {
+    format!("insert_unverified: {detail}; the text may or may not be in the field and was not written again")
+}
+
+/// Pick the pattern for an action, without the pointer. `field` is the text
+/// field read just before (never for a password field); typed text replaces
+/// its selection or follows its value. `background` is the session mode: in
 /// Background mode the client must not steal foreground focus (#747), so
 /// actions whose whole point is focusing are refused with a recoverable
 /// `background_focus` error the planner can work around (invoke by
@@ -273,7 +364,7 @@ impl UiaAct {
 /// them would break background element work entirely, and whether the
 /// target window incidentally activates is the app's doing, reported
 /// honestly in the issue thread for the maintainer's call.
-pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, background: bool) -> Result<UiaAct, String> {
+pub fn plan_act(e: &UiaElement, action: &AxAction, field: Option<&Field>, background: bool) -> Result<UiaAct, String> {
     if e.is_password {
         return Err("bad_command: secure text fields are never read or typed by element".into());
     }
@@ -289,7 +380,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         }
     }
     let p = e.patterns;
-    let field = matches!(role(e.control_type), "field" | "combobox" | "document");
+    let text_box = matches!(role(e.control_type), "field" | "combobox" | "document");
     Ok(match action {
         AxAction::Focus => UiaAct::Focus,
         AxAction::Press if p.invoke => UiaAct::Invoke,
@@ -297,14 +388,15 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         AxAction::Press if p.selection_item => UiaAct::Select,
         AxAction::Press if p.expand_collapse => UiaAct::Expand,
         // "press #N" on a text field focuses it (the planner prompt says so).
-        AxAction::Press if field => UiaAct::Focus,
+        AxAction::Press if text_box => UiaAct::Focus,
         // Only when no modern pattern is there: one action, chosen here, never a try-and-fall-through.
         AxAction::Press if p.default_action => UiaAct::DefaultAction,
         AxAction::Press => return Err(NO_PRESS_ACTION.into()),
-        AxAction::Insert(text) if p.value => {
-            let current = current.ok_or("bad_command: could not read the current field value")?;
-            UiaAct::SetValue(format!("{current}{text}"))
-        }
+        AxAction::Insert(text) if p.value => UiaAct::Insert(
+            field
+                .ok_or("bad_command: could not read the current field value")?
+                .insert(text),
+        ),
         AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
     })
 }
@@ -516,12 +608,20 @@ mod tests {
         assert!(plan_act(button, &AxAction::Insert("x".into()), None, false).is_err());
         assert_eq!(plan_act(field, &AxAction::Press, None, false).unwrap(), UiaAct::Focus);
         let insert = AxAction::Insert("lo".into());
-        let set = plan_act(field, &insert, Some("hel"), false).unwrap();
-        assert_eq!((set.via(), set), ("ax-value", UiaAct::SetValue("hello".into())));
-        let empty = plan_act(field, &insert, Some(""), false).unwrap();
-        assert_eq!(empty, UiaAct::SetValue("lo".into()));
+        let hel = Field {
+            value: "hel".into(),
+            selection: None,
+        };
+        let set = plan_act(field, &insert, Some(&hel), false).unwrap();
+        assert_eq!(set.via(), "ax-value");
+        let UiaAct::Insert(set) = set else { panic!() };
+        assert_eq!((set.value.as_str(), set.caret), ("hello", None));
         assert!(plan_act(field, &insert, None, false).is_err());
-        assert!(plan_act(pw, &AxAction::Insert("secret".into()), None, false).is_err());
+        let typed = Field {
+            value: "typed".into(),
+            selection: Some(0..0),
+        };
+        assert!(plan_act(pw, &AxAction::Insert("secret".into()), Some(&typed), false).is_err());
         assert!(plan_act(pw, &AxAction::Press, None, false).is_err());
         let mut check = UiaElement {
             control_type: control::CHECK_BOX,
@@ -544,6 +644,80 @@ mod tests {
             plan_act(button, &AxAction::Insert("x".into()), None, false),
             Err(NO_PRESS_ACTION.into())
         );
+    }
+
+    #[test]
+    fn typed_text_replaces_the_selection_at_the_caret_or_follows_the_value() {
+        let (window, _) = fixture();
+        let field = &window.children[1];
+        let at = |value: &str, selection| {
+            let f = Field {
+                value: value.into(),
+                selection,
+            };
+            plan_act(field, &AxAction::Insert(", ".into()), Some(&f), false).unwrap()
+        };
+        // A caret after "hello": the text goes there and the caret after it.
+        let caret = at("hello world", Some(5..5));
+        assert_eq!(caret.via(), "ax-insert");
+        let UiaAct::Insert(caret) = caret else { panic!() };
+        assert_eq!((caret.value.as_str(), caret.caret), ("hello,  world", Some(7)));
+        assert_eq!((caret.text.as_str(), caret.before.as_str()), (", ", "hello world"));
+        // A selection is replaced, as typing over it does.
+        let UiaAct::Insert(over) = at("hello big world", Some(5..9)) else {
+            panic!()
+        };
+        assert_eq!((over.value.as_str(), over.caret), ("hello,  world", Some(7)));
+        // Multi-byte text before the caret: offsets stay on characters.
+        let UiaAct::Insert(wide) = at("€é|", Some(5..5)) else {
+            panic!()
+        };
+        assert_eq!((wide.value.as_str(), wide.caret), ("€é, |", Some(7)));
+        // No caret to read: after the old value, as before.
+        let end = at("hello", None);
+        assert_eq!(end.via(), "ax-value");
+        let UiaAct::Insert(end) = end else { panic!() };
+        assert_eq!((end.value.as_str(), end.caret), ("hello, ", None));
+    }
+
+    #[test]
+    fn a_selection_maps_into_the_value_only_when_both_patterns_agree() {
+        assert_eq!(selection_in("hello world", "hello", ""), Some(5..5));
+        assert_eq!(selection_in("hello world", "hello ", "world"), Some(6..11));
+        assert_eq!(selection_in("", "", ""), Some(0..0));
+        // TextPattern text that the value does not start with, or a selected
+        // text that is not there: no offset is guessed.
+        assert_eq!(selection_in("hello\r\nworld", "hello\rw", ""), None);
+        assert_eq!(selection_in("hello world", "hello", "planet"), None);
+        assert_eq!(selection_in("hi", "hello", ""), None);
+    }
+
+    #[test]
+    fn the_read_back_confirms_the_text_like_the_mac() {
+        let at = |before: &str, caret: Option<usize>, text: &str| {
+            Field {
+                value: before.into(),
+                selection: caret.map(|c| c..c),
+            }
+            .insert(text)
+        };
+        // The value written, read back exactly or with other line breaks
+        // and no-break spaces.
+        assert!(at("ac", Some(1), "b").landed("abc"));
+        assert!(at("", None, "x\ny").landed("x\r\ny"));
+        assert!(at("", None, "a b").landed("a\u{A0}b"));
+        // An editor that adds its own trailing newline still shows one more copy.
+        assert!(at("\n", None, "hi").landed("hi\n"));
+        // Nothing changed, a value without the text, or no more copies than
+        // before: not landed.
+        assert!(!at("x", None, "hi").landed("x"));
+        assert!(!at("x", None, "hi").landed("xh"));
+        assert!(!at("hi", None, "hi").landed("hi"));
+        assert!(!at("hi", None, "hi").landed("hi!"));
+        assert!(at("hi", None, "hi").landed("hi hi"));
+        let e = unverified("the field did not show the text");
+        assert!(e.starts_with("insert_unverified: "), "{e}");
+        assert!(e.contains("not written again"), "{e}");
     }
 
     #[test]
@@ -624,8 +798,8 @@ mod tests {
         // Invoke and SetValue still run in Background.
         assert_eq!(plan_act(&button, &AxAction::Press, None, true).unwrap(), UiaAct::Invoke);
         assert!(matches!(
-            plan_act(&field, &AxAction::Insert("x".into()), Some(""), true).unwrap(),
-            UiaAct::SetValue(_)
+            plan_act(&field, &AxAction::Insert("x".into()), Some(&Field::default()), true).unwrap(),
+            UiaAct::Insert(_)
         ));
         // Drive mode (background=false) keeps Focus.
         assert_eq!(plan_act(&button, &AxAction::Focus, None, false).unwrap(), UiaAct::Focus);

@@ -598,3 +598,97 @@ fn a_key_while_the_model_thinks_takes_over_through_the_hooks() {
         assert!(nack.contains(part), "{nack}");
     }
 }
+
+/// `type #N` of a 1,000-character line through UI Automation against the
+/// same line typed as keys, on the fixture's focused Name field in Private
+/// Drive: each insert lands at the caret and leaves the caret after it.
+/// Prints both times (CI runs with --nocapture).
+#[test]
+fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::backend::Backends;
+    use freefall_client_core::lines::Button;
+    use freefall_client_core::plan::PlannedEvent;
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    let mut b = win::backends(Some(target), false).unwrap();
+    // Frame pixels are screen pixels here.
+    let frame = [4000, 4000];
+    let tree = b.ax.tree(target, [0.0, 0.0, 4000.0, 4000.0], frame).unwrap();
+    let (table, _) = privacy::element_table(&tree, target, frame);
+    let field = table.iter().find(|e| e.role == "field").cloned().unwrap();
+    let button = table
+        .iter()
+        .find(|e| e.title.as_deref() == Some("Press me"))
+        .cloned()
+        .unwrap();
+    let insert = |b: &mut Backends, text: &str| {
+        let t = Instant::now();
+        let via = b.ax.act(target, &field, &AxAction::Insert(text.into())).unwrap();
+        (via, t.elapsed())
+    };
+    let key = |b: &mut Backends, k: &str| {
+        let events = [
+            PlannedEvent::KeyDown { key: k.into() },
+            PlannedEvent::KeyUp { key: k.into() },
+        ];
+        b.input.post(&events, Mode::Drive, Some(target)).unwrap();
+    };
+
+    // Click into the field: the fixture comes to the front with a caret there.
+    let (x, y) = ((field.x + field.w / 2) as f64, (field.y + field.h / 2) as f64);
+    let click = [
+        PlannedEvent::MouseMove { x, y },
+        PlannedEvent::MouseDown { button: Button::Left },
+        PlannedEvent::MouseUp { button: Button::Left },
+    ];
+    b.input.post(&click, Mode::Drive, Some(target)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+
+    // Five runs, each after the last: every one lands at the caret the one
+    // before left after its text.
+    let line: String = "0123456789".repeat(100);
+    let mut uia = Vec::new();
+    for _ in 0..5 {
+        let (via, took) = insert(&mut b, &line);
+        assert_eq!(via, "ax-insert", "the focused field took the line at its caret");
+        uia.push(took.as_millis());
+    }
+    assert_eq!(insert(&mut b, "XYZ").0, "ax-insert");
+    // One run of keys: 999 pauses of TYPE_GAP_MS set its floor at 14,985 ms.
+    let keys = Instant::now();
+    let typed = [PlannedEvent::Unicode { text: line.clone() }];
+    b.input.post(&typed, Mode::Drive, Some(target)).unwrap();
+    let keys = keys.elapsed();
+    // A caret moved by keys: the insert goes there, not to the end.
+    key(&mut b, "home");
+    for _ in 0..5 {
+        key(&mut b, "right");
+    }
+    assert_eq!(insert(&mut b, ",").0, "ax-insert");
+    eprintln!(
+        "typing e2e: 1,000 characters through UI Automation in {uia:?} ms, as keys in {} ms",
+        keys.as_millis()
+    );
+
+    assert_eq!(b.ax.act(target, &button, &AxAction::Press).unwrap(), "ax-press");
+    let pressed = fx
+        .out
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the fixture saw no press");
+    let lines = line.repeat(5);
+    let want = format!("{},{}XYZ{line}", &lines[..5], &lines[5..]);
+    assert_eq!(pressed, format!("pressed name={want}"));
+    assert!(uia.iter().all(|ms| *ms < 2000), "{uia:?}");
+}
