@@ -858,7 +858,7 @@ class Panel(QWidget):
 
         def delete(all_rows=False):
             index = selected()
-            if index is None:
+            if index is None and not all_rows:
                 return
             if (
                 QMessageBox.question(

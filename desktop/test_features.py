@@ -222,6 +222,43 @@ def test_routine_rejects_wrong_scope_before_launch():
     Request("run open file", "ollama:fixture", target="Notepad", routines=rows, routine_only=True).validate()
 
 
+def answer_next_question(app, choice):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    def answer():
+        if isinstance(box := app.activeModalWidget(), QMessageBox):
+            box.button(choice).click()
+
+    QTimer.singleShot(0, answer)
+
+
+def test_clear_all_history_when_search_hides_every_row(app, tmp_path):
+    from main import Panel
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QLineEdit, QMessageBox, QPushButton
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    panel.history[:] = [["17:41", "Done", "first log", "open notepad"], ["17:42", "Done", "second log", "open paint"]]
+
+    def clear_all():
+        dialog = app.activeModalWidget()
+        try:
+            dialog.findChild(QLineEdit).setText("no task matches this")
+            answer_next_question(app, QMessageBox.Yes)
+            next(b for b in dialog.findChildren(QPushButton) if b.text() == "Clear all").click()
+        finally:
+            dialog.reject()
+
+    QTimer.singleShot(0, clear_all)
+    try:
+        panel.show_history()
+        assert panel.history == []
+    finally:
+        panel.deleteLater()
+
+
 def test_product_name_and_attribution(app):
     from main import Panel
     from PySide6.QtWidgets import QLabel
