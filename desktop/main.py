@@ -163,7 +163,8 @@ class Panel(QWidget):
     def __init__(self, testing=False):
         super().__init__()
         self.testing = testing
-        self.job = self.question = None
+        self.job = None
+        self.questions = []  # nested: a new request can arrive while an older box is open
         self.restore_after_drive = False
         self.quitting = self.hot = self.registered = False
         self.library = Library()
@@ -617,13 +618,13 @@ class Panel(QWidget):
                     box.setIconPixmap(
                         QPixmap.fromImage(png).scaled(260, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                     )
-                    self.question = box
+                    self.questions.append(box)
                     timer = QTimer(box)
                     timer.setSingleShot(True)
                     timer.timeout.connect(box.reject)
                     timer.start(25000)
                     approved = box.exec() == QMessageBox.Yes
-                    self.question = None
+                    self.questions.remove(box)
                     if (
                         approved
                         and self.job is job
@@ -685,13 +686,13 @@ class Panel(QWidget):
         box.setText("Allow this action once?\n\n" + data["summary"])
         box.setDefaultButton(QMessageBox.No)
         box.setWindowFlag(Qt.WindowStaysOnTopHint)
-        self.question = box
+        self.questions.append(box)
         timer = QTimer(box)
         timer.setSingleShot(True)
         timer.timeout.connect(box.reject)
         timer.start(59000)
         approved = box.exec() == QMessageBox.Yes
-        self.question = None
+        self.questions.remove(box)
         if self.job is job and not job.cancelled.is_set():
             job.post(job.engine.session.resolve, data["confirm_id"], approved)
 
@@ -706,8 +707,8 @@ class Panel(QWidget):
         if self.job:
             self.status.setText("Stopping")
             self.job.stop()
-            if self.question:
-                self.question.reject()
+            for box in self.questions:
+                box.reject()
 
     def complete(self):
         job, self.job = self.job, None
@@ -715,8 +716,8 @@ class Panel(QWidget):
         self.update_elapsed()
         if job.result != "Done":
             self.erase()
-        if self.question:
-            self.question.reject()
+        for box in self.questions:
+            box.reject()
         self.hot = False
         self.busy(False)
         self.status.setText("●  " + job.result)

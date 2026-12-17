@@ -328,6 +328,47 @@ def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
         panel.deleteLater()
 
 
+def test_stop_closes_every_open_confirmation(app):
+    import threading
+    from types import SimpleNamespace
+
+    from main import Panel
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    panel = Panel(testing=True)
+    replies = []
+    session = SimpleNamespace(
+        resolve=lambda key, approved: replies.append((key, approved)), draw_event=lambda event: None
+    )
+    job = SimpleNamespace(cancelled=threading.Event(), engine=SimpleNamespace(session=session))
+    job.post = lambda fn, *args: fn(*args)
+    job.stop = job.cancelled.set
+    left_open = []
+
+    def close_leftovers():
+        if isinstance(box := app.activeModalWidget(), QMessageBox):
+            left_open.append(box.text())
+            box.reject()
+
+    def ask_again():
+        # A Live barge-in drops the brain's pending confirmation, and the agent asks again.
+        QTimer.singleShot(0, panel.cancel)
+        panel.event_received("confirm.request", {"confirm_id": "b", "summary": "press delete"})
+        QTimer.singleShot(0, close_leftovers)
+
+    try:
+        panel.job = job
+        QTimer.singleShot(0, ask_again)
+        panel.event_received("confirm.request", {"confirm_id": "a", "summary": "press enter"})
+        assert job.cancelled.is_set()
+        assert left_open == []
+        assert replies == []
+    finally:
+        panel.job = None
+        panel.deleteLater()
+
+
 def test_product_name_and_attribution(app):
     from main import Panel
     from PySide6.QtWidgets import QLabel
