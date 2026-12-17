@@ -88,10 +88,11 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           v="${TAG#desktop-v}"
-          expected="Kitewake-$v-x64.msi Kitewake-$v-x64.zip SHA256SUMS.txt"
-          actual="$(ls -1 | sort | tr '\n' ' ' | sed 's/ $//')"
-          [ "$actual" = "$(echo "$expected" | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/ $//')" ] \
-            || { echo "::error::unexpected release files: $actual"; exit 1; }
+          export LC_ALL=C
+          shopt -s nullglob dotglob
+          actual=(*)
+          expected=("Kitewake-$v-x64.msi" "Kitewake-$v-x64.zip" "SHA256SUMS.txt")
+          [ "${actual[*]}" = "${expected[*]}" ] || { echo "::error::unexpected release files: ${actual[*]}"; exit 1; }
           sha256sum --strict -c SHA256SUMS.txt
           cat SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
