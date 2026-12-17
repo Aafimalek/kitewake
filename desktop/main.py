@@ -15,7 +15,7 @@ from datetime import datetime
 import pywintypes
 import win32con
 import win32file
-from engine import DEMO, SPEECH, Config, Desktop, Request, keys, worker_path
+from engine import DEMO, SPEECH, Config, Desktop, Request, input_devices, keys, worker_path
 from identity import VERSION
 from ink import Ink
 from library import Library
@@ -40,7 +40,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from widgets import BINDINGS, STYLE, Buddy, Display, Settings, Target, button, icon, input_devices, kite, note, theme
+from settings import Settings
+from widgets import BINDINGS, STYLE, Buddy, Display, Target, button, icon, kite, note, theme
 
 from freefall.audio.stt import make_stt
 from freefall.providers._http import aclose_all
@@ -454,7 +455,7 @@ class Panel(QWidget):
     def configure(self, setup=False):
         if self.job:
             return
-        dialog = Settings(self, self.prefs)
+        dialog = Settings(self, self.prefs, self.library)
         if setup:
             dialog.tabs.setCurrentIndex(dialog.tabs.count() - 1)
         if dialog.exec():

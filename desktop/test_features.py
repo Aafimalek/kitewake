@@ -87,15 +87,18 @@ def test_ink_painting_and_erase(app):
 
 def test_setup_scope_and_theme(app, tmp_path):
     from main import Panel
-    from widgets import Settings, theme
+    from PySide6.QtWidgets import QPlainTextEdit
+    from settings import Settings
+    from test_prefs import field
+    from widgets import theme
 
     panel = Panel(testing=True)
     panel.library.path = tmp_path / "library"
-    dlg = Settings(panel, panel.prefs)
+    dlg = Settings(panel, panel.prefs, panel.library)
     assert dlg.tabs.count() == 5
-    dlg.editor.setPlainText("Hello")
-    dlg.fields["model"].setCurrentText("ollama:test")
-    dlg.fields["theme"].setCurrentText("Dark")
+    dlg.findChild(QPlainTextEdit).setPlainText("Hello")
+    field(dlg, "Planner").setCurrentText("ollama:test")
+    field(dlg, "Appearance").setCurrentText("Dark")
     dlg.save()
     assert panel.library.memory("") == "Hello"
     assert panel.prefs["model"] == "ollama:test"
