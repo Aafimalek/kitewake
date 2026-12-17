@@ -9,7 +9,7 @@ use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding};
 use freefall_client_core::protocol::*;
-use freefall_client_core::safety::{ConfirmPolicy, Decision, UserEvent, UserEventKind};
+use freefall_client_core::safety::{ConfirmPolicy, Decision, PointerTolerance, UserEvent, UserEventKind};
 use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
 use freefall_client_core::{Client, ClientConfig};
 use serde_json::{Value, json};
@@ -579,11 +579,16 @@ fn session_create_carries_the_platform() {
 }
 
 fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
+    drive_session_with(PointerTolerance::Standard)
+}
+
+fn drive_session_with(pointer: PointerTolerance) -> (Client<MemTransport>, Brain, FakeHandles) {
     let (client_end, brain_end) = mem_pair();
     let (backends, handles) = fakes::backends(None);
     let mut cfg = ClientConfig::new("freefall-test/0.1");
     cfg.mode = Mode::Drive;
     cfg.drive_consent = true;
+    cfg.pointer = pointer;
     let mut brain = Brain(brain_end);
     brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
     let mut c = Client::new(cfg, client_end, backends);
@@ -762,6 +767,90 @@ fn the_runner_loop_sees_takeover_while_the_agent_holds_a_key() {
     assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
 }
 
+fn label(brain: &mut Brain, c: &mut Client<MemTransport>, label: &str) {
+    brain.say("computer.label.updated", json!({ "label": label }));
+    c.pump(T).unwrap();
+}
+
+#[test]
+fn takeover_while_the_model_plans_stops_the_task_before_any_command() {
+    let (mut c, mut brain, h) = drive_session();
+    c.cfg.confirm = ConfirmPolicy::Approve;
+    // Nothing in flight, nothing held: the user's click is their own business.
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+    // The model is thinking about the next step: the same click takes over.
+    label(&mut brain, &mut c, "Thinking");
+    c.set_user_monitor(monitor(vec![vec![CLICK], vec![CLICK]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::Interrupt);
+    assert_eq!(
+        brain.expect("computer.input.nack"),
+        json!({"scope": "user-input", "cmd_ids": [], "released": []})
+    );
+    // One NACK per takeover, however much the user goes on doing.
+    assert_eq!(c.poll_user().unwrap(), Decision::Ignore);
+    assert!(brain.idle());
+    // What the brain sent before it read the NACK never runs, and its
+    // confirmations are refused.
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c1", "click 10 10"), cmd("c2", "press a")]),
+    );
+    assert!(
+        r.iter()
+            .all(|r| r["error"] == json!("bad_command: interrupted by the user")),
+        "{r:?}"
+    );
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c3", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], json!(false));
+    assert!(h.posted.borrow().is_empty(), "nothing was posted");
+    // The brain stopped the task: the next one runs and can be taken over again.
+    label(&mut brain, &mut c, "Paused");
+    let r = command(&mut brain, &mut c, json!([cmd("c4", "click 10 10")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    label(&mut brain, &mut c, "Working");
+    c.set_user_monitor(monitor(vec![vec![CLICK]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::Interrupt);
+    assert_eq!(brain.expect("computer.input.nack")["scope"], json!("user-input"));
+    // Esc twice still stops everything while a takeover is pending.
+    c.set_user_monitor(monitor(vec![vec![esc(3.0), esc(3.2)]]));
+    assert_eq!(c.poll_user().unwrap(), Decision::KillAll);
+    assert!(c.stopped());
+}
+
+#[test]
+fn the_pointer_tolerance_decides_which_motion_takes_over() {
+    let mv = |t: f64, x: i32| UserEvent {
+        kind: UserEventKind::MouseMove { at: Some([x, 300]) },
+        tag: 0,
+        t,
+    };
+    // A head pointer drifting 20 px back and forth while the model thinks.
+    let drift = vec![mv(1.0, 400), mv(1.1, 420), mv(1.2, 400), mv(1.3, 420)];
+    let deliberate = vec![mv(2.0, 400), mv(2.1, 460), mv(2.2, 520)];
+    for (pointer, drift_takes_over) in [(PointerTolerance::Standard, true), (PointerTolerance::Assistive, false)] {
+        let (mut c, mut brain, _) = drive_session_with(pointer);
+        label(&mut brain, &mut c, "Thinking");
+        c.set_user_monitor(monitor(vec![drift.clone(), deliberate.clone()]));
+        let first = c.poll_user().unwrap();
+        assert_eq!(first == Decision::Interrupt, drift_takes_over, "{pointer:?}");
+        if !drift_takes_over {
+            assert!(brain.idle(), "drift sent no NACK");
+            assert_eq!(
+                c.poll_user().unwrap(),
+                Decision::Interrupt,
+                "a real move still takes over"
+            );
+        }
+        assert_eq!(brain.expect("computer.input.nack")["scope"], json!("user-input"));
+    }
+}
+
 #[test]
 fn background_mode_never_takes_over_but_esc_twice_still_stops() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
@@ -887,7 +976,9 @@ fn stop_cuts_a_wait_short_and_drops_what_follows() {
     let refused = brain.expect("computer.command.results")["results"].clone();
     assert_eq!(refused[1]["error"], json!("bad_command: interrupted by the user"));
 
-    // The brain ends the task: nothing is sent back, and Shift comes up.
+    // The brain ends that task and runs the batch again as a new one, then
+    // ends it during the wait: nothing is sent back, and Shift comes up.
+    label(&mut brain, &mut c, "Paused");
     brain.say("computer.commands", batch);
     c.pump(T).unwrap();
     brain.expect("computer.command.results");
