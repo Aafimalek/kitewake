@@ -1,0 +1,5 @@
+# The index stores LF. Check out LF too, so ruff format (line-ending = "lf")
+# and cargo fmt see the same bytes on Windows as in CI. cmd.exe needs CRLF.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
