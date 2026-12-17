@@ -7,7 +7,6 @@ import sys
 import pytest
 from engine import Desktop, Request
 from library import Library
-from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 
@@ -88,19 +87,21 @@ def test_ink_painting_and_erase(app):
 
 def test_setup_scope_and_theme(app, tmp_path):
     from main import Panel
-    from widgets import Settings, theme
+    from PySide6.QtWidgets import QPlainTextEdit
+    from settings import Settings
+    from test_prefs import field
+    from widgets import theme
 
     panel = Panel(testing=True)
-    panel.store = QSettings(str(tmp_path / "test.ini"), QSettings.IniFormat)
     panel.library.path = tmp_path / "library"
-    dlg = Settings(panel, panel.store)
+    dlg = Settings(panel, panel.prefs, panel.library)
     assert dlg.tabs.count() == 5
-    dlg.editor.setPlainText("Hello")
-    dlg.fields["model"].setCurrentText("ollama:test")
-    dlg.fields["theme"].setCurrentText("Dark")
+    dlg.findChild(QPlainTextEdit).setPlainText("Hello")
+    field(dlg, "Planner").setCurrentText("ollama:test")
+    field(dlg, "Appearance").setCurrentText("Dark")
     dlg.save()
     assert panel.library.memory("") == "Hello"
-    assert panel.store.value("model") == "ollama:test"
+    assert panel.prefs["model"] == "ollama:test"
     theme("Dark")
     assert not panel.grab().isNull()
     panel.planner = "ollama:test"
@@ -234,6 +235,7 @@ def answer_next_question(app, choice):
 
 
 def test_clear_all_history_when_search_hides_every_row(app, tmp_path):
+    from history import show_history
     from main import Panel
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QLineEdit, QMessageBox, QPushButton
@@ -253,7 +255,7 @@ def test_clear_all_history_when_search_hides_every_row(app, tmp_path):
 
     QTimer.singleShot(0, clear_all)
     try:
-        panel.show_history()
+        show_history(panel)
         assert panel.history == []
     finally:
         panel.deleteLater()
@@ -264,6 +266,7 @@ def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
     import threading
     from types import SimpleNamespace
 
+    from history import show_history
     from main import Panel
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QPushButton
@@ -305,7 +308,7 @@ def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
         panel.save_routine()
         panel.history[:] = [["17:41", "Done", "log", "open notepad"]]
         close_next_dialog(delete_entry)
-        panel.show_history()
+        show_history(panel)
         panel.library.unavailable = True
         close_next_dialog()
         panel.persist()
@@ -435,13 +438,14 @@ def test_running_copy_comes_forward_when_launched_again(app, launch):
 
 def test_product_name_and_attribution(app):
     from main import Panel
+    from prefs import saved
     from PySide6.QtWidgets import QLabel
 
     panel = Panel(testing=True)
     try:
         assert panel.windowTitle() == panel.tray.toolTip() == "Kitewake"
-        assert "About Kitewake" in [a.text() for a in panel.menu.actions()]
-        assert panel.store.organizationName() == "FreefallWindows"
+        assert "About Kitewake" in [a.text() for a in panel.tray.contextMenu().actions()]
+        assert saved().store.organizationName() == "FreefallWindows"
         about = panel.about_dialog()
         words = " ".join(label.text() for label in about.findChildren(QLabel))
         assert "Freefall contributors" in words

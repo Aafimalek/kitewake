@@ -1,0 +1,145 @@
+"""Render the Kitewake panel, every Settings tab, History, Routines and About to PNG files, offscreen.
+
+    python desktop/tools/snapshots.py OUT [BASELINE]
+
+Each window is drawn in Light and Dark, with the demo planner and with a configured one. With
+BASELINE, every image is compared pixel by pixel with the file of the same name there, and the
+exit code is 1 on any difference. Run it before and after a refactor that should not change pixels.
+
+Nothing reads or writes the real registry, library, credentials, windows, displays or microphones.
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+DESKTOP = Path(__file__).resolve().parents[1]
+SCENARIOS = [(theme, model) for theme in ("Light", "Dark") for model in ("", "ollama:test")]
+
+
+def isolate(scratch):
+    """Replace every outside source the panel reads with a fixed one."""
+    import pywintypes
+    import sounddevice
+    import win32api
+    import win32cred
+    import win32gui
+    from PySide6 import QtCore
+
+    def no_credential(*args):
+        raise pywintypes.error(1168, "CredRead", "Element not found.")
+
+    win32cred.CredRead = no_credential
+    win32gui.EnumWindows = lambda callback, extra: None
+    sounddevice.query_devices = lambda *args, **kwargs: []
+    win32api.EnumDisplayMonitors = lambda *args: [(1, None, (0, 0, 1920, 1080))]
+    win32api.GetMonitorInfo = lambda monitor: {"Monitor": (0, 0, 1920, 1080), "Flags": 1}
+    os.environ["LOCALAPPDATA"] = str(scratch)  # an empty library
+    ini = str(scratch / "prefs.ini")
+
+    class Prefs(QtCore.QSettings):
+        """Every QSettings the app opens is this one INI file."""
+
+        def __init__(self, *args):
+            super().__init__(ini, QtCore.QSettings.IniFormat)
+
+    QtCore.QSettings = Prefs
+    return Prefs
+
+
+def render(out):
+    from PySide6.QtCore import QEvent, QTimer
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QApplication, QPushButton, QSystemTrayIcon, QTabWidget
+
+    app = QApplication(sys.argv[:1])
+    if QSystemTrayIcon.isSystemTrayAvailable():
+        sys.exit("A tray icon would appear. Run with QT_QPA_PLATFORM=offscreen.")
+    app.setFont(QFont("Segoe UI", 9))
+    app.setCursorFlashTime(0)  # a steady caret in the focused field
+    prefs = isolate(Path(tempfile.mkdtemp(prefix="kitewake-snapshots-")))
+    from main import Panel
+    from widgets import STYLE
+
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLE)
+    for theme, model in SCENARIOS:
+        store = prefs()
+        store.clear()
+        store.setValue("theme", theme)
+        if model:
+            store.setValue("model", model)
+        store.sync()
+        name = f"{theme.lower()}-{'model' if model else 'demo'}"
+        panel = Panel()
+        panel.history.append(["17 Dec 18:00", "Done", "Opened Notepad.", "open notepad"])
+        panel.show()
+        app.processEvents()
+        panel.grab().save(str(out / f"panel-{name}.png"))
+
+        def settings_tabs(name=name):
+            dialog = app.activeModalWidget()
+            tabs = dialog.findChild(QTabWidget)
+            for i in range(tabs.count()):
+                tabs.setCurrentIndex(i)
+                app.processEvents()
+                dialog.grab().save(str(out / f"settings-{name}-{i}-{tabs.tabText(i).lower()}.png"))
+            dialog.reject()
+
+        QTimer.singleShot(0, settings_tabs)
+        panel.configure()
+        for title, kind in (("History", "history"), ("Routines", "routines"), ("Built on Freefall", "about")):
+
+            def window(path=out / f"{kind}-{name}.png"):
+                dialog = app.activeModalWidget()
+                app.processEvents()
+                dialog.grab().save(str(path))
+                dialog.reject()
+
+            QTimer.singleShot(0, window)
+            next(b for b in panel.findChildren(QPushButton) if b.text() == title).click()
+        panel.hide()
+        panel.deleteLater()
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def compare(out, baseline):
+    from PySide6.QtGui import QImage
+
+    failed = False
+    names = sorted({p.name for p in out.glob("*.png")} | {p.name for p in baseline.glob("*.png")})
+    for name in names:
+        a, b = (QImage(str(folder / name)).convertToFormat(QImage.Format_ARGB32) for folder in (baseline, out))
+        if a.isNull() or b.isNull():
+            result = "missing in " + ("baseline" if a.isNull() else "output")
+        elif a.size() != b.size():
+            result = f"size {a.width()}x{a.height()} became {b.width()}x{b.height()}"
+        elif (pa := bytes(a.constBits())) == (pb := bytes(b.constBits())):
+            result = "identical"
+        else:
+            changed = sum(pa[i : i + 4] != pb[i : i + 4] for i in range(0, len(pa), 4))
+            result = f"{changed} of {a.width() * a.height()} pixels differ"
+        failed |= result != "identical"
+        print(f"{name}: {result}")
+    return failed
+
+
+def main():
+    os.environ.update(
+        QT_QPA_PLATFORM="offscreen",
+        QT_SCALE_FACTOR="1",
+        QT_FONT_DPI="96",
+        QT_QPA_FONTDIR=os.path.join(os.environ["WINDIR"], "Fonts"),
+    )
+    sys.path.insert(0, str(DESKTOP))
+    out = Path(sys.argv[1])
+    out.mkdir(parents=True, exist_ok=True)
+    render(out)
+    if len(sys.argv) > 2:
+        return 1 if compare(out, Path(sys.argv[2])) else 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
