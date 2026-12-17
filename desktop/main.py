@@ -16,6 +16,7 @@ import pywintypes
 import win32con
 import win32file
 from engine import DEMO, SPEECH, Config, Desktop, Request, input_devices, keys, worker_path
+from history import show_history
 from identity import VERSION
 from ink import Ink
 from library import Library
@@ -32,7 +33,6 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
-    QListWidget,
     QMessageBox,
     QSystemTrayIcon,
     QTextBrowser,
@@ -298,8 +298,8 @@ class Panel(QWidget):
         self.log.setMinimumHeight(104)
         layout.addWidget(self.log, 1)
         footer = row()
-        footer.addWidget(button("History", self.show_history))
-        footer.addWidget(button("Routines", lambda: self.show_history(True)))
+        footer.addWidget(button("History", lambda: show_history(self)))
+        footer.addWidget(button("Routines", lambda: show_history(self, True)))
         footer.addWidget(self.copy_answer)
         footer.addStretch()
         footer.addWidget(note("Esc twice to stop"))
@@ -312,7 +312,7 @@ class Panel(QWidget):
 
         QShortcut("Ctrl+L", self, activated=self.ask.setFocus)
         QShortcut("Ctrl+,", self, activated=self.configure)
-        QShortcut("Ctrl+H", self, activated=self.show_history)
+        QShortcut("Ctrl+H", self, activated=lambda: show_history(self))
         QShortcut("Ctrl+Shift+X", self, activated=self.cancel)
         QApplication.instance().installEventFilter(self)
 
@@ -778,130 +778,6 @@ class Panel(QWidget):
                 self.candidate = None
             else:
                 self.library.routines.pop()
-
-    def show_history(self, routines=False):
-        dlg = QDialog(self)
-        dlg.setWindowTitle(
-            "Saved routines" if routines else "History • " + ("Encrypted" if self.library.remember else "This session")
-        )
-        dlg.resize(515, 475)
-        layout = QVBoxLayout(dlg)
-        search = QLineEdit()
-        search.setPlaceholderText("Search routines" if routines else "Search tasks and replies")
-        items = QListWidget()
-        detail = QTextBrowser()
-        layout.addWidget(search)
-        layout.addWidget(items)
-        layout.addWidget(detail)
-        buttons = QHBoxLayout()
-        layout.addLayout(buttons)
-        data = self.library.routines if routines else self.history
-        visible = []
-
-        def selected():
-            i = items.currentRow()
-            return visible[i] if 0 <= i < len(visible) else None
-
-        def refresh():
-            items.clear()
-            visible.clear()
-            for i, row in enumerate(data):
-                if search.text().casefold() not in str(row).casefold():
-                    continue
-                visible.append(i)
-                items.addItem(
-                    row["name"] + "   ·   " + row["plan"]["target"]
-                    if routines
-                    else f"{row[0]}   {row[1]}    {(row[3] or 'Live voice')[:48]}"
-                )
-            items.setCurrentRow(0)
-            show()
-
-        def show():
-            index = selected()
-            if index is None:
-                detail.setPlainText(
-                    "No matches."
-                    if data
-                    else (
-                        "Finish a repeatable task in a private app and choose Save routine. Only eligible steps can be saved."
-                        if routines
-                        else "Your recent tasks will appear here."
-                    )
-                )
-            else:
-                row = data[index]
-                if routines:
-                    plan = row["plan"]
-                    detail.setPlainText(
-                        plan["request"]
-                        + f"\n\n{len(plan['steps'])} steps. Preview uses Dry-run. The planner can take over if the app changes. To act, select Background and enter run "
-                        + row["name"]
-                        + "."
-                    )
-                else:
-                    detail.setPlainText(row[2])
-            use.setEnabled(
-                index is not None and not self.job and (self.planner != DEMO if routines else bool(data[index][3]))
-            )
-            remove.setEnabled(index is not None)
-
-        def reuse():
-            index = selected()
-            if index is None or self.job:
-                return
-            row = data[index]
-            dlg.accept()
-            if routines:
-                self.target.setCurrentText(row["plan"]["target"])
-                self.ask.setText("run " + row["name"])
-                self.group.buttons()[0].click()
-                self.submit(routine=True)
-            else:
-                self.ask.setText(row[3])
-                self.ask.setFocus()
-
-        def delete(all_rows=False):
-            index = selected()
-            if index is None and not all_rows:
-                return
-            if (
-                QMessageBox.question(
-                    dlg,
-                    "Kitewake",
-                    "Clear all history?" if all_rows else "Delete this entry?",
-                    defaultButton=QMessageBox.No,
-                )
-                != QMessageBox.Yes
-            ):
-                return
-            old = data.copy()
-            if all_rows:
-                data.clear()
-            else:
-                data.pop(index)
-            if (routines or self.library.remember) and not self.persist():
-                data[:] = old
-            if not self.job and not routines:
-                self.log.clear()
-                self.copy_answer.hide()
-                self.last_answer = ""
-                self.candidate = None
-                self.save_plan.hide()
-            refresh()
-
-        use = button("Preview" if routines else "Reuse prompt", reuse, "run")
-        remove = button("Delete", lambda: delete())
-        buttons.addWidget(remove)
-        if not routines:
-            buttons.addWidget(button("Clear all", lambda: delete(True)))
-        buttons.addStretch()
-        buttons.addWidget(use)
-        items.currentRowChanged.connect(show)
-        search.textChanged.connect(refresh)
-        refresh()
-        dlg.exec()
-        dlg.deleteLater()
 
     def closeEvent(self, event):
         event.ignore()

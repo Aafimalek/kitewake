@@ -235,6 +235,7 @@ def answer_next_question(app, choice):
 
 
 def test_clear_all_history_when_search_hides_every_row(app, tmp_path):
+    from history import show_history
     from main import Panel
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QLineEdit, QMessageBox, QPushButton
@@ -254,7 +255,7 @@ def test_clear_all_history_when_search_hides_every_row(app, tmp_path):
 
     QTimer.singleShot(0, clear_all)
     try:
-        panel.show_history()
+        show_history(panel)
         assert panel.history == []
     finally:
         panel.deleteLater()
@@ -265,6 +266,7 @@ def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
     import threading
     from types import SimpleNamespace
 
+    from history import show_history
     from main import Panel
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QPushButton
@@ -306,7 +308,7 @@ def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
         panel.save_routine()
         panel.history[:] = [["17:41", "Done", "log", "open notepad"]]
         close_next_dialog(delete_entry)
-        panel.show_history()
+        show_history(panel)
         panel.library.unavailable = True
         close_next_dialog()
         panel.persist()
