@@ -1,0 +1,208 @@
+# Kitewake and Freefall for Mac parity
+
+This matrix compares Kitewake with the user-facing features of the macOS Freefall app in `app/Sources/` and the [original manual](../UPSTREAM.md). Mac citations are relative to `app/Sources/`, Windows citations are relative to the repository root, and each Proof names a test under `desktop/` or says `none`. Each verdict is one of `ported`, `windows-equivalent`, `planned`, `macos-only`, `divergent` or `windows-only`, and the [Status](#status) counts come from these tables.
+
+## Launch and tray
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Tray icon, click opens the command box | `FreefallApp/main.swift:352` | `desktop/main.py:297`, `desktop/main.py:357` | ported | none |
+| Tray icon shows a dot while a task runs or the microphone is open, and its tooltip names the talk shortcut | `FreefallApp/main.swift:331`, `FreefallApp/main.swift:467` | none, the tooltip is always "Kitewake" at `desktop/main.py:298` | planned | none |
+| Settings in the tray menu | `FreefallApp/main.swift:385` | none, the menu at `desktop/main.py:299` has no Settings item | planned | none |
+| Quit in the tray menu | `FreefallApp/main.swift:388` | `desktop/main.py:304` | ported | none |
+| Opening the app again focuses the running command box | `FreefallApp/main.swift:135` | none, `desktop/main.py:920` starts a second copy | planned | none |
+| Floating command box when the menu-bar icon is hidden | `FreefallApp/main.swift:211` | none | macos-only: the notch and menu-bar overflow have no tray counterpart | none |
+| Open at login | `FreefallApp/SettingsView.swift:446`, `FreefallClient/Companion.swift:80` | none | planned | none |
+| About window with version and credits | `FreefallApp/SettingsView.swift:552` | `desktop/main.py:320` | ported | `desktop/test_features.py::test_product_name_and_attribution` |
+| Stop and Clear annotations in the tray menu | none | `desktop/main.py:301` | windows-only | none |
+| Tray notification when a task ends while the panel is hidden | none | `desktop/main.py:744` | windows-only | none |
+
+## Onboarding
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| First-run wizard with Agent, What is sent, Permissions, Voice and Practice pages that resumes at the saved page | `FreefallCore/Onboarding.swift:18`, `FreefallApp/main.swift:429` | none, a welcome card at `desktop/main.py:219` and a Setup tab at `desktop/widgets.py:402` | planned | none |
+| Detect Codex, Claude and Antigravity accounts signed in on this computer | `FreefallCore/AgentAccounts.swift:14` | none | planned | none |
+| Check a key before saving it, with "Save without checking" as a fallback | `FreefallApp/OnboardingAgentStep.swift:266`, `FreefallApp/OnboardingAgentStep.swift:279` | none, Save key stores without a check at `desktop/widgets.py:465` | planned | none |
+| Consent to what is sent, and to whom, before the first frame | `FreefallCore/Onboarding.swift:19`, `FreefallApp/ShareView.swift:56` | `desktop/engine.py:341`, `clients/windows/src/bin/freefall-worker.rs:78` | windows-equivalent: a native dialog before each real task names the mode, target and recipients | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
+| Permissions page with System Settings links | `FreefallCore/Onboarding.swift:19`, `FreefallApp/SettingsView.swift:276` | `desktop/widgets.py:362` opens microphone privacy only | macos-only: Screen Recording, Accessibility and Input Monitoring are macOS privacy grants | none |
+| Demo model that needs no key | `FreefallApp/OnboardingAgentStep.swift:102` | `desktop/engine.py:18`, `desktop/main.py:387` | ported | `desktop/test_desktop.py::test_demo` (needs the worker build) |
+| Practice run on a sample app before real tasks | `FreefallApp/OnboardingView.swift:481` | `desktop/main.py:521` | windows-equivalent: Try demo runs a fixed script on a sample image | `desktop/test_windows_services.py::test_panel_completes_demo_and_recovers` (needs the worker build) |
+| Run onboarding again from Settings | `FreefallApp/SettingsView.swift:117` | `desktop/main.py:227`, `desktop/main.py:433` | windows-equivalent: Set up opens the Setup tab | none |
+
+## Command box and task lifecycle
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Type a request and press Enter or Run | `FreefallApp/PopoverView.swift:177` | `desktop/main.py:237` | ported | `desktop/test_windows_services.py::test_panel_completes_demo_and_recovers` (needs the worker build) |
+| Status pill in the header | `FreefallApp/PopoverView.swift:83` | `desktop/main.py:212`, `desktop/main.py:582` | ported | none |
+| Stop button and elapsed time for the running task | `FreefallApp/PopoverView.swift:292` | `desktop/main.py:284`, `desktop/main.py:442` | ported | none |
+| Step timeline with per-step durations and the confirmation countdown | `FreefallApp/PopoverView.swift:284`, `FreefallApp/PopoverView.swift:323` | none, the activity log at `desktop/main.py:657` lists command lines only | planned | none |
+| Recent tasks with result, duration and age, and See all | `FreefallApp/PopoverView.swift:340` | none, the "Recent" heading at `desktop/main.py:266` labels the activity log | planned | none |
+| Copy the latest answer | `FreefallApp/PopoverView.swift:268`, `FreefallApp/AppState.swift:1439` | `desktop/main.py:455` | ported | none |
+| Insert the answer into the field you were in, through the safety checks | `FreefallApp/PopoverView.swift:270`, `FreefallApp/AppState.swift:1448` | none | planned | none |
+| Follow-up requests in the same session | `FreefallClient/ClientSession.swift:511` | none, see `README.md:55` | divergent: `README.md:55` says each request starts a new session | none |
+| Instant commands such as "scroll down" that skip the model | `FreefallCore/Protocol.swift:714`, `FreefallApp/PopoverView.swift:199` | `desktop/engine.py:252` reaches the same brain path, but `desktop/engine.py:337` still requires a planner key and the panel shows no hint | ported | none |
+
+## Modes and capture
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Dry-run, Guide, Background and Drive modes | `FreefallApp/PopoverView.swift:252` | `desktop/main.py:154`, `desktop/main.py:246` | ported | `desktop/test_desktop.py::test_refuse_bad_scope` |
+| Default mode | `FreefallApp/AppState.swift:465` starts in Background | `desktop/main.py:254` starts in Dry-run | divergent: `CONTRIBUTING.md:47` says "Default to Dry-run" | none |
+| Drive needs an opt-in setting | `FreefallApp/SettingsView.swift:138` | `desktop/widgets.py:371`, `desktop/main.py:482` | ported | `desktop/test_features.py::test_setup_scope_and_theme` |
+| Private mode shares one app | `FreefallApp/SettingsView.swift:246` | `desktop/main.py:257`, `desktop/widgets.py:207` | ported | `desktop/test_features.py::test_scope_boundaries`, `desktop/test_fixture.py::test_native_private_task` (opt-in) |
+| Share a whole display | `FreefallApp/SettingsView.swift:247` | `desktop/widgets.py:183`, `desktop/main.py:259` | ported | `desktop/test_features.py::test_setup_scope_and_theme` |
+| The Demo model only plans and never acts | `FreefallApp/PopoverView.swift:253` | `desktop/engine.py:125` | ported | `desktop/test_desktop.py::test_refuse_bad_scope` |
+| Live voice and screen session | `FreefallApp/PopoverView.swift:234` | `desktop/main.py:282`, `desktop/engine.py:255` | ported | `desktop/test_features.py::test_live_audio_round_trip` |
+| Line that names what is sent and to whom | `FreefallApp/PopoverView.swift:136` | `desktop/main.py:391` | windows-equivalent: the panel names the planner and decision model | none |
+
+## Models and keys
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Choose a provider and model | `FreefallApp/SettingsView.swift:174` | `desktop/widgets.py:315` | ported | `desktop/test_features.py::test_setup_scope_and_theme` |
+| Save and remove API keys | `FreefallApp/SettingsView.swift:213` | `desktop/widgets.py:322`, `desktop/widgets.py:465` | windows-equivalent: Windows Credential Manager instead of the login Keychain | `desktop/test_windows_services.py::test_credential_round_trip` (opt-in) |
+| Keys reach the brain only while it runs | `FreefallApp/SettingsView.swift:235` | `desktop/engine.py:77`, `desktop/engine.py:307` | ported | `desktop/test_desktop.py::test_keys_only_during_run` |
+| ChatGPT plan without an API key | `FreefallApp/ChatGPTPlanOption.swift:285` | `desktop/engine.py:327`, `desktop/widgets.py:319` | windows-equivalent: uses the Microsoft Store Codex package, never a CLI path | `desktop/test_features.py::test_store_discovery_ignores_path` |
+| Pick a working first model at launch | `FreefallApp/AppState+FirstModel.swift:21` | none, the planner defaults to the Demo model at `desktop/main.py:369` | planned | none |
+| Offer one click to a working model when the Demo model or a missing key is selected | `FreefallApp/PopoverView.swift:113`, `FreefallApp/ChatGPTPlanOption.swift:38` | none | planned | none |
+| Brain URL, auto-start and remote brains | `FreefallApp/SettingsView.swift:156` | none | divergent: `README.md:56` says the build embeds the brain and does not connect to remote brains | none |
+| Choose the safety decision model | none | `desktop/widgets.py:316` | windows-only | none |
+
+## Voice
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Hold a global shortcut to talk | `FreefallApp/main.swift:291`, `FreefallApp/PopoverView.swift:193` | `desktop/main.py:375`, `desktop/main.py:406`, off by default at `desktop/widgets.py:367` | ported | none |
+| Microphone button in the command box | `FreefallApp/PopoverView.swift:165` | `desktop/main.py:231` | ported | `desktop/test_windows_services.py::test_dictation_uses_default_device_rate` |
+| A spoken request runs when you release the talk keys | `FreefallApp/AppState.swift:1369` | `desktop/main.py:584`, `desktop/widgets.py:355` | windows-equivalent: the transcript waits for Enter unless you turn on automatic submit | none |
+| Choose a microphone | `FreefallApp/SettingsView.swift:358` | `desktop/widgets.py:341` | ported | `desktop/test_features.py::test_disconnected_mic_refused` |
+| An unplugged microphone falls back to the system default | `FreefallApp/SettingsView.swift:367` | none, `desktop/main.py:83` refuses to record | planned | none |
+| Choose the spoken language | `FreefallApp/SettingsView.swift:383` | `desktop/widgets.py:351` | ported | none |
+| Cloud speech to text | `FreefallApp/SpeechModel.swift:123` | `desktop/engine.py:30` | ported | `desktop/test_windows_services.py::test_dictation_uses_default_device_rate` |
+| Speech to text on a local Whisper server | `FreefallApp/SettingsView.swift:371` | `desktop/engine.py:33` | ported | none |
+| On-device speech models downloaded in the app | `FreefallCore/Protocol.swift:161`, `FreefallApp/OnboardingVoiceStep.swift:128` | `desktop/main.py:104` | windows-equivalent: Windows offline dictation uses an installed Windows speech recognizer | `desktop/test_windows_services.py::test_windows_dictation_from_memory` (opt-in) |
+| Fall back to the system recognizer when speech to text fails | `FreefallClient/OnDeviceSpeech.swift:5` | none | planned | none |
+| Warn when no microphone audio arrives, then stop | `FreefallApp/AppState.swift:438`, `FreefallApp/AppState.swift:1262` | none | planned | none |
+| Speak replies with an on-device voice | `FreefallApp/SettingsView.swift:394` | `desktop/main.py:460`, `desktop/widgets.py:354` | windows-equivalent: Windows SAPI reads replies aloud | none |
+| Choose the reply voice engine, voice and rate, and play a test reply | `FreefallApp/SettingsView.swift:401`, `FreefallApp/SettingsView.swift:426` | none | planned | none |
+
+## Overlay, ink and companion
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Companion flies to each action target, with a show toggle | `FreefallApp/SettingsView.swift:87` | `desktop/widgets.py:229`, `desktop/widgets.py:370` | ported | none |
+| Companion states (listening, thinking, working, waiting, paused, error, done) and its label pill | `FreefallClient/UI/Theme.swift:120` | none, a static kite icon at `desktop/widgets.py:241` | planned | none |
+| Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting | `FreefallApp/SettingsView.swift:88`, `FreefallApp/SettingsView.swift:105`, `FreefallClient/UI/BuddyModel.swift:106` | none, the kite hides after 1.6 s at `desktop/widgets.py:267` | planned | none |
+| Draw boxes, arrows, steps, notes and answers on screen, with an on and off setting | `FreefallApp/SettingsView.swift:91`, `FreefallCore/Draw.swift:17` | `desktop/ink.py:66`, `desktop/widgets.py:369` | ported | `desktop/test_features.py::test_ink_painting_and_erase` |
+| Clear drawings | `FreefallClient/ClientSession.swift:254`, `FreefallClient/UI/DrawOverlay.swift:68` | `desktop/main.py:276`, `desktop/main.py:301` | windows-equivalent: the Clear ink button and tray item clear all marks, with no per-mark dismiss | none |
+| Let the model see its drawings | `FreefallApp/SettingsView.swift:98` | none, `desktop/ink.py:51` always hides ink from capture | planned | none |
+| Let the model see the app's own windows | `FreefallApp/SettingsView.swift:271` | none, `desktop/main.py:318` always hides the panel from capture | planned | none |
+
+## Memory, routines, history
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Remember recent tasks and stated preferences, send a summary with each request, and clear it | `FreefallApp/SettingsView.swift:469` | none | planned | none |
+| Notes for one app | `FreefallApp/SettingsView.swift:499` | `desktop/widgets.py:380`, `desktop/library.py:56` | windows-equivalent: notes reach the planner only on private tasks, up to 990 characters | `desktop/test_features.py::test_protected_data_and_history_consent` |
+| Notes sent with every real task | none | `desktop/widgets.py:384` | windows-only | `desktop/test_features.py::test_setup_scope_and_theme` |
+| Save, preview and run routines | none | `desktop/main.py:765`, `desktop/main.py:844` | windows-only | `desktop/test_features.py::test_routine_rejects_wrong_scope_before_launch`, `desktop/test_fixture.py::test_native_private_task` (opt-in) |
+| History window with search | `FreefallApp/HistoryView.swift:47` | `desktop/main.py:777` | ported | none |
+| History grouped by day, with six clocks and waited time per action | `FreefallApp/HistoryView.swift:24`, `FreefallApp/HistoryView.swift:125` | none | planned | none |
+| Run a past task again | `FreefallApp/HistoryView.swift:99` | `desktop/main.py:844` | windows-equivalent: Reuse prompt puts the text back in the input for review | none |
+| Copy a task's log | `FreefallApp/HistoryView.swift:103` | none | planned | none |
+| History kept across launches | `FreefallApp/AppState.swift:521` | `desktop/widgets.py:372`, `desktop/library.py:36` | windows-equivalent: opt-in, DPAPI-encrypted, up to 50 tasks | `desktop/test_features.py::test_protected_data_and_history_consent` |
+| Delete one entry or clear all history | none | `desktop/main.py:859` | windows-only | none |
+
+## Settings and shortcuts
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Settings window with panes | `FreefallApp/SettingsView.swift:7` | `desktop/widgets.py:271` | ported | `desktop/test_features.py::test_setup_scope_and_theme` |
+| Keyboard shortcut for Settings | `FreefallApp/main.swift:385` | `desktop/main.py:314` | ported | none |
+| Record any talk shortcut, with clash checks and refusal of system shortcuts | `FreefallApp/SettingsView.swift:322`, `FreefallApp/ShortcutRecorder.swift:6` | none, four fixed choices at `desktop/widgets.py:175` | planned | none |
+| Global shortcut that opens the command box | `FreefallApp/SettingsView.swift:328`, `FreefallApp/main.swift:305` | none | planned | none |
+| Extra global stop shortcut | `FreefallApp/SettingsView.swift:336` | none, Ctrl+Shift+X works only in the panel at `desktop/main.py:316` | planned | none |
+| Speed setting, Careful or Fast | `FreefallApp/SettingsView.swift:81` | none | planned | none |
+| Light, dark or system theme | none | `desktop/widgets.py:75`, `desktop/widgets.py:366` | windows-only | `desktop/test_features.py::test_setup_scope_and_theme` |
+| Panel shortcuts Ctrl+L and Ctrl+H | none | `desktop/main.py:313`, `desktop/main.py:315` | windows-only | none |
+
+## Updates and diagnostics
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Check for updates from the menu and once a day | `FreefallApp/main.swift:373`, `FreefallApp/SettingsView.swift:452`, `FreefallApp/UpdateController.swift:52` | none, `README.md:56` says updates are manual | planned | none |
+| Download, install and roll back an update | `FreefallCore/UpdateInstall.swift:312`, `FreefallCore/UpdateInstall.swift:381`, `FreefallApp/main.swift:378` | none | planned | none |
+| Copy a diagnostic report that leaves out keys and request text | `FreefallApp/SettingsView.swift:565`, `FreefallApp/PopoverView.swift:273`, `FreefallCore/DiagnosticReport.swift:66` | none | planned | none |
+| Rotating brain logs | `FreefallCore/BrainLogs.swift:3` | none | planned | none |
+| Check this PC | none | `desktop/widgets.py:421`, `desktop/widgets.py:428` | windows-only | none |
+
+## Safety
+
+| Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
+| --- | --- | --- | --- | --- |
+| Esc twice stops everything | `FreefallCore/Safety.swift:24` | `clients/windows/src/hooks.rs:4` | ported | none |
+| Your own mouse or keyboard input takes over from Drive | `FreefallClient/InputTap.swift:6` | `clients/windows/src/keys.rs:964` | ported | none |
+| Ask before sending, deleting, paying or entering a password | `FreefallClient/UI/BuddyViews.swift:197` | `desktop/main.py:678` | windows-equivalent: a modal Yes or No dialog that defaults to No and refuses after 59 s | `desktop/test_desktop.py::test_no_silent_approval` |
+| Turn those confirmations off | `FreefallApp/SettingsView.swift:126` | none | divergent: `CONTRIBUTING.md:47` rules out bypassing the safety gate | none |
+| Confirmation countdown length and pointer tolerance | `FreefallApp/SettingsView.swift:132`, `FreefallApp/SettingsView.swift:146` | none | planned | none |
+| Keep password fields out of frames | `FreefallClient/SecureFieldMask.swift:7` | `README.md:54` | ported | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
+
+## Status
+
+The tables hold 92 rows. Run this from the repository root to recount them.
+
+```powershell
+python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').read().split('## Status')[0];print(c.Counter(r.split(' | ')[3].split(':')[0] for r in t.splitlines() if r.startswith('| ') and not r.startswith(('| Feature','| ---'))))"
+```
+
+| Verdict | Rows |
+| --- | --- |
+| ported | 31 |
+| windows-equivalent | 14 |
+| planned | 32 |
+| macos-only | 2 |
+| divergent | 4 |
+| windows-only | 9 |
+
+The planned rows ship in six pull requests, in this order.
+
+1. Onboarding and first model
+   - First-run wizard with Agent, What is sent, Permissions, Voice and Practice pages that resumes at the saved page
+   - Detect Codex, Claude and Antigravity accounts signed in on this computer
+   - Check a key before saving it, with "Save without checking" as a fallback
+   - Pick a working first model at launch
+   - Offer one click to a working model when the Demo model or a missing key is selected
+2. Shortcuts, start at login, tray state
+   - Tray icon shows a dot while a task runs or the microphone is open, and its tooltip names the talk shortcut
+   - Settings in the tray menu
+   - Opening the app again focuses the running command box
+   - Open at login
+   - Record any talk shortcut, with clash checks and refusal of system shortcuts
+   - Global shortcut that opens the command box
+   - Extra global stop shortcut
+   - Speed setting, Careful or Fast
+   - Confirmation countdown length and pointer tolerance
+3. History, answer actions, report and logs
+   - Step timeline with per-step durations and the confirmation countdown
+   - Recent tasks with result, duration and age, and See all
+   - Insert the answer into the field you were in, through the safety checks
+   - Remember recent tasks and stated preferences, send a summary with each request, and clear it
+   - History grouped by day, with six clocks and waited time per action
+   - Copy a task's log
+   - Copy a diagnostic report that leaves out keys and request text
+   - Rotating brain logs
+4. Voice
+   - An unplugged microphone falls back to the system default
+   - Fall back to the system recognizer when speech to text fails
+   - Warn when no microphone audio arrives, then stop
+   - Choose the reply voice engine, voice and rate, and play a test reply
+5. Companion and ink
+   - Companion states (listening, thinking, working, waiting, paused, error, done) and its label pill
+   - Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting
+   - Let the model see its drawings
+   - Let the model see the app's own windows
+6. Updates
+   - Check for updates from the menu and once a day
+   - Download, install and roll back an update
