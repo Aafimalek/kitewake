@@ -442,7 +442,7 @@ def test_product_name_and_attribution(app):
     panel = Panel(testing=True)
     try:
         assert panel.windowTitle() == panel.tray.toolTip() == "Kitewake"
-        assert "About Kitewake" in [a.text() for a in panel.menu.actions()]
+        assert "About Kitewake" in [a.text() for a in panel.tray.contextMenu().actions()]
         assert saved().store.organizationName() == "FreefallWindows"
         about = panel.about_dialog()
         words = " ".join(label.text() for label in about.findChildren(QLabel))

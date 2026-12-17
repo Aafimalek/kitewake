@@ -33,7 +33,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
-    QMenu,
     QMessageBox,
     QSystemTrayIcon,
     QTextBrowser,
@@ -41,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from settings import Settings
+from tray import Tray
 from widgets import BINDINGS, STYLE, Buddy, Display, Target, button, icon, kite, note, theme
 
 from freefall.audio.stt import make_stt
@@ -303,16 +303,7 @@ class Panel(QWidget):
         footer.addWidget(self.copy_answer)
         footer.addStretch()
         footer.addWidget(note("Esc twice to stop"))
-        self.tray = QSystemTrayIcon(icon(), self)
-        self.tray.setToolTip("Kitewake")
-        self.menu = QMenu()
-        self.menu.addAction("Show Kitewake", self.reveal)
-        self.menu.addAction("Clear annotations", self.erase)
-        self.menu.addAction("Stop", self.cancel)
-        self.menu.addAction("About Kitewake", self.show_about)
-        self.menu.addAction("Quit", self.quit)
-        self.tray.setContextMenu(self.menu)
-        self.tray.activated.connect(self.tray_click)
+        self.tray = Tray(self, self.reveal, self.erase, self.cancel, self.show_about, self.quit)
         if not testing:
             self.tray.show()
         self.load()
@@ -367,10 +358,6 @@ class Panel(QWidget):
         dialog = self.about_dialog()
         dialog.exec()
         dialog.deleteLater()
-
-    def tray_click(self, reason):
-        if reason == QSystemTrayIcon.Trigger:
-            self.reveal()
 
     def reveal(self):
         self.showNormal()
@@ -515,6 +502,7 @@ class Panel(QWidget):
         self.display.setEnabled(not value)
         self.welcome.setEnabled(not value)
         self.title.setText("Now" if value else "Recent")
+        self.tray.set_busy(value)
         self.log.setAccessibleName("Task activity")
         self.display.setAccessibleName("Display to share")
         self.target.setAccessibleName("Private target app")
