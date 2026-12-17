@@ -307,10 +307,22 @@ unsafe fn field(
         let Ok(value) = p.CurrentValue().map(|v| v.to_string()) else {
             return Ok((None, None));
         };
+        // UI Automation reads a classic edit control's value only up to
+        // 4,096 characters. Writing back a cut value would drop the rest of
+        // the user's text, so a field that holds more is refused.
+        let edit = edit_window(live, target);
+        if let Some(units) = edit.and_then(|hwnd| send(hwnd, WM_GETTEXTLENGTH, 0, 0))
+            && units != value.encode_utf16().count()
+        {
+            return Err(format!(
+                "bad_command: the field holds {units} characters and UI Automation reads {}; nothing was written",
+                value.encode_utf16().count()
+            ));
+        }
         // Without the keyboard focus a field shows no caret; the text then
         // follows the value, as it did before carets were read.
         let caret = if live.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool()) {
-            Caret::of(live, target)
+            Caret::of(live, edit)
         } else {
             None
         };
@@ -327,8 +339,17 @@ enum Caret {
     Edit(HWND),
 }
 
+const WM_GETTEXTLENGTH: u32 = 0x000E;
 const EM_GETSEL: u32 = 0x00B0;
 const EM_SETSEL: u32 = 0x00B1;
+
+/// The window of a classic edit control of the bound target.
+unsafe fn edit_window(live: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> {
+    // SAFETY: a read on a live element of the bound target.
+    let hwnd = unsafe { live.CurrentNativeWindowHandle() }.ok()?;
+    (!hwnd.0.is_null() && probe::pid_of(hwnd) == target.pid && uia::is_edit_class(&probe::class_name(hwnd)))
+        .then_some(hwnd)
+}
 
 /// A message to a field's window that a hung app cannot stall.
 unsafe fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<usize> {
@@ -349,15 +370,12 @@ unsafe fn send(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> Option<usi
 }
 
 impl Caret {
-    unsafe fn of(live: &IUIAutomationElement, target: TargetBinding) -> Option<Caret> {
-        // SAFETY: reads on a live element of the bound target.
-        unsafe {
-            if let Ok(text) = live.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
-                return Some(Caret::Text(text));
-            }
-            let hwnd = live.CurrentNativeWindowHandle().ok()?;
-            (!hwnd.0.is_null() && probe::pid_of(hwnd) == target.pid && uia::is_edit_class(&probe::class_name(hwnd)))
-                .then_some(Caret::Edit(hwnd))
+    /// The TextPattern, else the classic edit control's window (`edit`).
+    unsafe fn of(live: &IUIAutomationElement, edit: Option<HWND>) -> Option<Caret> {
+        // SAFETY: a pattern query on a live element of the bound target.
+        match unsafe { live.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) } {
+            Ok(text) => Some(Caret::Text(text)),
+            Err(_) => edit.map(Caret::Edit),
         }
     }
 

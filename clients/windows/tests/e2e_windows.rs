@@ -669,10 +669,58 @@ fn wait_for(what: &str, done: impl Fn(&Option<String>, Option<(usize, usize)>) -
     }
 }
 
+/// The window of the focused element, a message to it, and the test's own
+/// setup of a classic edit control's text.
+mod edit {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+    use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW};
+
+    pub fn focused() -> HWND {
+        // SAFETY: reads only; COM is initialized by win::init.
+        unsafe {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            uia.GetFocusedElement().unwrap().CurrentNativeWindowHandle().unwrap()
+        }
+    }
+
+    fn send(hwnd: HWND, msg: u32, lparam: isize) -> usize {
+        let mut result = 0;
+        // SAFETY: WM_SETTEXT's string outlives the call and is copied across
+        // processes by the system; the other messages carry no pointers.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                msg,
+                WPARAM(0),
+                LPARAM(lparam),
+                SMTO_ABORTIFHUNG,
+                2000,
+                Some(&mut result),
+            )
+        };
+        assert_ne!(sent.0, 0, "message {msg:#x} timed out");
+        result
+    }
+
+    /// WM_SETTEXT, as the test's setup, not through Freefall.
+    pub fn set(hwnd: HWND, text: &str) {
+        let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        send(hwnd, 0x000C, wide.as_ptr() as isize);
+    }
+
+    /// WM_GETTEXTLENGTH.
+    pub fn len(hwnd: HWND) -> usize {
+        send(hwnd, 0x000E, 0)
+    }
+}
+
 /// `type #N` of a 1,000-character line through UI Automation against the
 /// same line typed as keys, on the fixture's focused Name field in Private
-/// Drive: each insert lands at the caret and leaves the caret after it.
-/// Prints both times (CI runs with --nocapture).
+/// Drive: each insert lands at the caret and leaves the caret after it, and
+/// a field longer than UI Automation reads is never written. Prints the
+/// times (CI runs with --nocapture).
 #[test]
 fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
     if !enabled() {
@@ -728,17 +776,19 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
     b.input.post(&click, Mode::Drive, Some(target)).unwrap();
     wait_for("the click focuses the Name field", |_, sel| sel == Some((0, 0)));
 
-    // Five runs, each after the last, so the field grows from 0 to 5,000
-    // characters: every one lands at the caret the one before left after
-    // its text.
+    let window = edit::focused();
+
+    // Five runs, each into the emptied field, so each writes 1,000 characters.
     let line: String = "0123456789".repeat(100);
     let mut uia = Vec::new();
     for _ in 0..5 {
+        edit::set(window, "");
         let (via, took) = insert(&mut b, &line);
         assert_eq!(via, "ax-insert", "the focused field took the line at its caret");
         uia.push(took.as_millis());
     }
-    // Three characters: what an insert costs apart from its length.
+    // Three characters: what an insert costs apart from its length. The
+    // caret went back after the line, so they follow it.
     let (via, short) = insert(&mut b, "XYZ");
     assert_eq!(via, "ax-insert");
     // One run of keys: 999 pauses of TYPE_GAP_MS set its floor at 14,985 ms.
@@ -747,7 +797,7 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
     b.input.post(&typed, Mode::Drive, Some(target)).unwrap();
     let keys = keys.elapsed();
     wait_for("the typed line reaches the field", |value, _| {
-        value.as_ref().is_some_and(|v| v.len() == 6003)
+        value.as_ref().is_some_and(|v| v.len() == 2003)
     });
     // A caret moved by keys: the insert goes there, not to the end.
     key(&mut b, "home");
@@ -771,8 +821,27 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
         .out
         .recv_timeout(Duration::from_secs(5))
         .expect("the fixture saw no press");
-    let lines = line.repeat(5);
-    let want = format!("{},{}XYZ{line}", &lines[..5], &lines[5..]);
+    let want = format!("{},{}XYZ{line}", &line[..5], &line[5..]);
     assert_eq!(pressed, format!("pressed name={want}"));
     assert!(uia.iter().all(|ms| *ms < 2000), "{uia:?}");
+
+    // UI Automation reads a classic edit control's value only up to 4,096
+    // characters: a longer field is refused before anything is written.
+    let long = "x".repeat(5000);
+    edit::set(window, &long);
+    let refused = b.ax.act(target, &field, &AxAction::Insert("y".into())).unwrap_err();
+    eprintln!("typing e2e: into a 5,000-character field: {refused}");
+    assert!(
+        refused.starts_with("bad_command: the field holds 5000 characters"),
+        "{refused}"
+    );
+    assert_eq!(edit::len(window), 5000, "nothing was written");
+    // A write past what UI Automation reads back cannot be confirmed.
+    edit::set(window, "");
+    let wrote = b.ax.act(target, &field, &AxAction::Insert(long.clone()));
+    eprintln!(
+        "typing e2e: writing 5,000 characters: {wrote:?}; the field holds {}",
+        edit::len(window)
+    );
+    assert!(wrote.unwrap_err().starts_with("insert_unverified"));
 }
