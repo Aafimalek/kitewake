@@ -3,7 +3,7 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::AxAction;
+use freefall_client_core::backend::{AxAction, NO_PRESS_ACTION};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
@@ -300,7 +300,7 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         AxAction::Press if field => UiaAct::Focus,
         // Only when no modern pattern is there: one action, chosen here, never a try-and-fall-through.
         AxAction::Press if p.default_action => UiaAct::DefaultAction,
-        AxAction::Press => return Err("bad_command: element has no press action".into()),
+        AxAction::Press => return Err(NO_PRESS_ACTION.into()),
         AxAction::Insert(text) if p.value => {
             let current = current.ok_or("bad_command: could not read the current field value")?;
             UiaAct::SetValue(format!("{current}{text}"))
@@ -533,7 +533,17 @@ mod tests {
             control_type: control::TEXT,
             ..Default::default()
         };
-        assert!(plan_act(&text, &AxAction::Press, None, false).is_err());
+        // Only a press with no pattern says so (the session clicks its centre
+        // then); a password field or a field that takes no text never does.
+        assert_eq!(
+            plan_act(&text, &AxAction::Press, None, false),
+            Err(NO_PRESS_ACTION.into())
+        );
+        assert_ne!(plan_act(pw, &AxAction::Press, None, false), Err(NO_PRESS_ACTION.into()));
+        assert_ne!(
+            plan_act(button, &AxAction::Insert("x".into()), None, false),
+            Err(NO_PRESS_ACTION.into())
+        );
     }
 
     #[test]
