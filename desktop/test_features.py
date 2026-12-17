@@ -385,6 +385,54 @@ def test_theme_follows_windows_only_for_system(app, choice, dark):
         theme("Light")
 
 
+@pytest.fixture
+def launch(monkeypatch):
+    """Launch as a made-up Windows user, so no test ever reaches the user's real Kitewake."""
+    import uuid
+
+    user = "test-" + uuid.uuid4().hex
+    for name in ("LOGNAME", "USER", "LNAME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("USERNAME", user)
+    monkeypatch.setattr(sys, "argv", ["main.py"])
+    return "Kitewake." + user
+
+
+def test_second_launch_hands_off_to_the_running_copy(app, launch):
+    import ctypes
+
+    from main import main
+    from PySide6.QtNetwork import QLocalServer
+
+    # What a running Kitewake holds for this user: its session mutex and its pipe.
+    ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\" + launch)
+    running = QLocalServer()
+    running.listen(launch)
+    try:
+        assert main() == 0  # no second panel or tray icon
+        assert running.waitForNewConnection(5000)[0]
+    finally:
+        running.close()
+
+
+def test_running_copy_comes_forward_when_launched_again(app, launch):
+    from main import Panel, main, running_copy
+    from PySide6.QtCore import QDeadlineTimer
+
+    panel = Panel(testing=True)  # hidden in the tray
+    try:
+        assert not running_copy(launch)
+        panel.answer_launches(launch)
+        assert main() == 0
+        deadline = QDeadlineTimer(5000)
+        while not panel.isVisible() and not deadline.hasExpired():
+            app.processEvents()
+        assert panel.isVisible()
+    finally:
+        panel.hide()
+        panel.deleteLater()
+
+
 def test_product_name_and_attribution(app):
     from main import Panel
     from PySide6.QtWidgets import QLabel

@@ -1,7 +1,9 @@
 """Kitewake for Windows. Start with python desktop/main.py."""
 
 import asyncio
+import contextlib
 import ctypes
+import getpass
 import os
 import subprocess
 import sys
@@ -10,12 +12,16 @@ import time
 from ctypes import wintypes
 from datetime import datetime
 
+import pywintypes
+import win32con
+import win32file
 from engine import DEMO, LIVE, SPEECH, Config, Desktop, Request, keys, worker_path
 from identity import VERSION
 from ink import Ink
 from library import Library
 from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QTextCursor
+from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -369,6 +375,18 @@ class Panel(QWidget):
         self.raise_()
         self.activateWindow()
         self.ask.setFocus()
+
+    def answer_launches(self, name):
+        """Come forward whenever Kitewake is launched again. The pipe carries nothing else."""
+        server = QLocalServer(self)
+        server.setSocketOptions(QLocalServer.UserAccessOption)
+
+        def launched():
+            server.nextPendingConnection().deleteLater()
+            self.reveal()
+
+        server.newConnection.connect(launched)
+        server.listen(name)
 
     def load(self):
         theme("Light" if self.testing else self.store.value("theme", "System"))
@@ -920,9 +938,26 @@ class Panel(QWidget):
             QApplication.quit()
 
 
+def running_copy(name):
+    """True when Kitewake already runs in this Windows session. That copy is asked to come forward."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW(None, False, "Local\\" + name)  # held until this process exits
+    if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+        return False
+    ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY: its panel may take the foreground
+    with contextlib.suppress(pywintypes.error):  # still starting: it shows its panel anyway
+        access = win32con.GENERIC_READ | win32con.GENERIC_WRITE
+        win32file.CreateFile("\\\\.\\pipe\\" + name, access, 0, None, win32con.OPEN_EXISTING, 0, None).Close()
+    return True
+
+
 def main():
     if sys.stderr is None:
         sys.stdout = sys.stderr = open(os.devnull, "w")
+    test = "--self-test" in sys.argv
+    instance = "Kitewake." + getpass.getuser()
+    if not test and running_copy(instance):
+        return 0
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Kitewake.Desktop")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("Kitewake")
@@ -931,7 +966,6 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     app.setWindowIcon(icon())
-    test = "--self-test" in sys.argv
     panel = Panel(test)
     if test:
         import sounddevice  # noqa: F401
@@ -954,6 +988,7 @@ def main():
 
         panel.job.finished.connect(check)
     else:
+        panel.answer_launches(instance)
         panel.show()
     return app.exec()
 
