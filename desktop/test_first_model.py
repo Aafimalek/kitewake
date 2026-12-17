@@ -333,6 +333,63 @@ def test_with_nothing_ready_the_offer_opens_settings_on_models(app, panel):
     assert opened == ["Models"]
 
 
+@pytest.fixture
+def launched(monkeypatch):
+    """The worker's arguments, for each launch. No worker starts."""
+    import asyncio
+
+    argv = []
+
+    async def no_worker(*args, **options):
+        argv.append(args[1:])
+        raise OSError("no worker in this test")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", no_worker)
+    return argv
+
+
+def test_an_instant_command_needs_no_planner_key(launched):
+    import asyncio
+
+    from engine import Desktop, Request
+
+    desktop = Desktop(Request("scroll down", "openai:gpt-6-luna", memory="Prefer the keyboard"), lambda *a: None)
+    with pytest.raises(OSError, match="no worker"):
+        asyncio.run(desktop.run())
+    [(mode, target, recipients, screen)] = launched
+    assert mode == "dry-run"
+    assert "openai" not in recipients and recipients != DEMO
+    assert "notes" not in recipients  # notes go only to the planner
+
+
+@pytest.mark.parametrize(("text", "decision"), [("write a poem", "local"), ("scroll down", "openai:gpt-6-luna")])
+def test_a_planner_or_decision_model_without_its_key_stops_before_the_worker(launched, text, decision):
+    import asyncio
+
+    from engine import Desktop, Request
+
+    from freefall.server.dispatch import MissingKey
+
+    with pytest.raises(MissingKey):
+        asyncio.run(Desktop(Request(text, "openai:gpt-6-luna", decision=decision), lambda *a: None).run())
+    assert launched == []
+
+
+def test_the_demo_runs_an_instant_command_in_dry_run():
+    import asyncio
+
+    from engine import Desktop, Request, worker_path
+
+    if not worker_path().exists():
+        pytest.skip("build the Rust worker first")
+    events = []
+    demo = Desktop(Request("scroll down"), lambda *args: events.append(args))
+    assert asyncio.run(asyncio.wait_for(demo.run(), 15)) == "Done"
+    commands = [cmd for kind, data in events if kind == "computer.commands" for cmd in data["cmds"]]
+    assert [cmd["line"].split()[0] for cmd in commands] == ["scroll"]
+    assert all(cmd["mode"] == "dry-run" for cmd in commands)
+
+
 def test_the_command_box_names_instant_commands_that_need_no_model(panel):
     import re
 

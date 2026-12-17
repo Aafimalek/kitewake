@@ -159,6 +159,19 @@ class Request:
         if not self.text.strip() and not self.live:
             raise ValueError("Enter a task.")
 
+    def instant(self):
+        """True when the brain runs this as an instant command, so the planner and its key take no part.
+
+        The same rule as Session.start: a saved routine wins, and the Demo model keeps its own path."""
+        from freefall.instant import match
+        from freefall.server import routines
+
+        if self.model == DEMO or self.live:
+            return False
+        if routines.match(routines.catalog({"routines": list(self.routines)}), self.text, exact=self.routine_only):
+            return False
+        return match(self.text, platform="windows", app=self.target or None) is not None
+
 
 async def packet(stream):
     tag, length = struct.unpack("<cI", await stream.readexactly(5))
@@ -330,7 +343,8 @@ class Desktop:
             stt_language=r.language,
             codex_bin="windows-store",
         )
-        if r.model.startswith("chatgpt:"):
+        instant = r.instant()
+        if r.model.startswith("chatgpt:") and not instant:
             from freefall.providers._store import store_codex
 
             if not store_codex():
@@ -338,17 +352,22 @@ class Desktop:
         self.session = Session(cfg, self)
         self.session.owner = True  # inherited anonymous pipes, no network listener
         try:
-            for spec in (r.model, r.decision, r.live):
+            for spec in (r.decision, r.live) if instant else (r.model, r.decision, r.live):
                 if spec:
                     self.session.require_key(spec)
         except Exception:
             await self.session.close()
             raise
-        recipients = [r.model]
+        recipients = [] if instant else [r.model]
         if r.decision != "local":
             recipients.append(r.decision)
         if r.live:
             recipients.append(r.live + " (includes microphone)")
+        if instant:
+            # Never "fake:demo": the worker would switch to its fake screen and input.
+            named = ", ".join(recipients) or "Kitewake on this PC (instant command, no model)"
+        else:
+            named = ", ".join(recipients) + (" (includes saved notes)" if r.memory else "")
         env = {
             k: v
             for k, v in os.environ.items()
@@ -358,7 +377,7 @@ class Desktop:
             str(worker_path()),
             r.mode,
             r.target,
-            ", ".join(recipients) + (" (includes saved notes)" if r.memory else ""),
+            named,
             r.screen,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
