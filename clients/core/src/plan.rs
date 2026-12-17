@@ -195,6 +195,38 @@ pub fn scroll_lines(pixels: i64) -> i64 {
     if lines == 0 { -pixels.signum() } else { -lines }
 }
 
+/// A drag as the macOS client posts it (`EventPlan`): press at `a`, wait
+/// `DRAG_PRESS_MS` so the app sees a press and not a click, then
+/// `DRAG_STEPS` moves along the line `DRAG_STEP_MS` apart, the last one on
+/// `b`, and release there. Apps that track the pointer between press and
+/// release (sliders, list reordering, selections) see a real drag instead
+/// of one jump.
+pub const DRAG_STEPS: u32 = 8;
+pub const DRAG_STEP_MS: u64 = 12;
+pub const DRAG_PRESS_MS: u64 = 50;
+
+fn drag(a: (f64, f64), b: (f64, f64)) -> Vec<PlannedEvent> {
+    use PlannedEvent::*;
+    let left = Button::Left;
+    let mut events = vec![
+        MouseMove { x: a.0, y: a.1 },
+        MouseDown { button: left },
+        Sleep { ms: DRAG_PRESS_MS },
+    ];
+    for i in 1..=DRAG_STEPS {
+        // The last step lands on `b` exactly, not on a rounded sum.
+        let (x, y) = if i == DRAG_STEPS {
+            b
+        } else {
+            let t = f64::from(i) / f64::from(DRAG_STEPS);
+            (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+        };
+        events.extend([MouseMove { x, y }, Sleep { ms: DRAG_STEP_MS }]);
+    }
+    events.push(MouseUp { button: left });
+    events
+}
+
 /// Events for a pixel line. Element lines go through accessibility instead.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
@@ -204,12 +236,7 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         Line::Move { x, y } => vec![at(*x, *y)?],
         Line::Click { x, y, button, count } => std::iter::once(at(*x, *y)?).chain(click(*button, *count)).collect(),
         Line::Double { x, y } => std::iter::once(at(*x, *y)?).chain(click(Button::Left, 2)).collect(),
-        Line::Drag { x1, y1, x2, y2 } => vec![
-            at(*x1, *y1)?,
-            MouseDown { button: Button::Left },
-            at(*x2, *y2)?,
-            MouseUp { button: Button::Left },
-        ],
+        Line::Drag { x1, y1, x2, y2 } => drag(map.to_global(*x1, *y1)?, map.to_global(*x2, *y2)?),
         Line::Scroll { x, y, dx, dy } => vec![
             at(*x, *y)?,
             Scroll {
@@ -280,6 +307,70 @@ mod tests {
         assert_eq!(h.release_events(), [PlannedEvent::MouseUp { button: Button::Left }]);
         h.apply(&PlannedEvent::MouseUp { button: Button::Left });
         assert!(h.let_go_events().is_empty());
+    }
+
+    #[test]
+    fn a_drag_presses_steps_along_the_line_and_releases_on_the_end() {
+        use PlannedEvent::*;
+        let events = plan(&parse("drag 0 0 1279 799").unwrap(), &MAP).unwrap();
+        let shape: Vec<String> = events
+            .iter()
+            .map(|e| e.to_string().split(' ').next().unwrap().to_string())
+            .collect();
+        let mut want = vec!["mouse_move", "mouse_down", "sleep"];
+        want.extend(["mouse_move", "sleep"].repeat(8));
+        want.push("mouse_up");
+        assert_eq!(shape, want);
+        let sleeps: Vec<u64> = events
+            .iter()
+            .filter_map(|e| match e {
+                Sleep { ms } => Some(*ms),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sleeps,
+            [vec![50], vec![12; 8]].concat(),
+            "a 50 ms press, then moves 12 ms apart"
+        );
+        let points: Vec<(f64, f64)> = events
+            .iter()
+            .filter_map(|e| match e {
+                MouseMove { x, y } => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        // Press on the start, eight even steps, the last exactly on the end.
+        assert_eq!(points[0], (100.25, 50.25));
+        assert_eq!(*points.last().unwrap(), (739.75, 449.75));
+        for pair in points.windows(2) {
+            let step = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
+            assert!(
+                (step.0 - 639.5 / 8.0).abs() < 1e-9 && (step.1 - 399.5 / 8.0).abs() < 1e-9,
+                "{step:?}"
+            );
+        }
+        assert!(matches!(events[1], MouseDown { button: Button::Left }));
+        assert!(matches!(events.last(), Some(MouseUp { button: Button::Left })));
+
+        // A stop before the release lets go where the button went down.
+        let mut h = Held::default();
+        for e in &events[..events.len() - 1] {
+            h.apply(e);
+        }
+        assert_eq!(h.names(), ["mouse_left"]);
+        assert_eq!(
+            h.let_go_events(),
+            [MouseMove { x: 100.25, y: 50.25 }, MouseUp { button: Button::Left }]
+        );
+        for e in &events {
+            h.apply(e);
+        }
+        assert!(h.is_empty(), "the drag holds nothing once it is done");
+        assert!(
+            plan(&parse("drag 0 0 1280 0").unwrap(), &MAP).is_err(),
+            "the end is checked too"
+        );
     }
 
     #[test]

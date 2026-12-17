@@ -918,6 +918,37 @@ mod tests {
         assert!(release_records(&held, SCREEN, &shifted).is_empty(), "no key goes up");
     }
 
+    #[test]
+    fn a_planned_drag_goes_out_one_step_per_send_with_the_pauses_between() {
+        let map = freefall_client_core::plan::Mapping {
+            region: [0.0, 0.0, 1000.0, 100.0],
+            frame: [1000, 100],
+        };
+        let line = freefall_client_core::lines::parse("drag 100 10 900 10").unwrap();
+        let events = freefall_client_core::plan::plan(&line, &map).unwrap();
+        let mut held = Held::default();
+        let (mut sends, mut pauses) = (Vec::new(), Vec::new());
+        drive(
+            &events,
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |b| {
+                sends.push(b.to_vec());
+                b.len()
+            },
+            &mut |ms| pauses.push(ms),
+            &mut |_, _| Ok(()),
+        )
+        .unwrap();
+        // Move and press together, then each of the eight steps alone, then
+        // the release: the app sees the pointer travel with the button down.
+        let sizes: Vec<usize> = sends.iter().map(Vec::len).collect();
+        assert_eq!(sizes, [vec![2], vec![1; 9]].concat());
+        assert_eq!(pauses, [vec![50], vec![12; 8]].concat());
+        assert!(held.is_empty(), "the button is up again");
+    }
+
     /// Layout handles 1 (US: ';' is 0xBA) and 2 (';' is Z's key).
     fn layout_of(id: u8) -> impl Fn(char) -> Option<i16> {
         move |c| (c == ';').then_some(if id == 1 { 0x00BA } else { 0x005A })
@@ -1399,6 +1430,21 @@ mod tests {
             PlannedEvent::MouseUp { button: Button::Left },
         ];
         assert!(require_on_target(&drag, (0.0, 0.0), &on, true).is_err());
+        // Every step of a planned drag is checked: both ends on the target
+        // but a step over another window refuses the whole drag.
+        let map = freefall_client_core::plan::Mapping {
+            region: [0.0, 0.0, 1000.0, 100.0],
+            frame: [1000, 100],
+        };
+        let line = freefall_client_core::lines::parse("drag 100 10 900 10").unwrap();
+        let stepped = freefall_client_core::plan::plan(&line, &map).unwrap();
+        let around = |x: f64, _y: f64| !(450.0..550.0).contains(&x);
+        assert!(around(100.5, 10.5) && around(900.5, 10.5));
+        assert_eq!(
+            require_on_target(&stepped, (100.5, 10.5), &around, true),
+            Err("off_target_window".into())
+        );
+        assert!(require_on_target(&stepped, (100.5, 10.5), &|_, _| true, true).is_ok());
         // Keys only while the target is in front; letting go always works.
         let typing = [PlannedEvent::Unicode { text: "hi".into() }];
         assert!(require_on_target(&typing, (0.0, 0.0), &on, false).is_err());

@@ -18,7 +18,7 @@ use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, PointerTolerance, UserEvent};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -36,6 +36,8 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// How much pointer motion counts as the user taking over.
+    pub pointer: PointerTolerance,
 }
 
 impl ClientConfig {
@@ -48,8 +50,24 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            pointer: PointerTolerance::Standard,
         }
     }
+}
+
+/// Where the brain's current task stands, as far as takeover is concerned
+/// (the macOS client's `planning` and `takeoverPending`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// No task is being planned (or the label says nothing about it).
+    Idle,
+    /// The label is Thinking or Working: the model is planning or acting,
+    /// so user input takes over even before any command arrives.
+    Planning,
+    /// The user took over and the brain has not said Paused or Listening
+    /// yet: commands and confirmations of the old task still on their way
+    /// never run, and more user input sends no second NACK.
+    TakenOver,
 }
 
 /// `start` with an owner token, when the brain did not prove it holds it.
@@ -79,6 +97,17 @@ fn another_freefall(error: String) -> String {
         ANOTHER_FREEFALL.into()
     } else {
         error
+    }
+}
+
+/// The result for a command the user's takeover or Esc twice kept from running.
+fn interrupted(cmd_id: String, at: f64) -> CommandResult {
+    CommandResult {
+        cmd_id,
+        ok: false,
+        at,
+        error: Some("bad_command: interrupted by the user".into()),
+        observed: None,
     }
 }
 
@@ -133,6 +162,7 @@ pub struct Client<T: Transport> {
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
     arbiter: InputArbiter,
+    turn: Turn,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
@@ -156,6 +186,7 @@ pub struct Client<T: Transport> {
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
+        let arbiter = InputArbiter::with_tolerance(cfg.pointer);
         Client {
             cfg,
             t,
@@ -169,7 +200,8 @@ impl<T: Transport> Client<T> {
             tables: VecDeque::new(),
             last_table: None,
             table_serial: 0,
-            arbiter: InputArbiter::new(),
+            arbiter,
+            turn: Turn::Idle,
             queue: VecDeque::new(),
             wake: None,
             finished: Vec::new(),
@@ -411,23 +443,37 @@ impl<T: Transport> Client<T> {
         match event {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
             BrainEvent::Label(l) => {
-                if matches!(l.label.as_str(), "Paused" | "Listening") {
-                    // The task ended. As on macOS, what is left never runs and
-                    // nothing stays held; the brain forgets its holds here too.
-                    self.queue.clear();
-                    self.wake = None;
-                    self.release_input();
+                match l.label.as_str() {
+                    "Paused" | "Listening" => {
+                        // The task ended. As on macOS, what is left never runs and
+                        // nothing stays held; the brain forgets its holds here too.
+                        self.queue.clear();
+                        self.wake = None;
+                        self.release_input();
+                        self.turn = Turn::Idle;
+                    }
+                    "Thinking" | "Working" if self.turn != Turn::TakenOver => self.turn = Turn::Planning,
+                    _ if self.turn == Turn::Planning => self.turn = Turn::Idle,
+                    _ => {}
                 }
                 self.labels.push(l.label.clone());
             }
             BrainEvent::Say(s) => self.said.push(s.text.clone()),
             BrainEvent::Error(e) => self.log.push(format!("brain error {}: {}", e.code, e.message)),
+            BrainEvent::Commands(c) if self.turn == Turn::TakenOver => {
+                // Sent before the brain read the NACK: never run.
+                let at = self.now();
+                self.finished
+                    .extend(c.cmds.iter().map(|cmd| interrupted(cmd.cmd_id.clone(), at)));
+                self.send_results()?;
+            }
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved =
+                    self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped && self.turn != Turn::TakenOver;
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -728,17 +774,20 @@ impl<T: Transport> Client<T> {
     /// Feed one user input event from the OS monitor. Esc twice stops the
     /// session for good; other user input NACKs what is in flight.
     ///
-    /// Takeover follows the macOS client: it applies while commands are in
-    /// flight or the agent holds a key or button, and not in background or
-    /// guide mode (the user keeps working elsewhere there). Esc twice applies
-    /// in every mode. Both let go of whatever the agent holds.
+    /// Takeover follows the macOS client: it applies while the model plans
+    /// or acts (label Thinking or Working), commands are in flight or the
+    /// agent holds a key or button, and not in background or guide mode (the
+    /// user keeps working elsewhere there). After one, nothing more takes
+    /// over until the brain says Paused or Listening. Esc twice applies in
+    /// every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
-        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
-        let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
-        let d = self.arbiter.observe(e, busy);
+        let d = self.arbiter.observe(e, self.takes_over());
         let scope = match d {
             Decision::Ignore => return Ok(d),
-            Decision::Interrupt => NackScope::UserInput,
+            Decision::Interrupt => {
+                self.turn = Turn::TakenOver;
+                NackScope::UserInput
+            }
             Decision::KillAll => {
                 self.stopped = true;
                 NackScope::Escape
@@ -748,13 +797,8 @@ impl<T: Transport> Client<T> {
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
         let at = self.now();
-        self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
-            cmd_id: id.clone(),
-            ok: false,
-            at,
-            error: Some("bad_command: interrupted by the user".into()),
-            observed: None,
-        }));
+        self.finished
+            .extend(cmd_ids.iter().map(|id| interrupted(id.clone(), at)));
         let nack = InputNack {
             scope,
             cmd_ids,
@@ -763,6 +807,18 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_NACK, &nack)?;
         self.send_results()?;
         Ok(d)
+    }
+
+    /// Whether user input now takes over (the macOS `acceptsTakeover`).
+    fn takes_over(&self) -> bool {
+        let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
+        interrupts
+            && !self.stopped
+            && match self.turn {
+                Turn::TakenOver => false,
+                Turn::Planning => true,
+                Turn::Idle => !self.queue.is_empty() || !self.b.input.held().is_empty(),
+            }
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the

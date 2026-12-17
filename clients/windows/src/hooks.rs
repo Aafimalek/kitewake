@@ -84,10 +84,11 @@ pub fn keyboard(wparam: u32, vk: u32, extra: usize, t: f64) -> Option<UserEvent>
     })
 }
 
-/// MSLLHOOKSTRUCT fields to an event. `extra` is dwExtraInfo.
-pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
+/// MSLLHOOKSTRUCT fields to an event. `pt` is where the pointer is (per
+/// monitor DPI aware screen pixels), `extra` is dwExtraInfo.
+pub fn mouse(wparam: u32, pt: [i32; 2], extra: usize, t: f64) -> Option<UserEvent> {
     let kind = match wparam {
-        WM_MOUSEMOVE => UserEventKind::MouseMove,
+        WM_MOUSEMOVE => UserEventKind::MouseMove { at: Some(pt) },
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN => UserEventKind::MouseDown,
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => UserEventKind::MouseUp,
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => UserEventKind::Scroll,
@@ -134,19 +135,27 @@ mod tests {
     fn user_clicks_take_over_and_unknown_messages_are_skipped() {
         let mut a = InputArbiter::new();
         assert_eq!(
-            a.observe(mouse(WM_LBUTTONDOWN, 0, 1.0).unwrap(), true),
+            a.observe(mouse(WM_LBUTTONDOWN, [0, 0], 0, 1.0).unwrap(), true),
             Decision::Interrupt
         );
         assert_eq!(
-            a.observe(mouse(WM_LBUTTONDOWN, EXTRA_INFO, 1.1).unwrap(), true),
+            a.observe(mouse(WM_LBUTTONDOWN, [0, 0], EXTRA_INFO, 1.1).unwrap(), true),
             Decision::Ignore
         );
         assert_eq!(
             keyboard(WM_SYSKEYDOWN, 0x12, 0, 0.0).unwrap().kind,
             UserEventKind::KeyDown { escape: false }
         );
-        assert_eq!(mouse(WM_MOUSEHWHEEL, 0, 0.0).unwrap().kind, UserEventKind::Scroll);
-        assert!(mouse(0x0999, 0, 0.0).is_none());
+        assert_eq!(
+            mouse(WM_MOUSEHWHEEL, [0, 0], 0, 0.0).unwrap().kind,
+            UserEventKind::Scroll
+        );
+        // A move keeps where the pointer went, for the Assistive tolerance.
+        assert_eq!(
+            mouse(WM_MOUSEMOVE, [-1280, 360], 0, 0.0).unwrap().kind,
+            UserEventKind::MouseMove { at: Some([-1280, 360]) }
+        );
+        assert!(mouse(0x0999, [0, 0], 0, 0.0).is_none());
         assert!(keyboard(0x0999, VK_ESCAPE, 0, 0.0).is_none());
     }
 
@@ -155,14 +164,14 @@ mod tests {
         let user = |e: Option<UserEvent>| counts_as_user_input(&e.unwrap());
         assert!(user(keyboard(WM_KEYDOWN, VK_ESCAPE, 0, 0.0)));
         assert!(user(keyboard(WM_SYSKEYDOWN, 0x12, 0, 0.0)));
-        assert!(user(mouse(WM_RBUTTONDOWN, 0, 0.0)));
-        assert!(user(mouse(WM_MOUSEWHEEL, 0, 0.0)));
+        assert!(user(mouse(WM_RBUTTONDOWN, [0, 0], 0, 0.0)));
+        assert!(user(mouse(WM_MOUSEWHEEL, [0, 0], 0, 0.0)));
         // The agent's own typing is tagged and never stops itself.
         assert!(!user(keyboard(WM_KEYDOWN, 0x41, EXTRA_INFO, 0.0)));
-        assert!(!user(mouse(WM_LBUTTONDOWN, EXTRA_INFO, 0.0)));
+        assert!(!user(mouse(WM_LBUTTONDOWN, [0, 0], EXTRA_INFO, 0.0)));
         // Releases and a bumped mouse do not count.
         assert!(!user(keyboard(WM_KEYUP, 0x10, 0, 0.0)));
-        assert!(!user(mouse(WM_LBUTTONUP, 0, 0.0)));
-        assert!(!user(mouse(WM_MOUSEMOVE, 0, 0.0)));
+        assert!(!user(mouse(WM_LBUTTONUP, [0, 0], 0, 0.0)));
+        assert!(!user(mouse(WM_MOUSEMOVE, [0, 0], 0, 0.0)));
     }
 }
