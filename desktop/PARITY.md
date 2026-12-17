@@ -1,6 +1,6 @@
 # Kitewake and Freefall for Mac parity
 
-This matrix compares Kitewake with the user-facing features of the macOS Freefall app in `app/Sources/` and the [original manual](../UPSTREAM.md). Mac citations are relative to `app/Sources/`, Windows citations are relative to the repository root, and each Proof names a test under `desktop/` or says `none`. Each verdict is one of `ported`, `windows-equivalent`, `planned`, `macos-only`, `divergent` or `windows-only`, and the [Status](#status) counts come from these tables.
+This matrix compares Kitewake with the user-facing features of the macOS Freefall app in `app/Sources/` and the [original manual](../UPSTREAM.md). Mac citations are relative to `app/Sources/`, Windows citations are relative to the repository root, and each Proof names a test (under `desktop/`, `tests/` or `clients/`) or says `none`. Each verdict is one of `ported`, `windows-equivalent`, `planned`, `macos-only`, `divergent` or `windows-only`, and the [Status](#status) counts come from these tables.
 
 ## Launch and tray
 
@@ -57,6 +57,13 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | The Demo model only plans and never acts | `FreefallApp/PopoverView.swift:253` | `desktop/engine.py:125` | ported | `desktop/test_desktop.py::test_refuse_bad_scope` |
 | Live voice and screen session | `FreefallApp/PopoverView.swift:234` | `desktop/main.py:282`, `desktop/engine.py:255` | ported | `desktop/test_features.py::test_live_audio_round_trip` |
 | Line that names what is sent and to whom | `FreefallApp/PopoverView.swift:136` | `desktop/main.py:391` | windows-equivalent: the panel names the planner and decision model | none |
+| Open an app, folder or link by name | `FreefallClient/Executor.swift:755`, `FreefallCore/OpenTarget.swift:11` | `clients/windows/src/open.rs`, `clients/windows/src/win/open.rs` | ported: any Start menu app, known folders with OneDrive redirection, http, https and mailto links, in full-screen Drive | `clients/windows/src/open.rs::links_open_exactly_as_written`, `tests/test_windows_open.py::test_the_planner_learns_open_only_where_the_windows_client_opens`, `clients/windows/tests/e2e_windows.rs::drive_opens_a_folder_and_notepad_from_the_start_menu` (CI) |
+| Your mouse or keyboard takes over while the model is still planning | `FreefallClient/ClientSession.swift:136` | `clients/core/src/session.rs` (Turn) | ported | `clients/core/tests/session_fake.rs::takeover_while_the_model_plans_stops_the_task_before_any_command` |
+| Drag moves in steps with pauses | `FreefallCore/EventPlan.swift:106` | `clients/core/src/plan.rs` | ported | `clients/core/src/plan.rs::a_drag_presses_steps_along_the_line_and_releases_on_the_end`, `clients/windows/tests/e2e_windows.rs::drive_drags_in_steps_over_the_target` (CI) |
+| A click aimed at a part of the screen that changed since the model looked is refused | `FreefallCore/Safety.swift:231` | `clients/core/src/session.rs`, `clients/windows/src/win/capture.rs` | ported | `clients/core/tests/session_fake.rs::a_pixel_command_on_an_old_frame_is_dropped_when_its_point_changed` |
+| An element with no accessibility action is clicked at its centre, and a moved element is found again | `FreefallClient/Executor.swift:864` | `clients/core/src/session.rs` | ported: re-find also requires the same dialog text, stricter than the Mac | `clients/core/tests/session_fake.rs::an_element_with_nothing_to_press_is_clicked_at_its_centre`, `clients/core/tests/session_fake.rs::a_moved_element_is_found_again_only_when_nothing_else_could_be_it` |
+| A typed line stops mid-way on any user input, held modifier, lost hook or window change | none, the Mac checks between chunks | `clients/windows/src/keys.rs` (TypingWatch) | windows-only | `clients/windows/src/keys.rs::typing_watch_stops_on_input_modifiers_hooks_lost_and_window_changes` |
+| Input is refused while you hold Shift, Ctrl, Alt or Win | none | `clients/windows/src/keys.rs` | windows-only | `clients/windows/src/keys.rs::modifier_guard_refuses_while_the_user_holds_one` |
 
 ## Models and keys
 
@@ -148,12 +155,12 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Your own mouse or keyboard input takes over from Drive | `FreefallClient/InputTap.swift:6` | `clients/windows/src/hooks.rs:5` | ported | none |
 | Ask before sending, deleting, paying or entering a password | `FreefallClient/UI/BuddyViews.swift:197` | `desktop/main.py:678` | windows-equivalent: a modal Yes or No dialog that defaults to No and refuses after 59 s | `desktop/test_desktop.py::test_no_silent_approval` |
 | Turn those confirmations off | `FreefallApp/SettingsView.swift:126` | none | divergent: `CONTRIBUTING.md:47` rules out bypassing the safety gate | none |
-| Confirmation countdown length and pointer tolerance | `FreefallApp/SettingsView.swift:132`, `FreefallApp/SettingsView.swift:146` | none | planned | none |
+| Confirmation countdown length and pointer tolerance | `FreefallApp/SettingsView.swift:132`, `FreefallApp/SettingsView.swift:146` | the client has Sensitive, Standard and Assistive (`clients/core/src/safety.rs`); no setting yet | planned | none |
 | Keep password fields out of frames | `FreefallClient/SecureFieldMask.swift:7` | `clients/windows/src/win/capture.rs:344`, `clients/windows/src/uia.rs:106` | ported | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
 
 ## Status
 
-The tables hold 94 rows. Run this from the repository root to recount them.
+The tables hold 101 rows. Run this from the repository root to recount them.
 
 ```powershell
 python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').read().split('## Status')[0];print(c.Counter(r.split(' | ')[3].split(':')[0] for r in t.splitlines() if r.startswith('| ') and not r.startswith(('| Feature','| ---'))))"
@@ -161,12 +168,12 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 32 |
+| ported | 37 |
 | windows-equivalent | 13 |
 | planned | 34 |
 | macos-only | 2 |
 | divergent | 4 |
-| windows-only | 9 |
+| windows-only | 11 |
 
 The planned rows ship in six pull requests, in this order.
 
