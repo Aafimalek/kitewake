@@ -42,13 +42,14 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Copy the latest answer | `FreefallApp/PopoverView.swift:268`, `FreefallApp/AppState.swift:1439` | `desktop/main.py:455` | ported | none |
 | Insert the answer into the field you were in, through the safety checks | `FreefallApp/PopoverView.swift:270`, `FreefallApp/AppState.swift:1448` | none | planned | none |
 | Follow-up requests in the same session | `FreefallClient/ClientSession.swift:511` | none, see `README.md:55` | divergent: `README.md:55` says each request starts a new session | none |
-| Instant commands such as "scroll down" that skip the model | `FreefallCore/Protocol.swift:714`, `FreefallApp/PopoverView.swift:199` | `desktop/engine.py:252` reaches the same brain path, but `desktop/engine.py:337` still requires a planner key and the panel shows no hint | ported | none |
+| Instant commands such as "scroll down" that skip the model | `FreefallCore/Protocol.swift:714` | `desktop/engine.py:252` reaches the same brain path | ported | none |
+| Instant commands work before a key is saved, and the command box names them | `FreefallApp/PopoverView.swift:199`, `FreefallApp/OnboardingAgentStep.swift:76` | none, `desktop/engine.py:337` requires a planner key and the panel has no hint | planned | none |
 
 ## Modes and capture
 
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
-| Dry-run, Guide, Background and Drive modes | `FreefallApp/PopoverView.swift:252` | `desktop/main.py:154`, `desktop/main.py:246` | ported | `desktop/test_desktop.py::test_refuse_bad_scope` |
+| Dry-run, Guide, Background and Drive modes | `FreefallApp/PopoverView.swift:252` | `desktop/main.py:154`, `desktop/main.py:246` | ported | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
 | Default mode | `FreefallApp/AppState.swift:465` starts in Background | `desktop/main.py:254` starts in Dry-run | divergent: `CONTRIBUTING.md:47` says "Default to Dry-run" | none |
 | Drive needs an opt-in setting | `FreefallApp/SettingsView.swift:138` | `desktop/widgets.py:371`, `desktop/main.py:482` | ported | `desktop/test_features.py::test_setup_scope_and_theme` |
 | Private mode shares one app | `FreefallApp/SettingsView.swift:246` | `desktop/main.py:257`, `desktop/widgets.py:207` | ported | `desktop/test_features.py::test_scope_boundaries`, `desktop/test_fixture.py::test_native_private_task` (opt-in) |
@@ -74,10 +75,10 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
-| Hold a global shortcut to talk | `FreefallApp/main.swift:291`, `FreefallApp/PopoverView.swift:193` | `desktop/main.py:375`, `desktop/main.py:406`, off by default at `desktop/widgets.py:367` | ported | none |
+| Hold a global shortcut to talk | `FreefallApp/main.swift:291`, `FreefallApp/PopoverView.swift:193` | `desktop/main.py:376`, `desktop/main.py:406`, off by default at `desktop/widgets.py:367` | ported | none |
 | Microphone button in the command box | `FreefallApp/PopoverView.swift:165` | `desktop/main.py:231` | ported | `desktop/test_windows_services.py::test_dictation_uses_default_device_rate` |
 | A spoken request runs when you release the talk keys | `FreefallApp/AppState.swift:1369` | `desktop/main.py:584`, `desktop/widgets.py:355` | windows-equivalent: the transcript waits for Enter unless you turn on automatic submit | none |
-| Choose a microphone | `FreefallApp/SettingsView.swift:358` | `desktop/widgets.py:341` | ported | `desktop/test_features.py::test_disconnected_mic_refused` |
+| Choose a microphone | `FreefallApp/SettingsView.swift:358` | `desktop/widgets.py:341` | ported | none |
 | An unplugged microphone falls back to the system default | `FreefallApp/SettingsView.swift:367` | none, `desktop/main.py:83` refuses to record | planned | none |
 | Choose the spoken language | `FreefallApp/SettingsView.swift:383` | `desktop/widgets.py:351` | ported | none |
 | Cloud speech to text | `FreefallApp/SpeechModel.swift:123` | `desktop/engine.py:30` | ported | `desktop/test_windows_services.py::test_dictation_uses_default_device_rate` |
@@ -96,7 +97,8 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Companion states (listening, thinking, working, waiting, paused, error, done) and its label pill | `FreefallClient/UI/Theme.swift:120` | none, a static kite icon at `desktop/widgets.py:241` | planned | none |
 | Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting | `FreefallApp/SettingsView.swift:88`, `FreefallApp/SettingsView.swift:105`, `FreefallClient/UI/BuddyModel.swift:106` | none, the kite hides after 1.6 s at `desktop/widgets.py:267` | planned | none |
 | Draw boxes, arrows, steps, notes and answers on screen, with an on and off setting | `FreefallApp/SettingsView.swift:91`, `FreefallCore/Draw.swift:17` | `desktop/ink.py:66`, `desktop/widgets.py:369` | ported | `desktop/test_features.py::test_ink_painting_and_erase` |
-| Clear drawings | `FreefallClient/ClientSession.swift:254`, `FreefallClient/UI/DrawOverlay.swift:68` | `desktop/main.py:276`, `desktop/main.py:301` | windows-equivalent: the Clear ink button and tray item clear all marks, with no per-mark dismiss | none |
+| Clear all drawings | `FreefallClient/UI/DrawOverlay.swift:56` | `desktop/main.py:276`, `desktop/main.py:301` | ported | none |
+| Clear drawings with one Esc, or dismiss one drawing by clicking it | `FreefallClient/ClientSession.swift:254`, `FreefallClient/UI/DrawOverlay.swift:68` | none, the ink layer ignores input at `desktop/ink.py:41` | planned | none |
 | Let the model see its drawings | `FreefallApp/SettingsView.swift:98` | none, `desktop/ink.py:51` always hides ink from capture | planned | none |
 | Let the model see the app's own windows | `FreefallApp/SettingsView.swift:271` | none, `desktop/main.py:318` always hides the panel from capture | planned | none |
 
@@ -143,15 +145,15 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
 | Esc twice stops everything | `FreefallCore/Safety.swift:24` | `clients/windows/src/hooks.rs:4` | ported | none |
-| Your own mouse or keyboard input takes over from Drive | `FreefallClient/InputTap.swift:6` | `clients/windows/src/keys.rs:964` | ported | none |
+| Your own mouse or keyboard input takes over from Drive | `FreefallClient/InputTap.swift:6` | `clients/windows/src/hooks.rs:5` | ported | none |
 | Ask before sending, deleting, paying or entering a password | `FreefallClient/UI/BuddyViews.swift:197` | `desktop/main.py:678` | windows-equivalent: a modal Yes or No dialog that defaults to No and refuses after 59 s | `desktop/test_desktop.py::test_no_silent_approval` |
 | Turn those confirmations off | `FreefallApp/SettingsView.swift:126` | none | divergent: `CONTRIBUTING.md:47` rules out bypassing the safety gate | none |
 | Confirmation countdown length and pointer tolerance | `FreefallApp/SettingsView.swift:132`, `FreefallApp/SettingsView.swift:146` | none | planned | none |
-| Keep password fields out of frames | `FreefallClient/SecureFieldMask.swift:7` | `README.md:54` | ported | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
+| Keep password fields out of frames | `FreefallClient/SecureFieldMask.swift:7` | `clients/windows/src/win/capture.rs:344`, `clients/windows/src/uia.rs:106` | ported | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
 
 ## Status
 
-The tables hold 92 rows. Run this from the repository root to recount them.
+The tables hold 94 rows. Run this from the repository root to recount them.
 
 ```powershell
 python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').read().split('## Status')[0];print(c.Counter(r.split(' | ')[3].split(':')[0] for r in t.splitlines() if r.startswith('| ') and not r.startswith(('| Feature','| ---'))))"
@@ -159,9 +161,9 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 31 |
-| windows-equivalent | 14 |
-| planned | 32 |
+| ported | 32 |
+| windows-equivalent | 13 |
+| planned | 34 |
 | macos-only | 2 |
 | divergent | 4 |
 | windows-only | 9 |
@@ -174,6 +176,7 @@ The planned rows ship in six pull requests, in this order.
    - Check a key before saving it, with "Save without checking" as a fallback
    - Pick a working first model at launch
    - Offer one click to a working model when the Demo model or a missing key is selected
+   - Instant commands work before a key is saved, and the command box names them
 2. Shortcuts, start at login, tray state
    - Tray icon shows a dot while a task runs or the microphone is open, and its tooltip names the talk shortcut
    - Settings in the tray menu
@@ -203,6 +206,7 @@ The planned rows ship in six pull requests, in this order.
    - Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting
    - Let the model see its drawings
    - Let the model see the app's own windows
+   - Clear drawings with one Esc, or dismiss one drawing by clicking it
 6. Updates
    - Check for updates from the menu and once a day
    - Download, install and roll back an update
