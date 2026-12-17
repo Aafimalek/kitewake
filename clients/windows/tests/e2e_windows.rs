@@ -599,6 +599,52 @@ fn a_key_while_the_model_thinks_takes_over_through_the_hooks() {
     }
 }
 
+/// What has the keyboard focus, as UI Automation and the window manager
+/// say, for a failure message.
+fn focus_report() -> String {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationTextPattern, TextPatternRangeEndpoint_End,
+        TextPatternRangeEndpoint_Start, UIA_TextPatternId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    // SAFETY: reads only; COM is initialized by win::init.
+    unsafe {
+        let mut front = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut front));
+        let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+            Ok(u) => u,
+            Err(e) => return format!("foreground pid {front}; no UIA: {e}"),
+        };
+        let e = match uia.GetFocusedElement() {
+            Ok(e) => e,
+            Err(err) => return format!("foreground pid {front}; no focused element: {err}"),
+        };
+        let text = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId);
+        let selection = text.as_ref().map_err(|e| e.to_string()).and_then(|t| {
+            let ranges = t.GetSelection().map_err(|e| format!("GetSelection: {e}"))?;
+            let n = ranges.Length().map_err(|e| e.to_string())?;
+            let first = ranges
+                .GetElement(0)
+                .map_err(|e| format!("{n} ranges, GetElement: {e}"))?;
+            let before = t.DocumentRange().map_err(|e| e.to_string())?;
+            before
+                .MoveEndpointByRange(TextPatternRangeEndpoint_End, &first, TextPatternRangeEndpoint_Start)
+                .map_err(|e| format!("MoveEndpointByRange: {e}"))?;
+            let before = before.GetText(-1).map_err(|e| format!("GetText: {e}"))?;
+            Ok(format!("{n} ranges, {} units before", before.len()))
+        });
+        format!(
+            "foreground pid {front}; focus pid {:?} class {:?} type {:?} keyboard {:?}; text pattern {}; selection {selection:?}",
+            e.CurrentProcessId(),
+            e.CurrentClassName().map(|s| s.to_string()),
+            e.CurrentControlType().map(|c| c.0),
+            e.CurrentHasKeyboardFocus().map(|b| b.as_bool()),
+            text.is_ok(),
+        )
+    }
+}
+
 /// `type #N` of a 1,000-character line through UI Automation against the
 /// same line typed as keys, on the fixture's focused Name field in Private
 /// Drive: each insert lands at the caret and leaves the caret after it.
@@ -655,6 +701,7 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
     ];
     b.input.post(&click, Mode::Drive, Some(target)).unwrap();
     std::thread::sleep(Duration::from_millis(300));
+    let focus = focus_report();
 
     // Five runs, each after the last: every one lands at the caret the one
     // before left after its text.
@@ -662,7 +709,10 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
     let mut uia = Vec::new();
     for _ in 0..5 {
         let (via, took) = insert(&mut b, &line);
-        assert_eq!(via, "ax-insert", "the focused field took the line at its caret");
+        assert_eq!(
+            via, "ax-insert",
+            "the focused field took the line at its caret ({focus})"
+        );
         uia.push(took.as_millis());
     }
     assert_eq!(insert(&mut b, "XYZ").0, "ax-insert");
