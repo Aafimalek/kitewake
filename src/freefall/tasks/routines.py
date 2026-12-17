@@ -12,6 +12,21 @@ from ..redact import redact
 from ..safety.gate import SENSITIVE_FIELD, SafetyGate, fast_name_ok
 
 MAX_STEPS = 40
+# The Windows and Linux native clients send normalized roles. Keep
+# these names local to replay, without extending any safety fast path.
+REPLAY_ROLES = ACTIONABLE | {
+    "button",
+    "field",
+    "link",
+    "tab",
+    "menuitem",
+    "cell",
+    "row",
+    "checkbox",
+    "radio",
+    "combobox",
+    "slider",
+}
 
 
 class RoutineError(ValueError):
@@ -80,7 +95,7 @@ class Step:
         action, role, label = data.get("action"), data.get("role"), data.get("label")
         if action not in ("press", "focus", "type", "plan"):
             raise RoutineError(f"{where}: unknown action {action!r}; a step is press, focus, type or plan")
-        if not isinstance(role, str) or role not in ACTIONABLE:
+        if not isinstance(role, str) or role not in REPLAY_ROLES:
             raise RoutineError(f"{where}: role {role!r} is not one a routine can replay")
         if not _public_line(label, 200):
             raise RoutineError(f"{where}: the label must be 1-200 printable characters with nothing secret in it")
@@ -183,7 +198,7 @@ class Recording:
             except ValueError:
                 self.eligible = False
                 return
-        if not el or el["role"] not in ACTIONABLE or not element_name(el) or element_dialog(el):
+        if not el or el["role"] not in REPLAY_ROLES or not element_name(el) or element_dialog(el):
             self.steps.append(Step("plan"))  # never reuse bare coordinates or key sequences
         else:
             self.steps.append(Step(action, el["role"], element_name(el), word))

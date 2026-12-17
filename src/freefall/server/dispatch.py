@@ -299,6 +299,14 @@ class WireSink(Executor):
             frame_seq=frame.seq,
             mode=s.mode,
         )
+        if cmd.verb in draw.ALL_DRAW_VERBS and "desktop.draw" in s.capabilities:
+            args = dict(cmd.args)
+            if "element" in args:
+                el = args["element"]
+                args["element"] = {k: el[k] for k in ("x", "y", "w", "h")}
+                if el.get("secure"):
+                    return ExecResult(cmd, error="secure field")
+            item["drawing"] = dict(shape=draw.base_verb(cmd.verb), params=args)
         if point := target(cmd, frame):
             item["target"] = point
         if cmd.verb == "copy":

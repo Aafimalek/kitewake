@@ -1,5 +1,5 @@
 # Use only with a clean Windows account. Never upgrade or remove an existing install.
-param([string]$Version = '0.3.1')
+param([string]$Version = '0.4.0')
 $ErrorActionPreference = 'Stop'
 $msi = (Resolve-Path "$PSScriptRoot\..\dist\Freefall-Desktop-$Version-x64.msi").Path
 $app = "$env:LOCALAPPDATA\FreefallDesktop"

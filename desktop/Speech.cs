@@ -6,11 +6,18 @@ using System.Speech.AudioFormat;
 using System.Speech.Recognition;
 
 class Speech {
-    static int Main() {
+    static SpeechRecognitionEngine CreateEngine(string[] args) {
+        if (args.Length == 0 || args[0] == "") return new SpeechRecognitionEngine();
+        foreach (RecognizerInfo info in SpeechRecognitionEngine.InstalledRecognizers()) {
+            if (info.Culture.TwoLetterISOLanguageName == args[0]) return new SpeechRecognitionEngine(info);
+        }
+        throw new InvalidOperationException();
+    }
+    static int Main(string[] command) {
         Console.OutputEncoding = new UTF8Encoding(false);
         try {
             using (var pcm = new MemoryStream())
-            using (var recognizer = new SpeechRecognitionEngine()) {
+            using (var recognizer = CreateEngine(command)) {
                 using (var input = Console.OpenStandardInput()) input.CopyTo(pcm);
                 pcm.Position = 0;
                 recognizer.LoadGrammar(new DictationGrammar());

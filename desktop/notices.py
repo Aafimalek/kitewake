@@ -5,7 +5,7 @@ import sys
 from importlib import metadata
 from pathlib import Path
 
-root = Path("dist/Freefall/licenses")
+root = Path(sys.argv[1]) / "licenses"
 shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", root / "Python.txt")
 with (root / "NOTICE.txt").open("w", encoding="utf8") as out:
     print("Freefall Desktop uses unmodified, dynamically linked Qt and PySide6 under LGPLv3.", file=out)

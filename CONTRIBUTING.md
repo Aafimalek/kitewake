@@ -33,7 +33,9 @@ uvx ruff@0.17.6 format --check desktop
 .venv\Scripts\python scripts\ci\gate.py workflows
 ```
 
-The Windows desktop workflow builds a disposable fixture window and runs the opt-in test in `desktop/test_fixture.py`. It uses a scripted model and checks the consent dialog's process, mode, provider and unique target before simulating Yes. Only set `FREEFALL_DESKTOP_FIXTURE=1` on an isolated test desktop.
+The Windows desktop workflow builds a disposable fixture window and runs the opt-in tests in `desktop/test_fixture.py`. It verifies masked password pixels, Background typing and presses, Guide drawings, and recording and replay of a Windows button routine. It uses a scripted model and checks the consent dialog's process, mode, provider and unique target before simulating Yes. Only set `FREEFALL_DESKTOP_FIXTURE=1` on an isolated test desktop. The fixture uses `--background-only` to avoid activation. The consent dialog still appears, so do not type, paste, or use that desktop during a test. Confirm the fixture name, mode and owner PID before any automated consent, and keep field contents out of exceptions.
+
+For the optional Windows dictation round trip, install the English desktop speech pack, set `FREEFALL_SPEECH_FIXTURE=1` for the test process and run `python -m pytest desktop/test_windows_services.py` from the virtual environment. This test routes a synthesized sentence through a memory stream to the speech helper. It never records microphone audio or plays audio through speakers.
 
 Use mock providers and fixture frames for automated regressions. The default suite must never require real credentials, act on the developer's apps, or send screen or audio data to providers. For native changes, run the opt-in `e2e_windows` tests in the existing CI job or on a disposable Windows desktop. Those tests capture and inject real input. Never enable them on a desktop someone is using. Run each case in a separate process as in `.github/workflows/ci.yml`.
 

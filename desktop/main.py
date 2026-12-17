@@ -6,10 +6,13 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from ctypes import wintypes
 from datetime import datetime
 
 from engine import DEMO, LIVE, SPEECH, Config, Desktop, Request, keys, worker_path
+from ink import Ink
+from library import Library
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
@@ -18,6 +21,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -28,7 +32,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from widgets import STYLE, Buddy, Settings, Target, button, drop, icon, note
+from widgets import BINDINGS, STYLE, Buddy, Display, Settings, Target, button, drop, icon, input_devices, note, theme
 
 from freefall.audio.stt import make_stt
 from freefall.providers._http import aclose_all
@@ -72,7 +76,13 @@ class Job(QThread):
         from freefall.audio.sources import resample
 
         # Laptop arrays and Bluetooth devices often reject 24 kHz capture.
-        rate = int(sd.query_devices(kind="input")["default_samplerate"])
+        req = self.engine.req
+        options = {}
+        if req.microphone and req.microphone != "System default":
+            if req.microphone not in (devices := input_devices(sd)):
+                raise ValueError("Microphone disconnected. Choose a microphone in Voice.")
+            options["device"] = devices[req.microphone]
+        rate = int(sd.query_devices(kind="input", **options)["default_samplerate"])
         limit = rate * 2 * 60
         pcm = bytearray()
 
@@ -80,7 +90,9 @@ class Job(QThread):
             if not self.release.is_set() and len(pcm) < limit:
                 pcm.extend(data)
 
-        with sd.RawInputStream(samplerate=rate, channels=1, dtype="int16", blocksize=rate // 20, callback=record):
+        with sd.RawInputStream(
+            **options, samplerate=rate, channels=1, dtype="int16", blocksize=rate // 20, callback=record
+        ):
             while not self.release.is_set() and len(pcm) < limit:
                 await asyncio.sleep(0.04)
         if len(pcm) < rate // 5:
@@ -91,6 +103,7 @@ class Job(QThread):
         if self.speech == "Windows offline":
             p = await asyncio.create_subprocess_exec(
                 str(worker_path().with_name("FreefallSpeech.exe")),
+                req.language,
                 stdin=-1,
                 stdout=-1,
                 stderr=-1,
@@ -117,7 +130,9 @@ class Job(QThread):
             raise ValueError("Choose a speech provider in Settings.")
         with keys(self.speech):
             try:
-                return await make_stt(self.speech, Config()).transcribe(bytes(pcm), 24000)
+                return await make_stt(self.speech, Config(stt_language=self.engine.req.language)).transcribe(
+                    bytes(pcm), 24000
+                )
             finally:
                 await aclose_all()
 
@@ -150,12 +165,19 @@ class Panel(QWidget):
         self.job = self.question = None
         self.restore_after_drive = False
         self.quitting = self.hot = self.registered = False
-        self.history = []
+        self.library = Library()
+        if not testing:
+            self.library.load()
+        self.history = self.library.history
+        self.candidate = None
+        self.ink = Ink()
+        self.speaker = None
+        self.setObjectName("home")
         self.store = QSettings("FreefallWindows", "Desktop")
         self.buddy = Buddy()
         self.setWindowTitle("Freefall")
         self.setMinimumWidth(415)
-        self.resize(440, 510)
+        self.resize(480, 595)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(17, 12, 17, 14)
         layout.setSpacing(10)
@@ -188,7 +210,18 @@ class Panel(QWidget):
         self.settings.setToolTip("Settings")
         self.settings.setAccessibleName("Settings")
         header.addWidget(self.settings)
-        ask = row(True, 7)
+        self.welcome = QFrame()
+        self.welcome.setObjectName("welcome")
+        welcome = QHBoxLayout(self.welcome)
+        welcome.setContentsMargins(14, 10, 12, 10)
+        intro = QVBoxLayout()
+        intro.addWidget(note("Start with a sample task", "heading"))
+        intro.addWidget(note("No account, screen sharing or input.", "small"))
+        welcome.addLayout(intro, 1)
+        welcome.addWidget(button("Set up", lambda: self.configure(True), "normal"))
+        layout.addWidget(self.welcome)
+        ask = row(True, 9)
+        ask.parentWidget().setObjectName("composer")
         self.mic = button("\ue720", lambda: None, "mic")
         self.mic.setFixedSize(34, 34)
         self.mic.setAccessibleName("Hold to talk")
@@ -216,13 +249,30 @@ class Panel(QWidget):
         self.hint = note("")
         layout.addWidget(self.hint)
         self.target = Target()
-        layout.addWidget(self.target)
+        capture = row()
+        self.display = Display()
+        capture.addWidget(self.target, 3)
+        capture.addWidget(self.display, 2)
+        self.target.currentTextChanged.connect(self.update_scope)
         self.model = note("")
         layout.addWidget(self.model)
         activity = row()
-        self.title = note("Recent")
+        self.title = note("Recent", "heading")
+        self.elapsed = note("", "small")
+        self.timer = QTimer(self)
+        self.last_answer = ""
+        self.copy_answer = button("Copy reply", self.copy_reply)
+        self.copy_answer.hide()
+        self.timer.timeout.connect(self.update_elapsed)
         activity.addWidget(self.title)
+        activity.addWidget(self.elapsed)
         activity.addStretch()
+        self.clear_ink = button("Clear ink", self.erase)
+        self.clear_ink.hide()
+        activity.addWidget(self.clear_ink)
+        self.save_plan = button("Save routine", self.save_routine, "normal")
+        self.save_plan.hide()
+        activity.addWidget(self.save_plan)
         self.live = button("Start Live", lambda: self.submit(True), "normal")
         activity.addWidget(self.live)
         self.stop = button("■   Stop", self.cancel, "run")
@@ -234,12 +284,15 @@ class Panel(QWidget):
         layout.addWidget(self.log, 1)
         footer = row()
         footer.addWidget(button("History", self.show_history))
+        footer.addWidget(button("Routines", lambda: self.show_history(True)))
+        footer.addWidget(self.copy_answer)
         footer.addStretch()
         footer.addWidget(note("Esc twice to stop"))
         self.tray = QSystemTrayIcon(icon(), self)
         self.tray.setToolTip("Freefall")
         self.menu = QMenu()
         self.menu.addAction("Show Freefall", self.reveal)
+        self.menu.addAction("Clear annotations", self.erase)
         self.menu.addAction("Stop", self.cancel)
         self.menu.addAction("Quit", self.quit)
         self.tray.setContextMenu(self.menu)
@@ -248,6 +301,12 @@ class Panel(QWidget):
             self.tray.show()
         self.load()
         self.ask.setFocus()
+        from PySide6.QtGui import QShortcut
+
+        QShortcut("Ctrl+L", self, activated=self.ask.setFocus)
+        QShortcut("Ctrl+,", self, activated=self.configure)
+        QShortcut("Ctrl+H", self, activated=self.show_history)
+        QShortcut("Ctrl+Shift+X", self, activated=self.cancel)
         # Keep prompts and answers out of the primary-screen stream.
         ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(self.winId()), 0x11)
 
@@ -262,30 +321,41 @@ class Panel(QWidget):
         self.ask.setFocus()
 
     def load(self):
+        theme("Light" if self.testing else self.store.value("theme", "System"))
         self.planner = DEMO if self.testing else self.store.value("model", DEMO)
-        self.speech = self.store.value("speech", SPEECH[0])
+        self.speech = SPEECH[0] if self.planner == DEMO else self.store.value("speech", SPEECH[0])
         self.decision = self.store.value("decision", "local")
         if self.registered:
             ctypes.windll.user32.UnregisterHotKey(ctypes.c_void_p(self.winId()), 1)
             self.registered = False
         msg = "Hold the mic"
         if not self.testing and self.store.value("hotkey", False, type=bool):
-            self.registered = bool(ctypes.windll.user32.RegisterHotKey(ctypes.c_void_p(self.winId()), 1, 0x4002, 32))
-            msg = "Hold Ctrl + Space" if self.registered else "Shortcut busy • Hold the mic"
+            binding = self.store.value("binding", "Ctrl + Space")
+            modifiers, self.hotkeys = BINDINGS.get(binding, BINDINGS["Ctrl + Space"])
+            self.registered = bool(
+                ctypes.windll.user32.RegisterHotKey(
+                    ctypes.c_void_p(self.winId()), 1, 0x4000 | modifiers, self.hotkeys[-1]
+                )
+            )
+            msg = "Hold " + binding if self.registered else "Shortcut busy • Hold the mic"
         self.voice.setText(msg + "  ·  " + self.speech)
         self.mic.setToolTip(self.voice.text())
         demo = self.planner == DEMO
-        if demo:
+        self.welcome.setVisible(demo)
+        if demo or self.group.checkedButton().property("mode") == "drive" and not self.enabled("drive"):
             self.group.buttons()[0].setChecked(True)
         self.model.setText(
-            "Offline demo  ·  No screen capture" if demo else self.planner + "  ·  " + self.decision + " decisions"
+            "Offline demo  ·  Fixed script" if demo else self.planner + "  ·  " + self.decision + " decisions"
         )
         self.run.setText("Try demo" if demo else "Run")
+        self.ask.setPlaceholderText("Try the sample task" if demo else "Ask Freefall to do something")
         self.log.setPlainText(
-            "Try a scripted task, or open Settings to choose a model for your own tasks."
+            "Try demo runs a fixed sequence on a sample screen. Choose Set up to connect a model for your own tasks."
             if demo
-            else "Choose one app for Private mode, or leave the target empty to share the primary display."
+            else "Pick a visible app for Private, or share the selected display. You’ll confirm before capture starts."
         )
+        if self.library.unavailable:
+            self.log.setPlainText("Could not unlock your saved data. The file is preserved.")
         self.update_mode()
         self.busy(False)
 
@@ -307,23 +377,67 @@ class Panel(QWidget):
 
     def poll_hotkey(self):
         if self.hot and self.job and self.job.speech:
-            if all(ctypes.windll.user32.GetAsyncKeyState(k) & 0x8000 for k in (17, 32)):
+            if all(ctypes.windll.user32.GetAsyncKeyState(k) & 0x8000 for k in self.hotkeys):
                 QTimer.singleShot(40, self.poll_hotkey)
             else:
                 self.release()
 
-    def configure(self):
-        if not self.job and Settings(self, self.store).exec():
+    def configure(self, setup=False):
+        if self.job:
+            return
+        dialog = Settings(self, self.store)
+        if setup:
+            dialog.tabs.setCurrentIndex(dialog.tabs.count() - 1)
+        if dialog.exec():
             self.load()
+        dialog.deleteLater()
+
+    def enabled(self, key, default=False):
+        return default if self.testing else self.store.value(key, default, type=bool)
+
+    def update_elapsed(self):
+        seconds = int(time.monotonic() - self.began)
+        self.elapsed.setText(f"{seconds // 60}:{seconds % 60:02d}")
+
+    def update_scope(self):
+        self.display.setVisible(self.planner != DEMO and not self.target.target() and self.mode != "background")
+
+    def erase(self):
+        self.ink.clear()
+        self.clear_ink.hide()
+        if self.job and hasattr(self.job.engine, "session"):
+            self.job.post(self.job.engine.session.draw_event, {"kind": "cleared", "by": "user"})
+
+    def copy_reply(self):
+        if self.last_answer:
+            QApplication.clipboard().setText(self.last_answer)
+            self.copy_answer.setText("Copied")
+
+    def speak(self, text):
+        self.last_answer = text
+        self.copy_answer.setText("Copy reply")
+        self.copy_answer.show()
+        if not self.enabled("speak") or self.job.engine.req.live:
+            return
+        try:
+            from win32com.client import Dispatch
+
+            self.speaker = self.speaker or Dispatch("SAPI.SpVoice")
+            self.speaker.Speak(text[:4000], 17)  # asynchronous literal text, never XML
+        except Exception:
+            self.append("Windows speech playback unavailable.")
 
     def update_mode(self):
         self.mode = self.group.checkedButton().property("mode")
         self.hint.setText(MODES[self.mode])
+        self.update_scope()
 
     def busy(self, value):
         demo = self.planner == DEMO
         for b in self.group.buttons():
-            b.setEnabled(not value and (not demo or b.isChecked()))
+            locked = b.property("mode") == "drive" and not self.enabled("drive")
+            b.setEnabled(not value and (not demo or b.isChecked()) and not locked)
+            b.setToolTip("Enable Drive in Personalize" if locked else MODES[b.property("mode")])
         for w in (self.ask, self.run, self.settings):
             w.setEnabled(not value)
         self.mic.setEnabled(not value or bool(self.job and self.job.speech))
@@ -331,30 +445,57 @@ class Panel(QWidget):
         self.live.setVisible(not value and not demo)
         self.target.setVisible(not demo)
         self.target.setEnabled(not value)
+        self.display.setEnabled(not value)
+        self.welcome.setEnabled(not value)
         self.title.setText("Now" if value else "Recent")
+        self.log.setAccessibleName("Task activity")
+        self.display.setAccessibleName("Display to share")
+        self.target.setAccessibleName("Private target app")
 
     def talk(self):
         if not self.job:
-            self.start(Job(Request("Speech"), self.speech), "Recording")
+            self.start(
+                Job(
+                    Request(
+                        "Speech",
+                        language=self.store.value("language", ""),
+                        microphone=self.store.value("microphone", ""),
+                    ),
+                    self.speech,
+                ),
+                "Recording",
+            )
 
     def release(self):
         if self.job and self.job.speech:
             self.job.release.set()
 
-    def submit(self, live=False):
+    def submit(self, live=False, routine=False):
         if self.job:
             return
         demo = self.planner == DEMO
         text = self.ask.text().strip() or ("Try Freefall" if demo else "")
+        target = "" if demo else self.target.target()
         req = Request(
             text,
             self.planner,
             self.mode,
-            "" if demo else self.target.target(),
+            target,
             self.store.value("live", LIVE[0]) if live else "",
             "local" if demo else self.decision,
+            screen="" if demo or target else self.display.currentData(),
+            memory="" if demo else self.library.memory(target),
+            routines=tuple(self.library.routines) if not demo else (),
+            drawing=not demo and self.enabled("draw", True),
+            language=self.store.value("language", ""),
+            microphone=self.store.value("microphone", ""),
+            routine_only=routine,
         )
         try:
+            if req.screen is None:
+                raise ValueError("Choose an available display.")
+            if req.mode == "drive" and not self.enabled("drive"):
+                raise ValueError("Enable Drive in Personalize first.")
             req.validate()
         except ValueError as exc:
             self.log.setPlainText(str(exc))
@@ -365,8 +506,18 @@ class Panel(QWidget):
         self.start(Job(req), "Starting" if demo else "Permission")
 
     def start(self, job, status):
+        self.erase()
+        self.candidate = None
+        self.last_answer = ""
+        self.copy_answer.hide()
+        self.save_plan.hide()
+        self.transcribed = False
+        self.began = time.monotonic()
+        self.timer.start(500)
+        self.update_elapsed()
         self.job = job
         self.busy(True)
+        self.status.setStyleSheet("")
         self.status.setText("●  " + status)
         self.log.setPlainText(
             "Listening…" if job.speech else ("Live voice" if job.engine.req.live else job.engine.req.text)
@@ -387,10 +538,74 @@ class Panel(QWidget):
         if kind in ("status", "computer.label.updated"):
             self.status.setText("●  " + (data if kind == "status" else data["label"]))
         elif kind == "transcript":
+            self.transcribed = True
             self.ask.setText(data)
             self.log.setPlainText("Review your transcript and press Enter to run.")
         elif kind == "say":
             self.append(data["text"])
+            self.speak(data["text"])
+        elif kind == "desktop.copy":
+            import base64
+
+            from PySide6.QtGui import QImage
+
+            cmd = data["cmds"][0]
+            mode = job.engine.req.mode
+            ok = mode == "dry-run"
+            if mode in ("drive", "background"):
+                png = QImage.fromData(base64.b64decode(cmd["image"]["png"]), "PNG")
+                if not png.isNull():
+                    box = QMessageBox(
+                        QMessageBox.Question,
+                        "Freefall",
+                        "Replace your clipboard with this screenshot?",
+                        QMessageBox.Yes | QMessageBox.No,
+                        self,
+                    )
+                    box.setDefaultButton(QMessageBox.No)
+                    from PySide6.QtGui import QPixmap
+
+                    box.setIconPixmap(
+                        QPixmap.fromImage(png).scaled(260, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                    )
+                    self.question = box
+                    timer = QTimer(box)
+                    timer.setSingleShot(True)
+                    timer.timeout.connect(box.reject)
+                    timer.start(25000)
+                    ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(box.winId()), 0x11)
+                    approved = box.exec() == QMessageBox.Yes
+                    self.question = None
+                    if (
+                        approved
+                        and self.job is job
+                        and not job.cancelled.is_set()
+                        and job.engine.session.pending.get(cmd["cmd_id"])
+                    ):
+                        QApplication.clipboard().setImage(png)
+                        ok = True
+            job.post(job.engine.session.resolve, cmd["cmd_id"], {"ok": ok, "error": "" if ok else "copy refused"})
+        elif kind in ("desktop.draw", "ink.draw"):
+            cmd = data["cmds"][0] if kind == "desktop.draw" else None
+            drawing = cmd["drawing"] if cmd else data
+            ok = False
+            try:
+                if job.engine.req.drawing:
+                    ok = self.ink.draw(
+                        data.get("desktop_region"), drawing["shape"], drawing["params"], data.get("ttl_ms", 6000) / 1000
+                    )
+                    self.clear_ink.setVisible(bool(self.ink.marks))
+                    if text := drawing["params"].get("text"):
+                        self.append(text)
+                        if drawing["shape"] == "answer":
+                            self.speak(text)
+            finally:
+                if cmd:
+                    job.post(
+                        job.engine.session.resolve,
+                        cmd["cmd_id"],
+                        {"ok": ok, "error": "" if ok else "drawing unavailable"},
+                    )
         elif kind == "error":
             self.append(data["message"])
         elif kind == "confirm.request":
@@ -401,10 +616,13 @@ class Panel(QWidget):
                 verb = line.split(" ", 1)[0]
                 if verb not in ("say", "done"):
                     self.append("›  " + ("Type text" if verb == "type" else line[:180]))
-                if self.planner != DEMO:
+                if self.planner != DEMO and self.enabled("buddy", True):
                     self.buddy.fly(data.get("desktop_region"), cmd.get("target"))
-        elif kind == "task.updated" and data["notes"]:
-            self.append(data["notes"][-1])
+        elif kind == "task.updated":
+            if data.get("routine"):
+                self.candidate = data["routine"]
+            if data["notes"]:
+                self.append(data["notes"][-1])
         elif kind == "live.transcript":
             if data["final"]:
                 self.append(data["text"])
@@ -420,6 +638,7 @@ class Panel(QWidget):
         box.setDefaultButton(QMessageBox.No)
         box.setWindowFlag(Qt.WindowStaysOnTopHint)
         self.question = box
+        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(box.winId()), 0x11)
         timer = QTimer(box)
         timer.setSingleShot(True)
         timer.timeout.connect(box.reject)
@@ -430,6 +649,13 @@ class Panel(QWidget):
             job.post(job.engine.session.resolve, data["confirm_id"], approved)
 
     def cancel(self):
+        self.erase()
+        self.buddy.hide()
+        if self.speaker:
+            try:
+                self.speaker.Speak("", 19)
+            except Exception:
+                self.speaker = None
         if self.job:
             self.status.setText("Stopping")
             self.job.stop()
@@ -438,50 +664,196 @@ class Panel(QWidget):
 
     def complete(self):
         job, self.job = self.job, None
+        self.timer.stop()
+        self.update_elapsed()
+        if job.result != "Done":
+            self.erase()
         if self.question:
             self.question.reject()
         self.hot = False
         self.busy(False)
         self.status.setText("●  " + job.result)
+        if job.result == "Failed":
+            self.status.setStyleSheet("background:#ffe2d9;color:#962b10")
+        else:
+            self.status.setStyleSheet("")
         if not job.speech:
-            self.history.insert(0, (datetime.now().strftime("%H:%M"), job.result, self.log.toPlainText()))
-            del self.history[30:]
+            self.history.insert(
+                0,
+                (
+                    datetime.now().strftime("%d %b %H:%M"),
+                    job.result,
+                    self.log.toPlainText()[:20000],
+                    job.engine.req.text,
+                ),
+            )
+            del self.history[50:]
+            if self.library.remember:
+                self.persist()
+            self.save_plan.setVisible(bool(self.candidate and job.result == "Done"))
             if job.result == "Done":
-                self.ask.clear()
+                if job.engine.req.routine_only:
+                    self.ask.setText(job.engine.req.text)
+                else:
+                    self.ask.clear()
         self.ask.setFocus()
         if not self.testing and (not self.isVisible() or self.isMinimized()) and not self.restore_after_drive:
             self.tray.showMessage("Freefall", job.result, QSystemTrayIcon.Information, 2500)
         job.deleteLater()
         if self.quitting:
             QApplication.quit()
+        elif job.speech and job.result == "Ready" and self.transcribed and self.enabled("autorun"):
+            QTimer.singleShot(0, self.submit)
         elif self.restore_after_drive:
             self.restore_after_drive = False
             self.reveal()
 
-    def show_history(self):
+    def persist(self):
+        try:
+            self.library.save()
+            return True
+        except Exception as exc:
+            QMessageBox.warning(
+                self, "Freefall", str(exc) if isinstance(exc, ValueError) else "Could not update the encrypted library."
+            )
+            return False
+
+    def save_routine(self):
+        if not self.candidate:
+            return
+        name, ok = QInputDialog.getText(self, "Save routine", "Name for this private task")
+        if ok:
+            self.library.routines.append(dict(name=name.strip(), plan=self.candidate))
+            if self.persist():
+                self.save_plan.hide()
+                self.candidate = None
+            else:
+                self.library.routines.pop()
+
+    def show_history(self, routines=False):
         dlg = QDialog(self)
-        dlg.setWindowTitle("History • This session")
-        dlg.resize(460, 415)
+        dlg.setWindowTitle(
+            "Saved routines" if routines else "History • " + ("Encrypted" if self.library.remember else "This session")
+        )
+        dlg.resize(515, 475)
         layout = QVBoxLayout(dlg)
+        search = QLineEdit()
+        search.setPlaceholderText("Search routines" if routines else "Search tasks and replies")
         items = QListWidget()
         detail = QTextBrowser()
+        layout.addWidget(search)
         layout.addWidget(items)
         layout.addWidget(detail)
-        items.addItems([f"{time}   {state}    {log.splitlines()[0][:55]}" for time, state, log in self.history])
-        items.currentRowChanged.connect(lambda row: detail.setPlainText(self.history[row][2]) if row >= 0 else None)
-        items.setCurrentRow(0)
-        if not self.history:
-            detail.setPlainText("Your recent tasks will appear here until you quit.")
+        buttons = QHBoxLayout()
+        layout.addLayout(buttons)
+        data = self.library.routines if routines else self.history
+        visible = []
 
-        def clear():
+        def selected():
+            i = items.currentRow()
+            return visible[i] if 0 <= i < len(visible) else None
+
+        def refresh():
             items.clear()
-            detail.clear()
-            self.history.clear()
-            if not self.job:
-                self.log.clear()
+            visible.clear()
+            for i, row in enumerate(data):
+                if search.text().casefold() not in str(row).casefold():
+                    continue
+                visible.append(i)
+                items.addItem(
+                    row["name"] + "   ·   " + row["plan"]["target"]
+                    if routines
+                    else f"{row[0]}   {row[1]}    {(row[3] or 'Live voice')[:48]}"
+                )
+            items.setCurrentRow(0)
+            show()
 
-        layout.addWidget(button("Clear history", clear))
+        def show():
+            index = selected()
+            if index is None:
+                detail.setPlainText(
+                    "No matches."
+                    if data
+                    else (
+                        "Finish a repeatable task in a private app and choose Save routine. Only eligible steps can be saved."
+                        if routines
+                        else "Your recent tasks will appear here."
+                    )
+                )
+            else:
+                row = data[index]
+                if routines:
+                    plan = row["plan"]
+                    detail.setPlainText(
+                        plan["request"]
+                        + f"\n\n{len(plan['steps'])} steps. Preview uses Dry-run. The planner can take over if the app changes. To act, select Background and enter run "
+                        + row["name"]
+                        + "."
+                    )
+                else:
+                    detail.setPlainText(row[2])
+            use.setEnabled(
+                index is not None and not self.job and (self.planner != DEMO if routines else bool(data[index][3]))
+            )
+            remove.setEnabled(index is not None)
+
+        def reuse():
+            index = selected()
+            if index is None or self.job:
+                return
+            row = data[index]
+            dlg.accept()
+            if routines:
+                self.target.setCurrentText(row["plan"]["target"])
+                self.ask.setText("run " + row["name"])
+                self.group.buttons()[0].click()
+                self.submit(routine=True)
+            else:
+                self.ask.setText(row[3])
+                self.ask.setFocus()
+
+        def delete(all_rows=False):
+            index = selected()
+            if index is None:
+                return
+            if (
+                QMessageBox.question(
+                    dlg,
+                    "Freefall",
+                    "Clear all history?" if all_rows else "Delete this entry?",
+                    defaultButton=QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                return
+            old = data.copy()
+            if all_rows:
+                data.clear()
+            else:
+                data.pop(index)
+            if (routines or self.library.remember) and not self.persist():
+                data[:] = old
+            if not self.job and not routines:
+                self.log.clear()
+                self.copy_answer.hide()
+                self.last_answer = ""
+                self.candidate = None
+                self.save_plan.hide()
+            refresh()
+
+        use = button("Preview" if routines else "Reuse prompt", reuse, "run")
+        remove = button("Delete", lambda: delete())
+        buttons.addWidget(remove)
+        if not routines:
+            buttons.addWidget(button("Clear all", lambda: delete(True)))
+        buttons.addStretch()
+        buttons.addWidget(use)
+        items.currentRowChanged.connect(show)
+        search.textChanged.connect(refresh)
+        refresh()
+        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(dlg.winId()), 0x11)
         dlg.exec()
+        dlg.deleteLater()
 
     def closeEvent(self, event):
         event.ignore()

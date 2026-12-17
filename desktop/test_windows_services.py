@@ -76,3 +76,31 @@ def test_panel_completes_demo_and_recovers():
     assert panel.run.isEnabled()
     assert "click 640" in panel.log.toPlainText()
     panel.deleteLater()
+
+
+@pytest.mark.skipif(os.getenv("FREEFALL_SPEECH_FIXTURE") != "1", reason="requires desktop English speech pack")
+def test_windows_dictation_from_memory():
+    """Synthesize sample audio into RAM only, with no mic, speaker or network."""
+    import subprocess
+
+    from win32com.client import Dispatch
+
+    voice = Dispatch("SAPI.SpVoice")
+    stream = Dispatch("SAPI.SpMemoryStream")
+    fmt = Dispatch("SAPI.SpAudioFormat")
+    fmt.Type = 18  # SAFT16kHz16BitMono
+    stream.Format = fmt
+    voice.AllowAudioOutputFormatChangesOnNextSet = False
+    voice.AudioOutputStream = stream
+    voice.Speak("Please open the calculator.", 16)
+    audio = bytes(stream.GetData())
+    assert stream.Format.Type == 18
+    result = subprocess.run(
+        [str(worker_path().with_name("FreefallSpeech.exe")), "en"],
+        input=bytes(16000) + audio + bytes(48000),
+        capture_output=True,
+        timeout=25,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert result.returncode == 0
+    assert b"calculator" in result.stdout.lower()

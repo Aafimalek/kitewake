@@ -1,0 +1,222 @@
+"""Windows desktop feature tests. Never request real capture or model access."""
+
+import asyncio
+import json
+import sys
+
+import pytest
+from engine import Desktop, Request
+from library import Library
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QApplication
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication(sys.argv[:1])
+
+
+def test_protected_data_and_history_consent(tmp_path):
+    path = tmp_path / "data"
+    first = Library(path)
+    first.notes = {"*": "Always ask", "notepad": "Use monospace"}
+    first.routines = [
+        dict(
+            name="Example",
+            plan=dict(
+                request="Open file", target="Notepad", steps=[dict(action="press", role="AXButton", label="Open")]
+            ),
+        )
+    ]
+    first.history.append(["17:41", "Done", "private log", "prompt"])
+    first.save()
+    assert b"Always ask" not in path.read_bytes()
+    second = Library(path)
+    second.load()
+    assert second.history == []
+    assert second.memory("") == "Always ask"
+    assert second.memory("NOTEPAD") == "Always ask\nUse monospace"
+    assert second.routines == first.routines
+    first.remember = True
+    first.save()
+    assert b"private log" not in path.read_bytes()
+    second.load()
+    assert second.history == first.history
+    second.remember = False
+    second.save()
+    first.load()
+    assert first.history == []
+    path.write_bytes(b"corrupt")
+    first = Library(path)
+    first.load()
+    assert first.unavailable
+    with pytest.raises(ValueError):
+        first.save()
+    assert path.read_bytes() == b"corrupt"
+
+
+def test_ink_painting_and_erase(app):
+    from ink import Ink
+
+    ink = Ink()
+    region = (0, 0, 480, 300, 480, 300)
+    try:
+        for verb, args in [
+            ("box", dict(x=10, y=12, w=25, h=60)),
+            ("highlight", dict(x=20, y=20, w=20, h=10)),
+            ("circle", dict(x=40, y=50, r=12)),
+            ("arrow", dict(x1=10, y1=200, x2=80, y2=80)),
+            ("marker", dict(x=14, y=27, moves=[[5, 8], [10, 6]])),
+            ("stroke", dict(pts=[[111, 123], [150, 155]])),
+            ("step", dict(n=1, x=48, y=40)),
+            ("answer", dict(text="Pick Open")),
+            ("ellipse", dict(element=dict(x=40, y=80, w=28, h=35))),
+        ]:
+            assert ink.draw(region, verb, dict(args, id=verb, keep=True))
+        assert ink.draw(region, "erase", dict(id="step"))
+        assert len(ink.marks) == 8
+        assert not ink.grab().isNull()
+        ink.draw(region, "erase", dict(x=0, y=0, w=480, h=300))
+        assert not ink.marks
+        assert ink.draw(region, "label", dict(x=10, y=10, text="hello"), ttl=-1)
+        ink.tick()
+        assert not ink.isVisible()
+    finally:
+        ink.clear()
+        ink.deleteLater()
+
+
+def test_setup_scope_and_theme(app, tmp_path):
+    from main import Panel
+    from widgets import Settings, theme
+
+    panel = Panel(testing=True)
+    panel.store = QSettings(str(tmp_path / "test.ini"), QSettings.IniFormat)
+    panel.library.path = tmp_path / "library"
+    dlg = Settings(panel, panel.store)
+    assert dlg.tabs.count() == 5
+    dlg.editor.setPlainText("Hello")
+    dlg.fields["model"].setCurrentText("ollama:test")
+    dlg.fields["theme"].setCurrentText("Dark")
+    dlg.save()
+    assert panel.library.memory("") == "Hello"
+    assert panel.store.value("model") == "ollama:test"
+    theme("Dark")
+    assert not panel.grab().isNull()
+    panel.planner = "ollama:test"
+    panel.busy(False)
+    panel.update_scope()
+    assert panel.display.currentData()
+    assert not panel.display.isHidden()
+    panel.target.setCurrentText("Notepad.exe")
+    assert panel.target.target() == "Notepad" and panel.display.isHidden()
+    assert not panel.group.buttons()[-1].isEnabled()
+    panel.deleteLater()
+
+
+def test_desktop_routes_only_graphics_to_gui():
+    events = []
+    desk = Desktop(Request("sample"), lambda *a: events.append(a))
+
+    async def check():
+        for payload in [dict(drawing=dict(shape="clear", params={})), dict(image=dict(png=""))]:
+            await desk.send(json.dumps({"type": "computer.commands", "data": {"cmds": [payload]}}))
+
+    asyncio.run(check())
+    assert [e[0] for e in events] == ["desktop.draw", "desktop.copy"]
+
+
+def test_store_discovery_ignores_path(monkeypatch, tmp_path):
+    from engine import Config
+
+    from freefall.providers import chatgpt
+
+    path = tmp_path / "codex.exe"
+    path.write_bytes(b"")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("FREEFALL_CODEX_BIN", str(path))
+    cli = chatgpt.find_codex(Config(codex_bin="windows-store"))
+    assert cli is None or (
+        "WindowsApps\\OpenAI.Codex_" in cli and cli.endswith("__2p2nqsd0c76g0\\app\\resources\\codex.exe")
+    )
+    env = chatgpt.child_env(cli or "test.exe", {"OPENAI_API_KEY": "fake", "PATH": str(tmp_path)})
+    assert "OPENAI_API_KEY" not in env and str(tmp_path) not in env["PATH"]
+
+
+def test_disconnected_mic_refused(monkeypatch):
+    from main import Job
+
+    monkeypatch.setattr("main.input_devices", lambda _: {})
+    with pytest.raises(ValueError, match="disconnected"):
+        asyncio.run(Job(Request("Speech", microphone="missing"), "Windows offline").record())
+
+
+def test_scope_boundaries():
+    with pytest.raises(ValueError):
+        Request("test", "ollama:example", target="Notepad", screen="0,0,800,600").validate()
+    with pytest.raises(ValueError):
+        Request("demo", memory="example").validate()
+    with pytest.raises(ValueError):
+        Request("test", "ollama:example", memory="x" * 2001).validate()
+
+
+@pytest.mark.parametrize("rate", [44100, 48000])
+def test_live_audio_round_trip(monkeypatch, rate):
+    from types import SimpleNamespace
+
+    import sounddevice as sd
+
+    async def exercise():
+        events = []
+        desk = Desktop(
+            Request("sample", "ollama:fixture", live="openai-realtime:gpt-realtime"),
+            lambda *event: events.append(event),
+        )
+        samples = []
+
+        async def start(provider, speak):
+            assert speak
+
+        desk.session = SimpleNamespace(live_start=start, live=SimpleNamespace(feed_audio=samples.append))
+
+        class Audio:
+            def __init__(self, **options):
+                assert options["samplerate"] == rate
+                self.callback = options["callback"]
+
+            def __enter__(self):
+                packet = bytearray(rate // 10)
+                if self.callback.__name__ == "play":
+                    self.callback(packet, rate // 20, None, None)
+                    assert not any(packet)
+                    desk.playback.extend(b"\x00\x10" * 1200)
+                    self.callback(packet, rate // 20, None, None)
+                    assert any(packet)
+                    desk.finished.set()
+                else:
+                    self.callback(packet, rate // 20, None, None)
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        monkeypatch.setattr(sd, "query_devices", lambda *a, **kw: {"default_samplerate": rate})
+        monkeypatch.setattr(sd, "RawInputStream", Audio)
+        monkeypatch.setattr(sd, "RawOutputStream", Audio)
+        await asyncio.wait_for(desk.listen(), 2)
+        await asyncio.sleep(0)
+        assert not events
+        assert samples == [bytes(2400)]
+
+    asyncio.run(exercise())
+
+
+def test_routine_rejects_wrong_scope_before_launch():
+    plan = dict(request="Open file", target="Notepad", steps=[dict(action="press", role="button", label="Open")])
+    rows = ({"name": "open file", "plan": plan},)
+    for target in ("", "other"):
+        with pytest.raises(ValueError, match="private app"):
+            Request("run open file", "ollama:fixture", target=target, routines=rows).validate()
+    with pytest.raises(ValueError, match="no longer"):
+        Request("run missing", "ollama:fixture", target="Notepad", routines=rows, routine_only=True).validate()
+    Request("run open file", "ollama:fixture", target="Notepad", routines=rows, routine_only=True).validate()

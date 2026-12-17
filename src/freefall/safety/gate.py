@@ -824,7 +824,7 @@ def _arithmetic(pairs: dict[int, int], i: int, limit: int) -> bool:
     return inner is not None and pairs.get(i) == inner + 1 and inner + 1 < limit
 
 
-def _bash_reading(text: str, cut: bool, legacy: bool = False) -> str:
+def _bash_reading(text: str, cut: bool, legacy: bool = False, decode=_ansi_c_body) -> str:
     r"""ansi_c_strings with quotes: $'...' decoded only where bash decodes
     it. A stack of contexts keeps it linear (no recursion): a command (the
     text, $(...) or `...`), arithmetic ($((...)), ((...))), "...", ${...}
@@ -914,7 +914,7 @@ def _bash_reading(text: str, cut: bool, legacy: bool = False) -> str:
                     out.append(text[i:limit])
                     i = limit
                     continue
-                out.append(_ansi_c_body(text[i + 2 : j], cut))
+                out.append(decode(text[i + 2 : j], cut))
                 i = j + 1
                 continue
             if nxt == '"' and kind in ("cmd", "par"):
@@ -1036,7 +1036,9 @@ def _bash_reading(text: str, cut: bool, legacy: bool = False) -> str:
     return "".join(out)
 
 
-def ansi_c_strings(text: str, quotes: bool = True, cut: bool = True, legacy: bool = False) -> str:
+def ansi_c_strings(
+    text: str, quotes: bool = True, cut: bool = True, legacy: bool = False, *, decode=_ansi_c_body
+) -> str:
     r"""Every $'...' replaced with what bash puts in the word (_ansi_c_body),
     and $"..." read like "..." ($"sh" runs sh). Characters typed as they are
     stay as they are; a $' with no closing quote leaves the rest as written.
@@ -1050,7 +1052,7 @@ def ansi_c_strings(text: str, quotes: bool = True, cut: bool = True, legacy: boo
     With legacy, case, esac and $(( are read as #340 read them
     (_bash_reading). Linear: every character is read once."""
     if quotes:
-        return _bash_reading(text, cut, legacy)
+        return _bash_reading(text, cut, legacy, decode)
     out: list[str] = []
     i, n = 0, len(text)
     while i < n:
@@ -1069,7 +1071,7 @@ def ansi_c_strings(text: str, quotes: bool = True, cut: bool = True, legacy: boo
         if j >= n:
             out.append(text[i:])
             break
-        out.append(_ansi_c_body(text[i + 2 : j], cut))
+        out.append(decode(text[i + 2 : j], cut))
         i = j + 1
     return "".join(out)
 
@@ -1152,10 +1154,21 @@ def normalize_for_deny(text: str) -> str:
     # reading it another way can only add a deny.
     # main's reading before #340 (ansi_c_strings_v1) comes first and as it
     # was, so this is never laxer than main.
+    # Only dollar quotes can change the text. The quote-aware legacy
+    # scan differs at arithmetic, case and function boundaries. A cut
+    # variant can only differ if a NUL is present or an escape decodes to one.
+    dollar_quote = "$'" in out or '$"' in out
+    legacy_needed = any(token in out for token in ("((", "case", "esac", "function"))
+    cut_needed = "\\" in out or "\0" in out
+    # Repeated escape sequences occur in several readings. Keep the
+    # decoded bodies only for this call, never across commands.
+    from functools import lru_cache
+
+    decode = lru_cache(maxsize=32)(_ansi_c_body) if dollar_quote else _ansi_c_body
     readings = dict.fromkeys(
         [ansi_c_strings_v1(out)]
         + [
-            ansi_c_strings(out, q, c, legacy)
+            ansi_c_strings(out, q, c, legacy, decode=decode)
             for q, c, legacy in (
                 (True, True, False),
                 (True, False, False),
@@ -1164,6 +1177,7 @@ def normalize_for_deny(text: str) -> str:
                 (False, True, False),
                 (False, False, False),
             )
+            if dollar_quote and (not legacy or legacy_needed) and (c or cut_needed)
         ]
     )
     done = []

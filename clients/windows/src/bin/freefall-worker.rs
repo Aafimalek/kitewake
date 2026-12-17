@@ -44,6 +44,7 @@ fn desktop(
     cfg: &mut ClientConfig,
     name: &str,
     model: &str,
+    screen: &str,
 ) -> Result<(freefall_client_core::backend::Backends, UserMonitor), String> {
     use freefall_client_core::privacy;
     use freefall_windows::win;
@@ -58,7 +59,11 @@ fn desktop(
         Mode::Guide | Mode::DryRun => "No mouse or keyboard input will be posted.",
     };
     let scope = if name.is_empty() {
-        "the primary screen".to_owned()
+        if screen.is_empty() {
+            "the primary screen".to_owned()
+        } else {
+            format!("display {screen} (left, top, width, height)")
+        }
     } else {
         format!("the visible windows and accessibility information of {name}")
     };
@@ -93,6 +98,15 @@ fn desktop(
             name: name.to_owned(),
         };
     }
+    if target.is_none() && !screen.is_empty() {
+        let display = b
+            .capture
+            .displays()
+            .into_iter()
+            .find(|d| format!("{},{},{},{}", d.origin[0], d.origin[1], d.width_pt, d.height_pt) == screen)
+            .ok_or("Display layout changed. Select the screen again.")?;
+        cfg.scope = privacy::CaptureScope::FullScreen { display: display.id };
+    }
     let monitor = win::monitor::Monitor::start()?;
     Ok((b, Box::new(move || monitor.drain())))
 }
@@ -102,13 +116,14 @@ fn desktop(
     _: &mut ClientConfig,
     _: &str,
     _: &str,
+    _: &str,
 ) -> Result<(freefall_client_core::backend::Backends, UserMonitor), String> {
     Err("Windows required".into())
 }
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [mode, target, model] = args.as_slice() else {
+    let [mode, target, model, screen @ ..] = args.as_slice() else {
         return Err("Start from Freefall.".into());
     };
     let mut cfg = ClientConfig::new(freefall_windows::CLIENT_NAME);
@@ -119,7 +134,7 @@ fn run() -> Result<(), String> {
         }
         (fakes::backends(None).0, Box::new(Vec::new))
     } else {
-        desktop(&mut cfg, target, model)?
+        desktop(&mut cfg, target, model, screen.first().map_or("", String::as_str))?
     };
     let (tx, rx) = mpsc::sync_channel(32);
     let closed = Arc::new(AtomicBool::new(false));

@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Capture, Frame};
+use freefall_client_core::backend::{Accessibility, Capture, Frame};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -248,6 +248,8 @@ fn monitors() -> Vec<Monitor> {
 pub struct WinCapture {
     d3d: D3d,
     jpeg: Jpeg,
+    privacy: super::ax::WinAx,
+    original: Vec<Monitor>,
     monitors: Vec<Monitor>,
     /// Open streams: monitors keyed by -(display id), windows by HWND.
     streams: HashMap<isize, Stream>,
@@ -274,6 +276,8 @@ impl WinCapture {
         Ok(WinCapture {
             d3d: D3d::new()?,
             jpeg: Jpeg::new()?,
+            privacy: super::ax::WinAx::new(false)?,
+            original: monitors.clone(),
             monitors,
             streams: HashMap::new(),
             target,
@@ -303,7 +307,9 @@ impl WinCapture {
     }
 
     fn monitor_stream(&mut self, display: u32) -> Result<(&Bgra, [i32; 4]), String> {
-        self.refresh_layout();
+        if monitors() != self.original || self.monitors != self.original {
+            return Err("capture: display layout changed, please approve again".into());
+        }
         let m = *self
             .monitors
             .get(display.wrapping_sub(1) as usize)
@@ -331,7 +337,13 @@ impl WinCapture {
         self.streams.get_mut(&hwnd).unwrap().latest(d3d)
     }
 
-    fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
+    fn encode(&mut self, mut img: Bgra, region: [f64; 4], owner: Option<TargetBinding>) -> Result<Frame, String> {
+        if let Some(binding) = owner {
+            let nodes = self.privacy.tree(binding, region, [img.width, img.height])?;
+            mask_nodes(&mut img, &nodes)?;
+        } else if let Some(rect) = password_edit()? {
+            frame::obscure(&mut img, region, rect);
+        }
         let img = frame::fit(img, frame::MAX_EDGE);
         Ok(Frame {
             jpeg: self.jpeg.encode(&img)?,
@@ -339,6 +351,49 @@ impl WinCapture {
             height: img.height,
             owner,
         })
+    }
+}
+
+fn mask_nodes(img: &mut Bgra, nodes: &[freefall_client_core::privacy::AxNode]) -> Result<(), String> {
+    for node in nodes {
+        if node.secure {
+            let [x, y, w, h] = node.rect;
+            if w <= 0 || h <= 0 {
+                return Err("capture: invalid secure field bounds".into());
+            }
+            let rect = [x, y, x.saturating_add(w), y.saturating_add(h)]
+                .map(|v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
+            frame::obscure(img, [0.0; 4], rect);
+        }
+        mask_nodes(img, &node.children)?;
+    }
+    Ok(())
+}
+
+/// Never query unrelated applications through global UI Automation. A
+/// standard focused Win32 password edit can be recognized without a COM call.
+fn password_edit() -> Result<Option<[i32; 4]>, String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ES_PASSWORD, GUITHREADINFO, GWL_STYLE, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
+    };
+    let mut gui = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: sized initialized GUI information, then a system-provided handle.
+    unsafe {
+        if GetGUIThreadInfo(0, &mut gui).is_err() || gui.hwndFocus.0.is_null() {
+            return Ok(None);
+        }
+        let hwnd = gui.hwndFocus;
+        if !probe::class_name(hwnd).eq_ignore_ascii_case("Edit")
+            || GetWindowLongPtrW(hwnd, GWL_STYLE) & ES_PASSWORD as isize == 0
+        {
+            return Ok(None);
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).map_err(err("password bounds"))?;
+        Ok(Some([r.left, r.top, r.right, r.bottom]))
     }
 }
 
@@ -391,7 +446,7 @@ impl Capture for WinCapture {
             // Full screen: the monitor, cropped to the plan's region.
             let (img, rect) = self.monitor_stream(display)?;
             let img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
-            return self.encode(img, None);
+            return self.encode(img, plan.region, None);
         };
         // Private mode: only the bound instance's own windows, each from its
         // own capture item. Anything missing fails closed.
@@ -442,6 +497,6 @@ impl Capture for WinCapture {
             })
             .collect();
         let img = frame::composite(plan.region, &layers);
-        self.encode(img, Some(target))
+        self.encode(img, plan.region, Some(target))
     }
 }

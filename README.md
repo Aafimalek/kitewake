@@ -2,7 +2,7 @@
 
 A Windows tray app for [Freefall](https://github.com/walidboulanouar/freefall). Type a task or dictate it, choose what the planner can see, then review its steps. This independent MIT-licensed fork builds on upstream [0.3.0 at 8fc22dd](https://github.com/walidboulanouar/freefall/tree/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a). Upstream already provides a Windows command-line preview. This fork adds the graphical desktop client, offline Windows dictation and a separate installer.
 
-**Preview 0.3.1 · Windows x64.** Tested on Windows 11. Targets Windows 10 22H2 and Windows 11 on Intel and AMD laptops and desktops. Windows on ARM, 32-bit Windows, remote sessions and Windows Server are unverified. Use an interactive, non-elevated desktop with a working graphics driver.
+**Preview 0.4.0 · Windows x64.** Tested on Windows 11. Targets Windows 10 22H2 and Windows 11 on Intel and AMD laptops and desktops. Windows on ARM, 32-bit Windows, remote sessions and Windows Server are unverified. Use an interactive, non-elevated desktop with a working graphics driver.
 
 ![Freefall Desktop on Windows](desktop/preview.png)
 
@@ -10,13 +10,13 @@ A Windows tray app for [Freefall](https://github.com/walidboulanouar/freefall). 
 
 Use the **Windows desktop** workflow artifact or [build locally](#build-locally). Check the package against `SHA256SUMS.txt` from a trusted build. Preview packages are unsigned.
 
-- **Installer** — Open `Freefall-Desktop-0.3.1-x64.msi` and launch **Freefall Desktop** from Start. It installs under `%LOCALAPPDATA%\FreefallDesktop` for this account.
+- **Installer** — Open `Freefall-Desktop-0.4.0-x64.msi` and launch **Freefall Desktop** from Start. It installs under `%LOCALAPPDATA%\FreefallDesktop` for this account.
 - **Portable** — Extract the entire ZIP and run `Freefall\Freefall.exe`. Keep `_internal` beside it. Both packages include Python, Qt, the native worker and the speech helper.
 - Click **Try demo**. It uses a fixed test image, runs a scripted sequence, and sends no input or external requests. A typed question does not change the script.
 - For real tasks, open the gear. Choose a vision-capable planner and edit the model ID to match your account or local server. Select the matching key provider, paste your key if required, then save. The local decision engine is the default. **Start in Dry-run.**
 - To use a local planner, run an Ollama vision model on `localhost:11434` and enter `ollama:` followed by the installed model tag. LM Studio and vLLM use ports 1234 and 8000. A local planner and local decisions keep planning on your PC. Cloud voice and Live are separate choices.
-- To try private capture, open a blank Notepad document and choose **Notepad** from the target list. Ask “What app is shown?” An empty target shares the primary display. Windows asks before the first real capture and names the recipients.
-- Hold the microphone button, release, review the transcript and press Enter. **Windows offline** uses an installed Windows desktop speech recognizer. Whisper needs a local transcription server on port 8178. Cloud dictation sends audio to the selected speech service. Optional **Ctrl + Space** works globally when enabled and available.
+- To try private capture, open a blank Notepad document and choose **Notepad** from the target list. Ask “What app is shown?” An empty target shares the selected display. The primary display is selected initially. Windows asks before the first real capture and names the recipients.
+- Hold the microphone button, release, review the transcript and press Enter. **Windows offline** uses an installed Windows desktop speech recognizer. Whisper needs a local transcription server on port 8178. Cloud dictation sends audio to the selected speech service. Choose your microphone, language, optional spoken replies and global shortcut in Settings. The demo uses Windows dictation.
 - **Start Live** streams microphone audio and the selected screen scope to Gemini Live or OpenAI Realtime until stopped. It needs the corresponding key, audio input and output, and a supported model. Delegated tasks can also use the planner and decision model.
 
 | Mode | What happens |
@@ -28,12 +28,27 @@ Use the **Windows desktop** workflow artifact or [build locally](#build-locally)
 
 **Stop** from the app or its tray menu. Press **Esc twice within one second** during a real task. Elevated windows may block keyboard hooks. Close the panel to cancel and hide it, click the tray icon to reopen, or choose **Quit** to end the process. Uninstall via Windows Settings. Remove saved keys separately in the app or Windows Credential Manager.
 
+## Working with Freefall
+
+- **Set up** opens a walkthrough. Under **Models**, choose a planner and safety decision model. For a ChatGPT plan, use the Microsoft Store version of Codex, sign in there and choose `chatgpt:default`. Freefall discovers the registered package through Windows and uses upstream’s restricted app-server integration. It ignores arbitrary CLI paths. Availability depends on the CLI build, account and service.
+- **Guide** can mark the screen with circles, arrows, boxes, steps, freehand strokes, labels and answer cards. Use **Clear ink** or the tray menu to dismiss marks. **Copy reply** copies the last spoken or written answer. Picture copy commands in acting modes require separate confirmation.
+- **Personalize** selects the light, dark or system theme, toggles annotations and the companion, configures push to talk, enables optional saved history and unlocks Drive. Native consent is still required. In the panel use Ctrl+L to focus the prompt, Ctrl+H for history, Ctrl+comma for Settings and Ctrl+Shift+X to stop.
+- **Memory** stores general and per-app notes. Write up to 990 characters per scope. The planner receives general notes on real tasks and matching app notes only on private tasks. Blank notes are removed on Save. Never put credentials in notes.
+- **Routines** reuse eligible private tasks. Select **Save routine** after a successful task, give it a name, then preview it from Routines. Review the selected target and choose Background to run the same prompt. Enter `run NAME` in the same app to repeat it later. Each step is resolved against the current controls and passes through the safety gate. If controls change, the planner may take over. Raw typing, dictation and sensitive fields restrict what can be recorded.
+- **History** searches recent tasks and can put a prompt back in the input for review. Entries include prompts, activity and replies, which may contain private content. Clear individual entries or all history at any time.
+
 ## Privacy and limitations
 
 - Private mode selects the topmost matching executable and binds to its process and creation time. It may share multiple windows belonging to that process. Keep the window visible. Do not use a shared browser process for unrelated sensitive work. Windows Terminal and ApplicationFrameHost are refused as ambiguous targets.
-- The native client omits password values from its accessibility table. **Visible secrets can still appear in screenshots.** Hide private content first. Confirmations can miss risky actions. Supervise acting modes, especially on untrusted pages. See [Security](SECURITY.md).
-- History holds up to 30 tasks in memory until cleared or quit. Each request starts a new session. Model choices and shortcut settings use `HKCU\Software\FreefallWindows\Desktop`. Keys use Windows Credential Manager or provider environment variables. No account is needed for the demo.
-- The Mac onboarding, rich drawing tools, persistent memory and routines, ChatGPT subscription login, automatic updates and full multi-display controls are absent. The desktop app does not host an MCP server. The upstream CLI, Mac and Linux sources remain available. See the [original manual](UPSTREAM.md). Its releases and setup instructions refer to upstream builds.
+- The native client omits password values from its accessibility table. It covers password fields identified by UI Automation in Private mode and focused standard Win32 password edits on a shared display before JPEG encoding. **Visible secrets can still appear in screenshots.** Hide private content first. Confirmations can miss risky actions. Supervise acting modes, especially on untrusted pages. See [Security](SECURITY.md).
+- History holds up to 50 tasks in memory by default. Saved history, notes and routines use Windows user-scoped DPAPI encryption in `%LOCALAPPDATA%\FreefallWindows\library.dat`. Removing the app leaves user data in place. Quit before deleting the library file to reset all saved content. Each request starts a new session. Model choices and shortcut settings use `HKCU\Software\FreefallWindows\Desktop`. Keys use Windows Credential Manager or provider environment variables. No account is needed for the demo.
+- Choose one display or private app per task. Overlay positions use frame geometry and do not continuously track moving elements. Guide cards show plain text. Windows speech replaces the bundled Mac speech engines. Updates are manual. This build embeds the brain and does not connect to remote brains. The desktop app does not host an MCP server. The upstream CLI, Mac and Linux sources remain available. See the [original manual](UPSTREAM.md). Its releases and setup instructions refer to upstream builds.
+
+## Verification
+
+The Windows test suite covers the offline demo, simulated audio at 44.1 and 48 kHz, native Windows speech from synthetic PCM, DPAPI storage, Credential Manager, annotation painting, target scope and routine validation. An opt-in interactive fixture exercises capture, password masking, Background input, routine replay and Guide with a scripted planner. Run it only on a dedicated test desktop. See [Contributing](CONTRIBUTING.md#required-checks).
+
+Before releasing a build, verify real planner and Live accounts, audio devices, mixed-DPI displays and takeover on the intended Windows versions. A passing offline demo only checks the local pipeline. Use the unsigned preview with test data.
 
 ## Build locally
 
@@ -43,7 +58,7 @@ Use PowerShell 7, 64-bit CPython 3.13, Rust MSVC, Visual Studio C++ Build Tools 
 py -3.13 -m venv .venv
 .venv\Scripts\python -m pip install -r desktop\requirements.txt -e ".[voice,dev]"
 .\desktop\build.ps1
-.\dist\Freefall\Freefall.exe
+.\dist\0.4.0\Freefall\Freefall.exe
 ```
 
 Use `.\desktop\build.ps1 -PortableOnly` to skip WiX. The script runs the frozen demo before packaging. See [Contributing](CONTRIBUTING.md) for the faster development loop, test matrix and review rules. [MIT license](LICENSE) © Freefall contributors. The build ships dependency notices and dynamically linked Qt libraries.

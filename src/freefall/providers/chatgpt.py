@@ -248,6 +248,10 @@ def find_codex(config: Any = None, env: dict[str, str] | None = None, home: Path
     current-folder entries are skipped). Every candidate must pass
     `trusted_executable`. Callers keep the returned path and use it for every
     Codex command they run."""
+    if os.name == "nt" and getattr(config, "codex_bin", "") == "windows-store":
+        from ._store import store_codex
+
+        return store_codex()
     if ownership_issue():
         return None
     env = os.environ if env is None else env
@@ -297,6 +301,21 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
     `#!/usr/bin/env node`), the usual install folders and the system ones."""
     env = os.environ if env is None else env
     out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    if os.name == "nt":
+        import ctypes
+
+        system = ctypes.create_unicode_buffer(32768)
+        if not ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system)):
+            raise OSError("Windows system directory unavailable")
+        out.update(
+            {
+                k: v
+                for k, v in env.items()
+                if k.upper() in {"SYSTEMROOT", "USERPROFILE", "TEMP", "TMP", "WINDIR", "LOCALAPPDATA", "APPDATA"}
+            }
+        )
+        out["PATH"] = os.pathsep.join([os.path.dirname(codex), system.value])
+        return out
     folders = [
         os.path.dirname(codex),
         os.path.dirname(os.path.realpath(codex)),
@@ -322,6 +341,7 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
             timeout=timeout,
             stdin=subprocess.DEVNULL,
             env=child_env(argv[0]),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             cwd=str(Path.home()),
         )
     except (OSError, subprocess.SubprocessError):
@@ -487,6 +507,7 @@ class ProcessTransport(Transport):
                 *self.argv,
                 cwd=self.cwd,
                 env=self.env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,

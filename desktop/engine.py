@@ -18,6 +18,7 @@ from freefall.server.session import Session
 DEMO = "fake:demo"
 MODELS = [
     DEMO,
+    "chatgpt:default",
     "openai:gpt-6-luna",
     "openrouter:anthropic/claude-haiku-5.5",
     "anthropic:claude-sonnet-4-6",
@@ -26,9 +27,23 @@ MODELS = [
     "lmstudio:local-model",
     "vllm:local-model",
 ]
-SPEECH = ["Windows offline", "whisper-local:whisper-1", "openai:gpt-4o-mini-transcribe", "gemini:gemini-3.1-flash-lite"]
+SPEECH = [
+    "Windows offline",
+    "deepseek:asr",
+    "whisper-local:whisper-1",
+    "openai:gpt-4o-mini-transcribe",
+    "gemini:gemini-3.1-flash-lite",
+]
 LIVE = ["gemini-live:gemini-live-1", "openai-realtime:gpt-realtime"]
-VENDORS = {"openai", "openrouter", "anthropic", "gemini", "ollama", "lmstudio", "vllm", "deepseek", "vercel"}
+VENDORS = {"chatgpt", "openai", "openrouter", "anthropic", "gemini", "ollama", "lmstudio", "vllm", "deepseek", "vercel"}
+
+
+def input_devices(sd):
+    return {
+        f"{d['name']} ({sd.query_hostapis(d['hostapi'])['name']})": i
+        for i, d in enumerate(sd.query_devices())
+        if d["max_input_channels"]
+    }
 
 
 def credential(vendor, value=None):
@@ -96,10 +111,27 @@ class Request:
     target: str = ""
     live: str = ""
     decision: str = "local"
+    screen: str = ""
+    memory: str = ""
+    routines: tuple = ()
+    drawing: bool = False
+    language: str = ""
+    microphone: str = ""
+    routine_only: bool = False
 
     def validate(self):
+        if len(self.memory) > 2000 or self.screen and self.target:
+            raise ValueError("Check the selected scope and memory length.")
         if self.model == DEMO:
-            if self.mode != "dry-run" or self.live or self.decision != "local" or self.target:
+            if (
+                self.mode != "dry-run"
+                or self.live
+                or self.decision != "local"
+                or self.target
+                or self.routines
+                or self.memory
+                or self.screen
+            ):
                 raise ValueError("Demo only works in offline Dry-run.")
         else:
             vendor, _, model = self.model.partition(":")
@@ -111,6 +143,15 @@ class Request:
             raise ValueError("Choose a target app for Background.")
         if self.target and (not self.target.isprintable() or len(self.target) > 256):
             raise ValueError("Invalid target app.")
+        if self.routines or self.routine_only:
+            from freefall.server import routines
+
+            saved = routines.catalog({"routines": list(self.routines)})
+            plan = routines.match(saved, self.text, exact=self.routine_only)
+            if self.routine_only and plan is None:
+                raise ValueError("This routine is no longer available.")
+            if plan and (self.target != plan.target or self.mode == "guide" or self.live):
+                raise ValueError("Choose the routine’s private app and use Dry-run, Background or Drive.")
         if self.live and self.live not in LIVE:
             raise ValueError("Choose a Live provider.")
         if self.decision not in ("local", "openai:gpt-6-luna"):
@@ -162,6 +203,12 @@ class Desktop:
             self.finished.set()
         if kind in ("computer.commands", "ink.draw", "computer.safety.started"):
             data["desktop_region"] = self.region
+        if kind == "computer.commands" and len(data["cmds"]) == 1 and "image" in data["cmds"][0]:
+            self.notify("desktop.copy", data)
+            return
+        if kind == "computer.commands" and len(data["cmds"]) == 1 and "drawing" in data["cmds"][0]:
+            self.notify("desktop.draw", data)
+            return
         if kind in ("computer.commands", "session.created", "computer.label.updated", "ax.query"):
             self.writer.write((message + "\n").encode())
             await self.writer.drain()
@@ -179,10 +226,21 @@ class Desktop:
             if kind == "session.create":
                 if data["mode"] != self.req.mode or data.get("target_app") != (self.req.target or None):
                     raise ValueError("Worker scope mismatch.")
+                from freefall.server import routines
+
+                data.setdefault("capabilities", []).append("routines")
+                if self.req.drawing:
+                    data["capabilities"].extend(["draw", "desktop.draw"])
+                self.approved.set()
                 await self.session.create(data)
+                self.session.memory = self.req.memory.strip()
+                self.session.routines = routines.catalog({"routines": list(self.req.routines)})
+                if self.req.routine_only and not routines.match(self.session.routines, self.req.text, exact=True):
+                    raise ValueError("This routine is no longer available.")
                 continue
             await self.session.receive(raw)
             if kind == "media.frame.meta":
+                self.first_frame.set()
                 display = self.session.displays[data["display"]]
                 region = data.get("region") or [*display["origin"], display["width_pt"], display["height_pt"]]
                 self.region = (*region, data["width"], data["height"])
@@ -201,18 +259,43 @@ class Desktop:
             await self.session.live_start(self.req.live, speak=True)
             loop = asyncio.get_running_loop()
 
-            def audio(buffer, frames, timestamp, status):
-                if agent := self.session.live:
-                    loop.call_soon_threadsafe(agent.feed_audio, bytes(buffer))
+            from freefall.audio.sources import resample
 
+            device = None
+            if self.req.microphone and self.req.microphone != "System default":
+                device = input_devices(sd).get(self.req.microphone)
+                if device is None:
+                    raise ValueError("Microphone disconnected. Select another microphone.")
+            mic_rate = int(sd.query_devices(device, kind="input")["default_samplerate"])
+            speaker_rate = int(sd.query_devices(kind="output")["default_samplerate"])
             self.playback = bytearray()
 
-            def duplex(indata, outdata, frames, timestamp, status):
-                audio(indata, frames, timestamp, status)
-                outdata[:] = bytes(self.playback[: len(outdata)]).ljust(len(outdata), b"\0")
-                del self.playback[: len(outdata)]
+            def feed(pcm):
+                if agent := self.session.live:
+                    agent.feed_audio(resample(pcm, mic_rate, 24000))
 
-            with sd.RawStream(samplerate=24000, channels=1, dtype="int16", blocksize=1200, callback=duplex):
+            def audio(buffer, frames, timestamp, status):
+                loop.call_soon_threadsafe(feed, bytes(buffer))
+
+            def play(buffer, frames, timestamp, status):
+                count = round(frames * 24000 / speaker_rate) * 2
+                pcm = bytes(self.playback[:count]).ljust(count, b"\0")
+                del self.playback[:count]
+                buffer[:] = resample(pcm, 24000, speaker_rate)[: len(buffer)].ljust(len(buffer), b"\0")
+
+            with (
+                sd.RawInputStream(
+                    device=device,
+                    samplerate=mic_rate,
+                    channels=1,
+                    dtype="int16",
+                    blocksize=mic_rate // 20,
+                    callback=audio,
+                ),
+                sd.RawOutputStream(
+                    samplerate=speaker_rate, channels=1, dtype="int16", blocksize=speaker_rate // 20, callback=play
+                ),
+            ):
                 await self.finished.wait()
         except Exception as exc:
             self.notify("error", {"message": redact(str(exc))})
@@ -225,11 +308,27 @@ class Desktop:
             try:
                 return await self.connect()
             finally:
+                if r.model.startswith("chatgpt:"):
+                    from freefall.providers.chatgpt import close_all
+
+                    await close_all()
                 await aclose_all()
 
     async def connect(self):
         r = self.req
-        cfg = Config(provider=r.model, decider=r.decision, app_notes=False, grounder="")
+        cfg = Config(
+            provider=r.model,
+            decider=r.decision,
+            app_notes=False,
+            grounder="",
+            stt_language=r.language,
+            codex_bin="windows-store",
+        )
+        if r.model.startswith("chatgpt:"):
+            from freefall.providers._store import store_codex
+
+            if not store_codex():
+                raise ValueError("Install Codex from the Microsoft Store and sign in with ChatGPT first.")
         self.session = Session(cfg, self)
         self.session.owner = True  # inherited anonymous pipes, no network listener
         try:
@@ -253,7 +352,8 @@ class Desktop:
             str(worker_path()),
             r.mode,
             r.target,
-            ", ".join(recipients),
+            ", ".join(recipients) + (" (includes saved notes)" if r.memory else ""),
+            r.screen,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -261,11 +361,25 @@ class Desktop:
             env=env,
         )
         self.writer = p.stdin
+        self.first_frame = asyncio.Event()
+        self.approved = asyncio.Event()
         reader = asyncio.create_task(self.receive(p.stdout))
         done = asyncio.create_task(self.finished.wait())
         self.live_task = self.job = None
+
+        async def watchdog():
+            await self.approved.wait()
+            try:
+                await asyncio.wait_for(self.first_frame.wait(), 20)
+            except TimeoutError as exc:
+                raise RuntimeError("No screen frame arrived. Check your display and reopen the selected app.") from exc
+            await self.finished.wait()
+
+        guard = asyncio.create_task(watchdog())
         try:
-            ready, _ = await asyncio.wait((reader, done), return_when=asyncio.FIRST_COMPLETED)
+            ready, _ = await asyncio.wait((reader, done, guard), return_when=asyncio.FIRST_COMPLETED)
+            if guard in ready:
+                guard.result()
             if reader in ready:
                 try:
                     reader.result()
@@ -279,7 +393,7 @@ class Desktop:
         finally:
             self.closing = True
             self.writer.close()
-            tasks = [t for t in (reader, done, self.live_task) if t]
+            tasks = [t for t in (reader, done, guard, self.live_task) if t]
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

@@ -20,7 +20,7 @@ from freefall.server import session
 pytestmark = pytest.mark.skipif(os.getenv("FREEFALL_DESKTOP_FIXTURE") != "1", reason="requires a disposable desktop")
 
 
-async def allow_fixture(worker_pid, target):
+async def allow_fixture(worker_pid, target, mode):
     import win32con
     import win32gui
     import win32process
@@ -33,18 +33,25 @@ async def allow_fixture(worker_pid, target):
         texts = []
         win32gui.EnumChildWindows(hwnd, lambda h, _, texts=texts: texts.append(win32gui.GetWindowText(h)), None)
         message = " ".join(texts)
-        assert target in message and "lmstudio:fixture" in message and "BACKGROUND" in message
+        if target not in message:
+            continue  # The dialog may still be initializing. Never approve a partial match.
+        assert (
+            target in message
+            and "lmstudio:fixture" in message
+            and ("BACKGROUND" if mode == "background" else "No mouse or keyboard input") in message
+        )
         win32gui.PostMessage(win32gui.GetDlgItem(hwnd, win32con.IDYES), win32con.BM_CLICK, 0, 0)
         return
 
 
-def test_native_private_task(tmp_path, monkeypatch):
+@pytest.mark.parametrize("case", ["type", "routine", "guide"])
+def test_native_private_task(tmp_path, monkeypatch, case):
     async def check():
         target = "ff-test-" + uuid.uuid4().hex[:12]
         fixture = tmp_path / (target + ".exe")
         shutil.copyfile(Path("clients/target/debug/freefall-fixture.exe"), fixture)
         spawn = asyncio.create_subprocess_exec
-        fx = await spawn(str(fixture), stdout=asyncio.subprocess.PIPE)
+        fx = await spawn(str(fixture), "--background-only", stdout=asyncio.subprocess.PIPE)
         try:
             assert (await fx.stdout.readline()).startswith(b"ready pid=")
             model = FakeProvider()
@@ -52,6 +59,15 @@ def test_native_private_task(tmp_path, monkeypatch):
             original = session.Session.receive
 
             async def record(self, msg):
+                if isinstance(msg, bytes):
+                    from io import BytesIO
+
+                    from PIL import Image
+
+                    from freefall.server.session import HEADER
+
+                    with Image.open(BytesIO(msg[HEADER.size :])) as frame:
+                        self.fixture_image = frame.copy()
                 if (
                     isinstance(msg, str)
                     and (ev := json.loads(msg))["type"] == "ax.elements"
@@ -59,11 +75,23 @@ def test_native_private_task(tmp_path, monkeypatch):
                 ):
                     els = ev["data"]["elements"]
                     assert "fixture-secret" not in msg
-                    (field,) = [e["n"] for e in els if e["role"] == "field"]
+                    (name,) = [e for e in els if e["role"] == "field"]
+                    field = name["n"]
+                    # The fixture is DPI virtualized. Its password edit is 40
+                    # layout units below the 26-unit-high public edit.
+                    x = name["x"] + name["w"] * 3 // 4
+                    y = name["y"] + name["h"] // 2
+                    image = self.fixture_image
+                    assert min(image.getpixel((x, y))) > 190
+                    assert max(image.getpixel((x, y + round(name["h"] * 40 / 26)))) < 10
                     button = next(e["n"] for e in els if e.get("title") == "Press me")
                     model.scripts = [
                         f'type #{field} "hello from freefall"\npress #{button}\ndone "typed and pressed"\n'
                     ]
+                    if case == "routine":
+                        model.scripts = [f'press #{button}\ndone "Pressed"\n']
+                    elif case == "guide":
+                        model.scripts = [f'circle #{button} color=orange\nanswer "Select the button"\ndone "Guided"\n']
                 await original(self, msg)
 
             monkeypatch.setattr(session.Session, "receive", record)
@@ -77,13 +105,58 @@ def test_native_private_task(tmp_path, monkeypatch):
             monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
 
             async def allow():
-                await allow_fixture(await pid, target)
+                await allow_fixture(await pid, target, req.mode)
 
-            req = Request("fill in the name and press the button", "lmstudio:fixture", "background", target)
-            desktop = Desktop(req, lambda *_: None)
+            events = []
+
+            def notify(kind, data):
+                events.append((kind, data))
+                if kind == "desktop.draw":
+                    desktop.session.resolve(data["cmds"][0]["cmd_id"], dict(ok=True))
+
+            req = Request(
+                "fill in the name and press the button" if case == "type" else "Use the button",
+                "lmstudio:fixture",
+                "guide" if case == "guide" else "background",
+                target,
+                drawing=True,
+                memory="Use concise instructions.",
+            )
+            desktop = Desktop(req, notify)
             result, _ = await asyncio.gather(desktop.run(), allow())
             assert result == "Done"
-            assert b"pressed name=hello from freefall" in await fx.stdout.readline()
+
+            async def expect_press(name=b""):
+                # Never include input field contents in an assertion or CI log.
+                line = await fx.stdout.readline()
+                if line.strip() != b"pressed name=" + name:
+                    pytest.fail("Unexpected fixture field content. Check desktop isolation.", pytrace=False)
+
+            if case == "type":
+                await expect_press(b"hello from freefall")
+            elif case == "routine":
+                plan = next(d["routine"] for k, d in events if k == "task.updated" and "routine" in d)
+                assert plan["steps"] == [dict(action="press", role="button", label="Press me")]
+                await expect_press()
+                events.clear()
+                pid = asyncio.get_running_loop().create_future()
+                req = Request(
+                    "run example",
+                    "lmstudio:fixture",
+                    "background",
+                    target,
+                    routines=({"name": "example", "plan": plan},),
+                    routine_only=True,
+                )
+                desktop = Desktop(req, notify)
+                result, _ = await asyncio.gather(desktop.run(), allow())
+                assert result == "Done"
+                await expect_press()
+            else:
+                assert [d["cmds"][0]["drawing"]["shape"] for k, d in events if k == "desktop.draw"] == [
+                    "circle",
+                    "answer",
+                ]
         finally:
             if fx.returncode is None:
                 fx.kill()

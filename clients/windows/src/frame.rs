@@ -598,3 +598,31 @@ mod tests {
         assert_eq!(buf.len(), 24);
     }
 }
+
+/// Cover the secure field and its edges before resampling and JPEG compression.
+pub fn obscure(img: &mut Bgra, region: [f64; 4], rect: [i32; 4]) {
+    let clip = |v: i32, offset: f64, pad: f64, limit: u32| (v as f64 - offset + pad).clamp(0.0, limit as f64) as usize;
+    let left = clip(rect[0], region[0], -8.0, img.width);
+    let right = clip(rect[2], region[0], 9.0, img.width);
+    if right <= left {
+        return;
+    }
+    for y in clip(rect[1], region[1], -8.0, img.height)..clip(rect[3], region[1], 9.0, img.height) {
+        let row = y * img.width as usize;
+        img.data[(row + left) * 4..(row + right) * 4].fill(0);
+    }
+}
+
+#[test]
+fn masks_clipped_password_before_resize() {
+    let mut img = Bgra {
+        width: 80,
+        height: 40,
+        data: vec![255; 80 * 40 * 4],
+    };
+    obscure(&mut img, [-200.0, 10.0, 80.0, 40.0], [-203, 14, -182, 30]);
+    assert_eq!(img.data[0], 0);
+    assert_eq!(img.data[20 * 4], 0);
+    assert_eq!(img.data[79 * 4], 255);
+    assert_eq!(img.data[39 * 80 * 4], 255);
+}

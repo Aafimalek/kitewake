@@ -28,8 +28,9 @@ mod app {
     use windows::Win32::UI::WindowsAndMessaging::{
         BN_CLICKED, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD,
         GetDlgItem, GetMessageW, GetWindowTextW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG, PostQuitMessage,
-        RegisterClassW, SW_SHOW, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND,
-        WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+        RegisterClassW, SW_SHOW, SW_SHOWNOACTIVATE, SetTimer, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_POPUP,
+        WS_TABSTOP, WS_VISIBLE,
     };
     use windows::core::{PCWSTR, w};
 
@@ -120,8 +121,9 @@ mod app {
                 ..Default::default()
             };
             RegisterClassW(&wc);
+            let passive = std::env::args().any(|arg| arg == "--background-only");
             let hwnd = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                if passive { WS_EX_NOACTIVATE } else { WINDOW_EX_STYLE(0) },
                 class,
                 w!("Freefall Fixture"),
                 WS_POPUP | WS_BORDER | WS_VISIBLE,
@@ -161,7 +163,7 @@ mod app {
                 BUTTON_ID,
                 [100, 110, 140, 34],
             )?;
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = ShowWindow(hwnd, if passive { SW_SHOWNOACTIVATE } else { SW_SHOW });
             SetTimer(Some(hwnd), 1, LIFETIME_MS, None);
             println!("ready pid={}", std::process::id());
             let _ = std::io::stdout().flush();

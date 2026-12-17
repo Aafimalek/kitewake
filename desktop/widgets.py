@@ -7,10 +7,11 @@ from pathlib import Path
 import win32api
 import win32gui
 import win32process
-from engine import DEFAULT_KEY_ENVS, LIVE, MODELS, SPEECH, VENDORS, Request, credential
+from engine import DEFAULT_KEY_ENVS, LIVE, MODELS, SPEECH, VENDORS, Request, credential, input_devices
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -20,16 +21,33 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
 )
 
 STYLE = """
 QWidget {font: 10.5pt 'Segoe UI'; color:#191b23; background:#ffffff}
 QLabel {background:transparent}
-QLabel#brand {font-size:17px; font-weight:700}
+QLabel#brand {font-size:20px; font-weight:700;letter-spacing:-0.5px}
+QWidget#home {background:#f7f8fb}
+QLabel#heading {font-weight:650; background:transparent}
+QLabel#small {font-size:12px; color:#636977}
+QFrame#composer {border:1px solid #dbdde3; border-radius:15px; background:#ffffff}
+QFrame#welcome {background:#fff0ea; border-radius:13px}
+QLabel#status {background:#e2f5eb; padding:5px 11px; border-radius:12px}
+QTabWidget::pane {border:1px solid #dbdde3; border-radius:10px}
+QTabBar::tab {padding:9px; background:transparent; color:#636977}
+QTabBar::tab:selected {color:#eb481e; border-bottom:2px solid #eb481e}
+QListWidget,QPlainTextEdit {border:1px solid #dbdde3; border-radius:9px; padding:7px}
+QListWidget::item {padding:5px}
+QListWidget::item:selected {background:#fff0ea; color:#191b23}
+QPushButton:focus {border:1px solid #ff633d}
 QLabel#muted {color:#636977;font-size:13px}
 QLabel#status {color:#217457; font-size:13px; font-weight:600}
-QPushButton {padding:6px 10px; background:#fff; border:1px solid #dfe1e6; border-radius:9px; font-weight:600}
+QPushButton {padding:6px 10px; background:#ffffff; border:1px solid #dfe1e6; border-radius:9px; font-weight:600}
 QPushButton:hover {background:#f0f2f5}
 QPushButton:disabled {color:#9599a4}
 QPushButton#flat {border:none; background:transparent; color:#535b6f}
@@ -39,17 +57,46 @@ QPushButton#run:hover {background:#cb3812}
 QPushButton#mic {border-radius:17px; border:1px solid #fa512a; padding:0; color:#e64012; font:16px 'Segoe MDL2 Assets'}
 QPushButton#mic:pressed {background:#ffded4}
 QPushButton#choice {background:transparent; border:none; color:#565d6b; padding:5px 8px}
-QPushButton#choice:checked {background:white; color:#191b23; border:1px solid #e8e9ec}
+QPushButton#choice:checked {background:#ffffff; color:#191b23; border:1px solid #e8e9ec}
 QFrame#panel, QTextBrowser {background:#f2f3f5; border:none; border-radius:11px}
-QTextBrowser {padding:9px; selection-background-color:#ffd4c6; selection-color:black}
-QLineEdit, QComboBox {background:white; padding:6px; border:1px solid #dbdde3; border-radius:7px}
+QTextBrowser {padding:13px;background:#ffffff; border:1px solid #e8e9ec; selection-background-color:#ffd4c6; selection-color:black}
+QLineEdit, QComboBox {background:#ffffff; padding:6px; border:1px solid #dbdde3; border-radius:7px}
 QLineEdit#ask {background:transparent; border:none; padding:4px; font-size:15px}
 QLineEdit:focus, QComboBox:focus {border-color:#ff633d}
 QPushButton#choice:disabled {color:#9a9da8}
 QMenu::item {padding:6px 18px}
 QMenu::item:selected, QComboBox QAbstractItemView::item:selected {background:#ffe6de; color:#191b23}
-QToolTip {background:white; color:#20242c; padding:5px}
+QComboBox::drop-down {border:0px; width:24px}
+QComboBox::down-arrow {width:0; height:0; border-left:5px solid transparent; border-right:5px solid transparent; border-top:6px solid #9599a4}
+QToolTip {background:#ffffff; color:#191b23; padding:5px}
 """
+
+
+def theme(choice):
+    dark = choice == "Dark" or choice == "System" and QApplication.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    style = STYLE
+    if dark:
+        for source, target in {
+            "#ffffff": "#24262e",
+            "#f7f8fb": "#191b20",
+            "#f2f3f5": "#30323c",
+            "#191b23": "#f7f8fa",
+            "#636977": "#b6bdcb",
+            "#535b6f": "#ccd1df",
+            "#565d6b": "#d1d3dc",
+            "#217457": "#71deb0",
+            "#e2f5eb": "#153d32",
+            "#fff0ea": "#432b24",
+            "#dbdde3": "#424653",
+            "#dfe1e6": "#414655",
+            "#f0f2f5": "#3a3c48",
+            "#f1f2f5": "#313544",
+            "#e8e9ec": "#41434c",
+            "#ffe6de": "#763d31",
+            "#e64012": "#ff7957",
+        }.items():
+            style = style.replace(source, target)
+    QApplication.instance().setStyleSheet(style)
 
 
 def drop(size):
@@ -117,26 +164,58 @@ def apps():
     return sorted(found, key=str.casefold)
 
 
+BINDINGS = {
+    "Ctrl + Space": (2, (17, 32)),
+    "Ctrl + Shift + Space": (6, (17, 16, 32)),
+    "Alt + Space": (1, (18, 32)),
+    "Ctrl + Alt + F": (3, (17, 18, 70)),
+}
+
+
+class Display(QComboBox):
+    def __init__(self):
+        super().__init__()
+        self.refresh()
+        QApplication.instance().screenAdded.connect(self.refresh)
+        QApplication.instance().screenRemoved.connect(self.refresh)
+
+    def refresh(self):
+        selected = self.currentData()
+        self.clear()
+        screens = [win32api.GetMonitorInfo(m[0]) for m in win32api.EnumDisplayMonitors()]
+        screens.sort(key=lambda m: (not m["Flags"] & 1, m["Monitor"][:2]))
+        for index, m in enumerate(screens, 1):
+            x, y, right, bottom = m["Monitor"]
+            label = "Primary" if m["Flags"] & 1 else f"Display {index}"
+            self.addItem(f"{label}  ·  {right - x} × {bottom - y}", f"{x},{y},{right - x},{bottom - y}")
+        if selected is not None:
+            self.setCurrentIndex(self.findData(selected))
+
+    def showPopup(self):
+        self.refresh()
+        super().showPopup()
+
+
 class Target(QComboBox):
     def __init__(self):
         super().__init__()
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.NoInsert)
-        self.lineEdit().setPlaceholderText("Primary screen  •  choose an app for Private")
+        self.lineEdit().setPlaceholderText("Choose an app for Private")
         self.setMinimumContentsLength(20)
         self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
 
     def showPopup(self):
         current = self.currentText()
         self.clear()
-        self.addItem("Primary screen", "")
+        self.addItem("Entire display", "")
         self.addItems(apps())
         self.setCurrentText(current)
         super().showPopup()
 
     def target(self):
         value = self.currentText().strip()
-        return "" if value == "Primary screen" else value.removesuffix(".exe")
+        return "" if value in ("Primary screen", "Entire display") else value.removesuffix(".exe")
 
 
 class Buddy(QLabel):
@@ -187,30 +266,51 @@ class Settings(QDialog):
         self.setWindowTitle("Freefall settings")
         self.setMinimumWidth(490)
         self.store = storage
-        form = QFormLayout(self)
-        form.setSpacing(12)
-        form.addRow(note("Models and voice", "brand"))
+        self.library = parent.library
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(19, 15, 19, 16)
+        self.tabs = QTabWidget()
+        layout.addWidget(self.tabs)
+
+        def tab(title):
+            page = QWidget()
+            self.tabs.addTab(page, title)
+            form = QFormLayout(page)
+            form.setContentsMargins(15, 16, 15, 16)
+            form.setSpacing(12)
+            return form
+
+        form = tab("Models")
+        form.addRow(note("Choose a planner", "brand"))
         self.fields = {}
-        for key, title, choices in (
-            ("model", "Planner", MODELS),
-            ("decision", "Safety decisions", ["local", "openai:gpt-6-luna"]),
-            ("speech", "Push to talk", SPEECH),
-            ("live", "Live voice", LIVE),
-        ):
+        self.toggles = {}
+
+        def select(key, title, choices):
             field = QComboBox()
             field.setEditable(key == "model")
             field.addItems(choices)
-            field.setCurrentText(storage.value(key, choices[0]))
+            value = storage.value(key, choices[0])
+            if key == "microphone" and value and value not in choices:
+                field.addItem(value)
+            field.setCurrentText(value or choices[0])
             form.addRow(title, field)
             self.fields[key] = field
+            return field
+
+        def toggle(key, title, default=False):
+            box = QCheckBox(title)
+            box.setChecked(storage.value(key, default, type=bool))
+            self.toggles[key] = box
+            form.addRow(box)
+            return box
+
+        select("model", "Planner", MODELS)
+        select("decision", "Safety decisions", ["local", "openai:gpt-6-luna"])
         form.addRow(
             note(
-                "Edit the planner’s model ID to match your account. Local Whisper uses port 8178. Cloud speech sends your recording to the selected provider."
+                "Choose a preset or edit the model ID. For ChatGPT, install Codex from the Microsoft Store and sign in there. Local planners require a running vision model."
             )
         )
-        self.shortcut = QCheckBox("Enable global Ctrl + Space for push to talk")
-        self.shortcut.setChecked(storage.value("hotkey", False, type=bool))
-        form.addRow(self.shortcut)
         form.addRow(note("Windows Credential Manager", "brand"))
         self.vendor = QComboBox()
         self.vendor.addItems(sorted(VENDORS.intersection(DEFAULT_KEY_ENVS)))
@@ -226,10 +326,125 @@ class Settings(QDialog):
         row.addWidget(button("Save key", self.save_key, "normal"))
         row.addWidget(button("Remove key", self.remove))
         form.addRow(row)
+        form = tab("Voice")
+        form.addRow(note("Speech and playback", "brand"))
+        select("speech", "Hold to talk", SPEECH)
+        select("live", "Live voice", LIVE)
+        devices = ["System default"]
+        try:
+            import sounddevice as sd
+
+            devices.extend(input_devices(sd))
+        except Exception:
+            pass
+        mic = select("microphone", "Microphone", devices)
+        mic.setMinimumContentsLength(18)
+        mic.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.language = QLineEdit(storage.value("language", ""))
+        self.language.setPlaceholderText("Auto detect • en, fr, de…")
+        form.addRow("Language", self.language)
+        toggle("speak", "Read planner replies aloud with Windows")
+        toggle("autorun", "Submit dictation as soon as I release the shortcut")
+        form.addRow(
+            note(
+                "Windows offline uses an installed speech language. Cloud dictation sends audio to the chosen service. Local Whisper uses port 8178. Live voice detects language automatically."
+            )
+        )
+        form.addRow(
+            button("Microphone privacy settings", lambda: os.startfile("ms-settings:privacy-microphone"), "normal")
+        )
+        form = tab("Personalize")
+        form.addRow(note("Desktop preferences", "brand"))
+        select("theme", "Appearance", ["System", "Light", "Dark"])
+        toggle("hotkey", "Enable global push to talk")
+        select("binding", "Shortcut", list(BINDINGS))
+        toggle("draw", "Show Guide annotations and answer cards", True)
+        toggle("buddy", "Show the companion at action targets", True)
+        toggle("drive", "Allow Drive after confirming each task")
+        self.keep = QCheckBox("Remember my last 50 tasks on this PC")
+        self.keep.setChecked(self.library.remember)
+        form.addRow(self.keep)
+        form.addRow(
+            note(
+                "Saved history includes prompts and activity. Turning this off removes the saved history on disk. Clear the current session from History."
+            )
+        )
+        form = tab("Memory")
+        form.addRow(note("Notes for the planner", "brand"))
+        self.notes = dict(self.library.notes)
+        self.scope = QComboBox()
+        self.scope.addItem("Every real task", "*")
+        for name in sorted(set(apps()) | set(self.notes) - {"*"}, key=str.casefold):
+            if self.scope.findData(name.casefold()) < 0:
+                self.scope.addItem(name, name.casefold())
+        form.addRow("Use for", self.scope)
+        self.editor = QPlainTextEdit()
+        self.editor.setPlaceholderText("Example • Prefer keyboard shortcuts and respond in French.")
+        self.editor.setPlainText(self.notes.get("*", ""))
+        self.editor.textChanged.connect(self.change_note)
+        self.scope.currentIndexChanged.connect(
+            lambda: self.editor.setPlainText(self.notes.get(self.scope.currentData(), ""))
+        )
+        form.addRow(self.editor)
+        form.addRow(
+            note(
+                "Up to 990 characters per note. Notes are encrypted locally and sent to the planner when the scope matches. App notes only apply to a private target. Leave blank to delete."
+            )
+        )
+        form = tab("Setup")
+        form.addRow(note("Welcome to Freefall", "brand"))
+        for title, body in (
+            (
+                "1   Try it offline",
+                "Save with fake:demo selected. Try demo uses a sample screen and never sends input.",
+            ),
+            ("2   Connect a model", "Choose a planner and add its key in Models. Start with Dry-run, then try Guide."),
+            (
+                "3   Share only what you need",
+                "Choose a single visible app for Private. Background requires one. Hide private content before approving a screen.",
+            ),
+            (
+                "4   Stay in control",
+                "Press Esc twice to stop. Drive uses your real pointer. Close hides Freefall in the tray.",
+            ),
+        ):
+            form.addRow(note(title, "heading"))
+            form.addRow(note(body))
+        form.addRow(button("Check this PC", self.diagnostics, "normal"))
         actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         actions.accepted.connect(self.save)
         actions.rejected.connect(self.reject)
-        form.addRow(actions)
+        layout.addWidget(actions)
+        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(self.winId()), 0x11)
+
+    def diagnostics(self):
+        from engine import worker_path
+
+        from freefall.providers._store import store_codex
+
+        try:
+            import sounddevice as sd
+
+            audio = len(input_devices(sd))
+        except Exception:
+            audio = "Unavailable"
+        checks = {
+            "Windows worker": worker_path().is_file(),
+            "Speech helper": worker_path().with_name("FreefallSpeech.exe").is_file(),
+            "Codex Store package": bool(store_codex()),
+            "Local library": not self.library.unavailable,
+        }
+        details = [f"{name}    {'Ready' if state else 'Unavailable'}" for name, state in checks.items()]
+        details.extend([f"Displays    {len(QApplication.screens())}", f"Microphone inputs    {audio}"])
+        QMessageBox.information(self, "Freefall • This PC", "\n".join(details))
+
+    def change_note(self):
+        scope = self.scope.currentData()
+        value = self.editor.toPlainText().strip()
+        if value:
+            self.notes[scope] = value
+        else:
+            self.notes.pop(scope, None)
 
     def check(self):
         self.secret.clear()
@@ -265,6 +480,12 @@ class Settings(QDialog):
 
     def save(self):
         try:
+            import re
+
+            if any(len(v) > 990 for v in self.notes.values()):
+                raise ValueError("Shorten the notes to 990 characters each.")
+            if not re.fullmatch("[a-zA-Z]{2}|", self.language.text().strip()):
+                raise ValueError("Enter a two-letter language code, or leave it blank.")
             Request("Check", self.fields["model"].currentText().strip()).validate()
         except ValueError as exc:
             QMessageBox.warning(self, "Freefall", str(exc))
@@ -272,5 +493,16 @@ class Settings(QDialog):
         if self.save_key():
             for key, field in self.fields.items():
                 self.store.setValue(key, field.currentText().strip())
-            self.store.setValue("hotkey", self.shortcut.isChecked())
+            self.store.setValue("language", self.language.text().strip().lower())
+            for key, box in self.toggles.items():
+                self.store.setValue(key, box.isChecked())
+            if self.library.notes != self.notes or self.keep.isChecked() != self.library.remember:
+                old = self.library.notes, self.library.remember
+                self.library.notes, self.library.remember = self.notes, self.keep.isChecked()
+                try:
+                    self.library.save()
+                except Exception:
+                    self.library.notes, self.library.remember = old
+                    QMessageBox.warning(self, "Freefall", "Could not update the encrypted library.")
+                    return
             self.accept()

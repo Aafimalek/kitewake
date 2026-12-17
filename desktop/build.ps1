@@ -1,4 +1,4 @@
-param([string]$Version = '0.3.1', [switch]$PortableOnly)
+param([string]$Version = '0.4.0', [switch]$PortableOnly)
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot '..')
 function Invoke-BuildStep {
@@ -12,20 +12,20 @@ Invoke-BuildStep cargo build --locked --manifest-path clients/Cargo.toml -p free
 & "$PSScriptRoot\compile-speech.ps1"
 New-Item -ItemType Directory -Force build | Out-Null
 Invoke-BuildStep $python -c "import sys;sys.path.insert(0,'desktop');from widgets import icon;from PySide6.QtWidgets import QApplication;app=QApplication([]);assert icon().pixmap(128,128).save('build/Freefall.ico')"
-Invoke-BuildStep $python -m PyInstaller --noconfirm --windowed --onedir --name Freefall --specpath build `
+Invoke-BuildStep $python -m PyInstaller --noconfirm --windowed --onedir --distpath "$PWD\dist\$Version" --name Freefall --specpath build `
     --icon "$PWD\build\Freefall.ico" --collect-submodules freefall.providers --collect-submodules freefall.live `
     --collect-submodules freefall.decide --collect-data freefall --collect-data _sounddevice_data `
     --add-binary "$PWD\clients\target\release\freefall-worker.exe;." `
     --add-binary "$PWD\clients\target\release\FreefallSpeech.exe;." desktop/main.py
-$stage = "$PWD\dist\Freefall"
+$stage = "$PWD\dist\$Version\Freefall"
 Copy-Item LICENSE "$stage\LICENSE.txt"
 Copy-Item desktop/licenses $stage -Recurse -Force
-Invoke-BuildStep $python desktop/notices.py
+Invoke-BuildStep $python desktop/notices.py $stage
 $test = Start-Process "$stage\Freefall.exe" -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
 if (!$test.WaitForExit(45000)) { $test.Kill(); throw 'Frozen demo timeout' }
 if ($test.ExitCode) { throw "Frozen demo failed ($($test.ExitCode))" }
 $base = "$PWD\dist\Freefall-Desktop-$Version-x64"
-Invoke-BuildStep tar.exe -a -cf "$base.zip" -C dist Freefall
+Invoke-BuildStep tar.exe -a -cf "$base.zip" -C "dist/$Version" Freefall
 if (!$PortableOnly) {
     $wix = "$PWD\.tools\wix\wix.exe"
     if (!(Test-Path $wix)) { Invoke-BuildStep dotnet tool install wix --tool-path .tools/wix --version 5.0.2 }
