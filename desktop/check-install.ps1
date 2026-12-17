@@ -1,6 +1,8 @@
 # Run on a clean Windows account. Only packages installed by this check may be removed.
-param([string]$Version = '0.5.0', [switch]$Upgrade)
+param([string]$Version, [switch]$Upgrade)
 $ErrorActionPreference = 'Stop'
+if (!$Version) { $Version = & "$PSScriptRoot\..\.venv\Scripts\python.exe" "$PSScriptRoot\identity.py" }
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Missing Kitewake release version" }
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $family = '{984766B9-87FA-46E2-BCEF-C607EE1FA670}'
 $programs = [Environment]::GetFolderPath('Programs')
