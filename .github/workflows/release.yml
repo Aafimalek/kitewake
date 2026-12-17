@@ -34,6 +34,7 @@ jobs:
   # the tag's version while the app and the brain report the old one, and the
   # Mac updater keeps offering the release it is already running.
   version:
+    if: github.repository == 'walidboulanouar/freefall'
     name: version
     runs-on: ubuntu-latest
     timeout-minutes: 5

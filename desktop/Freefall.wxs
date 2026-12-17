@@ -1,0 +1,27 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Freefall Desktop" Manufacturer="Freefall Windows contributors"
+           Version="$(var.Version)" UpgradeCode="984766B9-87FA-46E2-BCEF-C607EE1FA670"
+           Scope="perUser" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer Freefall Desktop is installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="Freefall.ico" SourceFile="$(var.Stage)\Freefall.exe" />
+    <Property Id="ARPPRODUCTICON" Value="Freefall.ico" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="FreefallDesktop" />
+    </StandardDirectory>
+    <ComponentGroup Id="App" Directory="INSTALLFOLDER">
+      <Files Include="$(var.Stage)\**" />
+    </ComponentGroup>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="Start" Guid="9B943C07-64F3-44D9-924F-38499534AB26">
+        <Shortcut Id="StartMenu" Name="Freefall Desktop" Target="[INSTALLFOLDER]Freefall.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="Freefall.ico" />
+        <RegistryValue Root="HKCU" Key="Software\FreefallWindows" Name="Start" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Desktop">
+      <ComponentGroupRef Id="App" />
+      <ComponentRef Id="Start" />
+    </Feature>
+  </Package>
+</Wix>

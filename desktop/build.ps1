@@ -1,0 +1,36 @@
+param([string]$Version = '0.3.1', [switch]$PortableOnly)
+$ErrorActionPreference = "Stop"
+Set-Location (Join-Path $PSScriptRoot '..')
+function Invoke-BuildStep {
+    $program, $parameters = $args
+    $parameters = @($parameters)
+    & $program @parameters
+    if ($LASTEXITCODE) { throw "$program failed with $LASTEXITCODE" }
+}
+$python = "$PWD\.venv\Scripts\python.exe"
+Invoke-BuildStep cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-worker --release
+& "$PSScriptRoot\compile-speech.ps1"
+New-Item -ItemType Directory -Force build | Out-Null
+Invoke-BuildStep $python -c "import sys;sys.path.insert(0,'desktop');from widgets import icon;from PySide6.QtWidgets import QApplication;app=QApplication([]);assert icon().pixmap(128,128).save('build/Freefall.ico')"
+Invoke-BuildStep $python -m PyInstaller --noconfirm --windowed --onedir --name Freefall --specpath build `
+    --icon "$PWD\build\Freefall.ico" --collect-submodules freefall.providers --collect-submodules freefall.live `
+    --collect-submodules freefall.decide --collect-data freefall --collect-data _sounddevice_data `
+    --add-binary "$PWD\clients\target\release\freefall-worker.exe;." `
+    --add-binary "$PWD\clients\target\release\FreefallSpeech.exe;." desktop/main.py
+$stage = "$PWD\dist\Freefall"
+Copy-Item LICENSE "$stage\LICENSE.txt"
+Copy-Item desktop/licenses $stage -Recurse -Force
+Invoke-BuildStep $python desktop/notices.py
+$test = Start-Process "$stage\Freefall.exe" -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
+if (!$test.WaitForExit(45000)) { $test.Kill(); throw 'Frozen demo timeout' }
+if ($test.ExitCode) { throw "Frozen demo failed ($($test.ExitCode))" }
+$base = "$PWD\dist\Freefall-Desktop-$Version-x64"
+Invoke-BuildStep tar.exe -a -cf "$base.zip" -C dist Freefall
+if (!$PortableOnly) {
+    $wix = "$PWD\.tools\wix\wix.exe"
+    if (!(Test-Path $wix)) { Invoke-BuildStep dotnet tool install wix --tool-path .tools/wix --version 5.0.2 }
+    Invoke-BuildStep $wix build desktop/Freefall.wxs -arch x64 -d "Stage=$stage" -d "Version=$Version" -o "$base.msi" -pdbtype none
+}
+Get-ChildItem "$base.*" | Get-FileHash | ForEach-Object {
+    $_.Hash.ToLowerInvariant() + "  " + (Split-Path $_.Path -Leaf)
+} | Set-Content -Encoding ascii dist/SHA256SUMS.txt

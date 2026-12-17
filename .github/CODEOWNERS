@@ -1,3 +1,2 @@
-# Every change is reviewed by the maintainer. The public export writes this
-# file for the public repo's owner.
-* @walidboulanouar
+# Assign a Windows maintainer after choosing the hosting organization.
+# Keep the desktop, native client, CI and safety changes under maintainer review.

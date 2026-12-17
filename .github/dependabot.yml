@@ -15,7 +15,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: pip
-    directories: ["/", "/scripts/ci"]
+    directories: ["/", "/scripts/ci", "/desktop"]
     schedule:
       interval: weekly
       day: monday

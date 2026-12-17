@@ -61,6 +61,11 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// Called only from a consented, full-screen Drive session. The backend
+    /// chooses known applications. Never interpret a model string as a path.
+    fn open_app(&self, _name: &str) -> Result<(), String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.

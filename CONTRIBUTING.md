@@ -1,113 +1,47 @@
-# Contributing
+# Contributing to Freefall Desktop
 
-Thanks for helping. A few rules keep this project safe to run on people's machines.
+Use this guide for the Windows fork. [Upstream's guide](UPSTREAM-CONTRIBUTING.md) covers the original project and other platforms. Changes here are contributed under the [MIT license](LICENSE). Retain attribution, describe reused work, and only submit material you have permission to redistribute.
 
-## Setup
+## Before coding
 
-```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
-.venv/bin/python -m pytest
-```
+Search issues for the same behavior. File a minimal reproduction with your Windows build, CPU architecture, display scale, mode and capture scope. For design changes, new dependencies, network services or new permissions, open a proposal first. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Never post keys, customer content, desktop recordings, window lists or raw logs. Discuss the code respectfully. Maintainers may close abusive or unsafe submissions.
 
-### Windows development
+## Run from source
 
-From the checkout in PowerShell:
+Install the prerequisites in [README](README.md#build-locally) and create the virtual environment there. Use a topic branch from main. From the repository root in PowerShell run
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest
+cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-worker
+.\desktop\compile-speech.ps1
+.venv\Scripts\python desktop\main.py
 ```
 
-Keep Win32 calls behind platform checks. Test event encoding with a fake dispatcher, use synthetic frames, and bind local test servers to loopback only. The Swift app builds on macOS only.
+The PySide6 panel owns a worker thread for each request. `desktop/engine.py` hosts the existing Python `Session`. The native worker in `clients/windows/src/bin/freefall-worker.rs` uses the shared Rust client and Windows backends. It opens no server. Commands arrive as newline-delimited JSON through stdin. Each stdout packet has a type byte (J for JSON, B for media), a little-endian 32-bit size and a payload. A closed pipe stops the worker. Confirmations resolve a single pending request in the brain, never a session-wide approval.
 
-## The merge gate: `make ci`
+## Required checks
 
-Nothing merges unless `make ci` passes. CI runs the same targets, one job per
-part, on every pull request (macOS and Linux; Windows runs the same pytest and
-cargo commands). It stops at the first problem:
+```powershell
+.venv\Scripts\python -m pytest desktop
+.venv\Scripts\python -m pytest tests
+.venv\Scripts\python desktop\main.py --self-test
+cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-windows --lib
+cargo fmt --manifest-path clients/Cargo.toml --all -- --check
+uvx ruff@0.17.6 check desktop
+uvx ruff@0.17.6 format --check desktop
+.venv\Scripts\python scripts\ci\gate.py workflows
+```
 
-| Part | Target | What it checks |
-| --- | --- | --- |
-| Lint | `make ci-lint` | `ruff check`, `ruff format --check`, `cargo fmt --check`; mypy prints its error count (report only for now) |
-| Schema | `make ci-schema` | the protocol schema is valid, its examples validate, the brain's frames match it |
-| Python | `make ci-python` | every test, with line coverage at or above the floor in the Makefile (macOS) |
-| Rust | `make ci-rust` | `cargo clippy -D warnings` (also for the Windows backends), every client test |
-| Swift | `make ci-swift` | `swift build` and `swift test` (macOS only) |
-| Security | `make ci-security` | gitleaks on the full history; pip-audit on every pin and lock; cargo-deny (advisories, licenses, crates.io only); actionlint, zizmor and the workflow policy; the leak scan |
+The Windows desktop workflow builds a disposable fixture window and runs the opt-in test in `desktop/test_fixture.py`. It uses a scripted model and checks the consent dialog's process, mode, provider and unique target before simulating Yes. Only set `FREEFALL_DESKTOP_FIXTURE=1` on an isolated test desktop.
 
-`make fmt` formats Python and Rust and applies the safe lint fixes. The tools
-are pinned and checksum-verified into `.tools/` by `scripts/ci/tools.sh`
-(`make tools`); Rust is the pinned toolchain from rustup (`rustup toolchain
-install 1.98.1 --component clippy,rustfmt` and `rustup target add
-x86_64-pc-windows-msvc --toolchain 1.98.1`).
+Use mock providers and fixture frames for automated regressions. The default suite must never require real credentials, act on the developer's apps, or send screen or audio data to providers. For native changes, run the opt-in `e2e_windows` tests in the existing CI job or on a disposable Windows desktop. Those tests capture and inject real input. Never enable them on a desktop someone is using. Run each case in a separate process as in `.github/workflows/ci.yml`.
 
-Run `make tools` to install the full set. Individual CI targets install only
-their required binaries and share the same pinned Python tools environment
-when needed. The standalone `make ci-leaks` and `make ci-conflicts` scans
-use an existing project interpreter or Python 3.11+ on the path.
-`make ci-workflows` checks the tool selection. To run just that check
-offline, use `sh scripts/ci/test_tools.sh`.
+For UI changes check 100%, 150% and 200% scaling, keyboard navigation, small screens and mixed-DPI displays. Check cancellation during planning, typing, permission prompts and microphone use. Check an unplugged mic, a closed target and missing keys. Record which cases and devices you actually tested.
 
-Workflow policy (checked by `make ci-workflows`): no `pull_request_target`,
-every action pinned by full commit SHA, a read-only token by default, a
-timeout on every job, no `continue-on-error`. A test that cannot pass on
-Windows yet is skipped by name in `tests/conftest.py` with its reason and
-issue, never the whole job.
+## Review and releases
 
-
-## How we review contributions
-
-Freefall can see your screen and act in your apps, and many people send
-changes, so every change goes through the same steps:
-
-- **Read by the maintainer.** Every change is reviewed by the maintainer
-  before it lands (`.github/CODEOWNERS`).
-- **Outside pull requests are ported, not merged as they are** (since 15
-  December 2026; the first 16 were merged directly). When we take a change
-  from an outside pull request, we write it into our own tree with its
-  tests, name the pull request in the commit and add its author as a
-  co-author (`Co-authored-by`), so you keep the credit.
-- **The merge gate.** `make ci` must pass: lint, every test (offline, no
-  real screen or input), and the security checks above (secret scan on the
-  full history, known-vulnerability audit of every pinned dependency,
-  license and source checks, workflow policy).
-- **The safety gate holds.** It asks before sending a
-  message or email, deleting, purchases and payments, and entering
-  credentials. No answer within 60 s means no, a client with no screen
-  answers no unless told otherwise, and Space or Return asks when Freefall
-  cannot tell what it would press. Quitting an app or closing a window or
-  tab asks even with confirmations off. Details: [SECURITY.md](SECURITY.md).
-
-## Rules
-
-1. **Tests stay offline.** No network, no real screen injection. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.
-2. **Dry-run stays the default.** Anything that injects input must go through `act/executor.py`, the safety gate and the kill switch.
-3. **No vendor SDKs.** Provider adapters use httpx directly and follow `providers/base.py` (`create(model, config)`, set `self.timing`, never put keys in errors).
-4. **No remote telemetry or analytics,** ever. Local JSONL only.
-5. **Pin exact versions** for any new dependency and explain why it is needed.
-6. **No secrets in code, tests, fixtures or git history.**
-
-## Adding a provider
-
-1. Add `src/freefall/providers/<vendor>.py` with `create(model, config) -> Provider`.
-2. Register the vendor alias in `providers/__init__.py` (`VENDORS`).
-3. Add a key env var default in `config.py` (`DEFAULT_KEY_ENVS`) and a base URL if needed.
-4. Add a mocked streaming test in `tests/test_providers.py`.
-
-## Adding a decider
-
-Implement `decide/base.py`'s `Decider` protocol in `decide/<name>.py` with `create(spec_rest, config)`, register it in `decide/__init__.py`, and test it with a mocked transport.
-
-## Windows and Linux clients
-
-The Windows and Linux clients are Rust, in `clients/` (shared core plus one
-crate per OS); every test runs on any OS with fake backends:
-`make test-clients`. The wire protocol is `protocol/freefall-protocol.v1.json`;
-change it first, then the brain and the clients (`make test-protocol`). Layout,
-technology choice and the first tasks per OS: `clients/MONOREPO.md`.
-
-## Style
-
-Python 3.11+, type hints, small modules, plain docstrings that say why. Run `make ci` before sending a change.
+- Keep each pull request focused and include the problem, user-visible effect, tests and remaining limitations. Add a failing regression before a bug fix. Update docs with behavior changes.
+- Default to Dry-run. Keep demo data synthetic. Never silently broaden a private capture, bypass the safety gate, weaken Esc/takeover, or treat timeout or dismissal as approval. Avoid shell-based launchers. Do not log prompts, credentials, frames, recordings or element values.
+- Pin dependencies, include license notices, explain why the dependency is needed, and review lockfile changes. Keep workflow tokens read-only and pin third-party actions by full SHA.
+- Require a maintainer review and passing checks before merging. Request independent review of changes to permissions, input, storage, updates, workflows or network destinations. Resolve review comments, then squash with a descriptive subject and preserve co-author credit.
+- Repository administrators should configure protected main, required Windows desktop and upstream CI checks, private vulnerability reporting and actual maintainer handles in CODEOWNERS when publishing. These settings require a hosted repository.
+- Bump the desktop version in the build and installer tests together. Run `.\desktop\build.ps1` and `.\desktop\check-install.ps1` on a clean Windows account. The latter installs and removes the MSI. Inspect notices, verify the ZIP on a clean machine and disclose signature status. Desktop CI builds artifacts for review. It does not publish releases. Keep upstream's version and installer identity separate.

@@ -275,7 +275,45 @@ impl WinInput {
     }
 }
 
+fn system_app(name: &str) -> Option<&'static str> {
+    match name {
+        "notepad" => Some("notepad.exe"),
+        "calculator" | "calc" => Some("calc.exe"),
+        "paint" | "mspaint" => Some("mspaint.exe"),
+        "file explorer" | "explorer" => Some("explorer.exe"),
+        "snipping tool" | "snippingtool" => Some("SnippingTool.exe"),
+        _ => None,
+    }
+}
+
 impl Input for WinInput {
+    fn open_app(&self, name: &str) -> Result<(), String> {
+        let executable = system_app(name).ok_or("bad_command: use the Windows Start menu for this app")?;
+        // The OS directory comes from Windows, never PATH or the current folder.
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetWindowsDirectoryW(buf: *mut u16, len: u32) -> u32;
+        }
+        let mut buf = [0u16; 32768];
+        // SAFETY: the writable slice spans exactly the advertised length.
+        let len = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if len == 0 || len >= buf.len() {
+            return Err("Windows folder unavailable".into());
+        }
+        let mut dir = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+        if executable != "explorer.exe" {
+            dir.push("System32");
+        }
+        std::process::Command::new(dir.join(executable))
+            .current_dir(dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| "Could not start this Windows app".into())
+    }
+
     fn name(&self) -> &'static str {
         "win32"
     }
@@ -323,5 +361,13 @@ impl WinInput {
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
         Ok(names)
+    }
+}
+
+#[test]
+fn open_only_accepts_known_application_names() {
+    assert_eq!(system_app("notepad"), Some("notepad.exe"));
+    for invalid in [r"C:\notepad", "cmd", "notepad /x", "calc & dir", "https://example.com"] {
+        assert_eq!(system_app(invalid), None);
     }
 }

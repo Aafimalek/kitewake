@@ -1,0 +1,78 @@
+"""Smoke tests for the Windows adapters without cloud keys or a microphone."""
+
+import asyncio
+import os
+import uuid
+
+import pytest
+from engine import SPEECH, Request, credential, worker_path
+
+
+@pytest.mark.skipif(os.getenv("FREEFALL_DESKTOP_FIXTURE") != "1", reason="writes a temporary Windows credential")
+def test_credential_round_trip():
+    vendor = "test-" + uuid.uuid4().hex
+    assert not credential(vendor)
+    try:
+        credential(vendor, "test-value")
+        assert credential(vendor) == "test-value"
+    finally:
+        credential(vendor, "")
+    assert not credential(vendor)
+
+
+def test_dictation_uses_default_device_rate(monkeypatch):
+    import sounddevice
+    from main import Job
+
+    job = Job(Request("test"), SPEECH[1])
+
+    class Microphone:
+        def __init__(self, samplerate, channels, dtype, blocksize, callback):
+            assert samplerate == 48000 and channels == 1 and dtype == "int16"
+            self.callback = callback
+
+        def __enter__(self):
+            self.callback(bytes(48000), 24000, 0, None)
+            job.release.set()
+
+        def __exit__(self, *args):
+            return False
+
+    class Stub:
+        async def transcribe(self, pcm, rate):
+            assert rate == 24000 and len(pcm) == 24000
+            return "Open Calculator"
+
+    monkeypatch.setattr(sounddevice, "query_devices", lambda kind: {"default_samplerate": 48000})
+    monkeypatch.setattr(sounddevice, "RawInputStream", Microphone)
+    monkeypatch.setattr("main.make_stt", lambda *args: Stub())
+    events = []
+    job.event.connect(lambda *args: events.append(args))
+    asyncio.run(job.record())
+    assert events[-1] == ("transcript", "Open Calculator")
+
+
+@pytest.mark.skipif(not worker_path().exists(), reason="build the worker before testing the UI")
+def test_panel_completes_demo_and_recovers():
+    from main import Panel
+    from PySide6.QtCore import QEventLoop, QTimer
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    panel = Panel(testing=True)
+    assert not panel.group.buttons()[-1].isEnabled()
+    panel.run.click()
+    assert not panel.run.isEnabled()
+    loop = QEventLoop()
+    panel.job.finished.connect(loop.quit)
+    QTimer.singleShot(20000, loop.quit)
+    loop.exec()
+    if panel.job:
+        panel.cancel()
+        panel.job.wait(25000)
+        pytest.fail("demo did not finish")
+    assert panel.history[0][1] == "Done"
+    assert panel.run.isEnabled()
+    assert "click 640" in panel.log.toPlainText()
+    panel.deleteLater()

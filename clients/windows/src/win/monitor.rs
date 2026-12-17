@@ -34,6 +34,12 @@ fn now() -> f64 {
 /// events still go to the session, which decides Esc twice or a takeover.
 static USER_INPUT: AtomicU64 = AtomicU64::new(0);
 
+/// The desktop closed its pipe. Use the same fail-closed path as losing
+/// the hooks so even a long Drive typing operation stops between characters.
+pub fn disconnected() {
+    LOST.store(true, Ordering::SeqCst);
+}
+
 /// The user-input count; `u64::MAX` once the hooks are lost (Esc twice can
 /// no longer be seen, so typing stops).
 pub fn user_input_count() -> u64 {
