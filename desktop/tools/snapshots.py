@@ -2,11 +2,13 @@
 
     python desktop/tools/snapshots.py OUT [BASELINE]
 
-Each window is drawn in Light and Dark, with the demo planner and with a configured one. With
-BASELINE, every image is compared pixel by pixel with the file of the same name there, and the
-exit code is 1 on any difference. Run it before and after a refactor that should not change pixels.
+Each window is drawn in Light and Dark, with the demo planner and with a configured one, and the
+panel once more with the offer for a planner whose key is missing. With BASELINE, every image is
+compared pixel by pixel with the file of the same name there, and the exit code is 1 on any
+difference. Run it before and after a refactor that should not change pixels.
 
-Nothing reads or writes the real registry, library, credentials, windows, displays or microphones.
+Nothing reads or writes the real registry, library, credentials, key variables, windows, displays or
+microphones, and nothing asks Codex or Ollama. This PC is signed in to ChatGPT in Codex and has no keys.
 """
 
 import os
@@ -20,6 +22,7 @@ SCENARIOS = [(theme, model) for theme in ("Light", "Dark") for model in ("", "ol
 
 def isolate(scratch):
     """Replace every outside source the panel reads with a fixed one."""
+    import choice
     import pywintypes
     import sounddevice
     import win32api
@@ -27,10 +30,17 @@ def isolate(scratch):
     import win32gui
     from PySide6 import QtCore
 
+    from freefall.config import DEFAULT_KEY_ENVS
+
     def no_credential(*args):
         raise pywintypes.error(1168, "CredRead", "Element not found.")
 
     win32cred.CredRead = no_credential
+    keys = [name for names in DEFAULT_KEY_ENVS.values() for name in names]
+    for name in keys + [name for name in os.environ if name.startswith("FREEFALL_") and name.endswith("_BASE_URL")]:
+        os.environ.pop(name, None)
+    choice.chatgpt_signed_in = lambda: True
+    choice.ollama_models = lambda: []
     win32gui.EnumWindows = lambda callback, extra: None
     sounddevice.query_devices = lambda *args, **kwargs: []
     win32api.EnumDisplayMonitors = lambda *args: [(1, None, (0, 0, 1920, 1080))]
@@ -99,6 +109,24 @@ def render(out):
 
             QTimer.singleShot(0, window)
             next(b for b in panel.findChildren(QPushButton) if b.text() == title).click()
+        panel.hide()
+        panel.deleteLater()
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+    for theme in ("Light", "Dark"):
+        store = prefs()
+        store.clear()
+        store.setValue("theme", theme)
+        store.setValue("model", "openai:gpt-6-luna")  # chosen, with no key saved
+        store.sync()
+        panel = Panel()
+        panel.show()
+        done = []
+        panel.first_model_done.connect(lambda done=done: done.append(True))
+        panel.pick_first_model()
+        while not done:
+            app.processEvents()
+        app.processEvents()
+        panel.grab().save(str(out / f"panel-{theme.lower()}-offer.png"))
         panel.hide()
         panel.deleteLater()
         app.sendPostedEvents(None, QEvent.DeferredDelete)
