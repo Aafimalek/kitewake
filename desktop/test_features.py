@@ -7,7 +7,6 @@ import sys
 import pytest
 from engine import Desktop, Request
 from library import Library
-from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 
@@ -91,16 +90,15 @@ def test_setup_scope_and_theme(app, tmp_path):
     from widgets import Settings, theme
 
     panel = Panel(testing=True)
-    panel.store = QSettings(str(tmp_path / "test.ini"), QSettings.IniFormat)
     panel.library.path = tmp_path / "library"
-    dlg = Settings(panel, panel.store)
+    dlg = Settings(panel, panel.prefs)
     assert dlg.tabs.count() == 5
     dlg.editor.setPlainText("Hello")
     dlg.fields["model"].setCurrentText("ollama:test")
     dlg.fields["theme"].setCurrentText("Dark")
     dlg.save()
     assert panel.library.memory("") == "Hello"
-    assert panel.store.value("model") == "ollama:test"
+    assert panel.prefs["model"] == "ollama:test"
     theme("Dark")
     assert not panel.grab().isNull()
     panel.planner = "ollama:test"
@@ -435,13 +433,14 @@ def test_running_copy_comes_forward_when_launched_again(app, launch):
 
 def test_product_name_and_attribution(app):
     from main import Panel
+    from prefs import saved
     from PySide6.QtWidgets import QLabel
 
     panel = Panel(testing=True)
     try:
         assert panel.windowTitle() == panel.tray.toolTip() == "Kitewake"
         assert "About Kitewake" in [a.text() for a in panel.menu.actions()]
-        assert panel.store.organizationName() == "FreefallWindows"
+        assert saved().store.organizationName() == "FreefallWindows"
         about = panel.about_dialog()
         words = " ".join(label.text() for label in about.findChildren(QLabel))
         assert "Freefall contributors" in words

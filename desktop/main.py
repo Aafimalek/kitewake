@@ -15,11 +15,12 @@ from datetime import datetime
 import pywintypes
 import win32con
 import win32file
-from engine import DEMO, LIVE, SPEECH, Config, Desktop, Request, keys, worker_path
+from engine import DEMO, SPEECH, Config, Desktop, Request, keys, worker_path
 from identity import VERSION
 from ink import Ink
 from library import Library
-from PySide6.QtCore import QEvent, QSettings, Qt, QThread, QTimer, Signal
+from prefs import saved, scratch
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (
@@ -181,7 +182,7 @@ class Panel(QWidget):
         self.ink = Ink()
         self.speaker = None
         self.setObjectName("home")
-        self.store = QSettings("FreefallWindows", "Desktop")
+        self.prefs = scratch() if testing else saved()
         self.buddy = Buddy()
         self.setWindowTitle("Kitewake")
         self.setMinimumWidth(415)
@@ -389,16 +390,16 @@ class Panel(QWidget):
         server.listen(name)
 
     def load(self):
-        theme("Light" if self.testing else self.store.value("theme", "System"))
-        self.planner = DEMO if self.testing else self.store.value("model", DEMO)
-        self.speech = SPEECH[0] if self.planner == DEMO else self.store.value("speech", SPEECH[0])
-        self.decision = self.store.value("decision", "local")
+        theme(self.prefs["theme"])
+        self.planner = DEMO if self.testing else self.prefs["model"]
+        self.speech = SPEECH[0] if self.planner == DEMO else self.prefs["speech"]
+        self.decision = self.prefs["decision"]
         if self.registered:
             ctypes.windll.user32.UnregisterHotKey(ctypes.c_void_p(self.winId()), 1)
             self.registered = False
         msg = "Hold the mic"
-        if not self.testing and self.store.value("hotkey", False, type=bool):
-            binding = self.store.value("binding", "Ctrl + Space")
+        if not self.testing and self.prefs["hotkey"]:
+            binding = self.prefs["binding"]
             modifiers, self.hotkeys = BINDINGS.get(binding, BINDINGS["Ctrl + Space"])
             self.registered = bool(
                 ctypes.windll.user32.RegisterHotKey(
@@ -410,7 +411,7 @@ class Panel(QWidget):
         self.mic.setToolTip(self.voice.text())
         demo = self.planner == DEMO
         self.welcome.setVisible(demo)
-        if demo or self.group.checkedButton().property("mode") == "drive" and not self.enabled("drive"):
+        if demo or self.group.checkedButton().property("mode") == "drive" and not self.prefs["drive"]:
             self.group.buttons()[0].setChecked(True)
         self.model.setText(
             "Offline demo  ·  Fixed script" if demo else self.planner + "  ·  " + self.decision + " decisions"
@@ -453,15 +454,12 @@ class Panel(QWidget):
     def configure(self, setup=False):
         if self.job:
             return
-        dialog = Settings(self, self.store)
+        dialog = Settings(self, self.prefs)
         if setup:
             dialog.tabs.setCurrentIndex(dialog.tabs.count() - 1)
         if dialog.exec():
             self.load()
         dialog.deleteLater()
-
-    def enabled(self, key, default=False):
-        return default if self.testing else self.store.value(key, default, type=bool)
 
     def update_elapsed(self):
         seconds = int(time.monotonic() - self.began)
@@ -485,7 +483,7 @@ class Panel(QWidget):
         self.last_answer = text
         self.copy_answer.setText("Copy reply")
         self.copy_answer.show()
-        if not self.enabled("speak") or self.job.engine.req.live:
+        if not self.prefs["speak"] or self.job.engine.req.live:
             return
         try:
             from win32com.client import Dispatch
@@ -503,7 +501,7 @@ class Panel(QWidget):
     def busy(self, value):
         demo = self.planner == DEMO
         for b in self.group.buttons():
-            locked = b.property("mode") == "drive" and not self.enabled("drive")
+            locked = b.property("mode") == "drive" and not self.prefs["drive"]
             b.setEnabled(not value and (not demo or b.isChecked()) and not locked)
             b.setToolTip("Enable Drive in Personalize" if locked else MODES[b.property("mode")])
         for w in (self.ask, self.run, self.settings):
@@ -524,11 +522,7 @@ class Panel(QWidget):
         if not self.job:
             self.start(
                 Job(
-                    Request(
-                        "Speech",
-                        language=self.store.value("language", ""),
-                        microphone=self.store.value("microphone", ""),
-                    ),
+                    Request("Speech", language=self.prefs["language"], microphone=self.prefs["microphone"]),
                     self.speech,
                 ),
                 "Recording",
@@ -549,20 +543,20 @@ class Panel(QWidget):
             self.planner,
             self.mode,
             target,
-            self.store.value("live", LIVE[0]) if live else "",
+            self.prefs["live"] if live else "",
             "local" if demo else self.decision,
             screen="" if demo or target else self.display.currentData(),
             memory="" if demo else self.library.memory(target),
             routines=tuple(self.library.routines) if not demo else (),
-            drawing=not demo and self.enabled("draw", True),
-            language=self.store.value("language", ""),
-            microphone=self.store.value("microphone", ""),
+            drawing=not demo and self.prefs["draw"],
+            language=self.prefs["language"],
+            microphone=self.prefs["microphone"],
             routine_only=routine,
         )
         try:
             if req.screen is None:
                 raise ValueError("Choose an available display.")
-            if req.mode == "drive" and not self.enabled("drive"):
+            if req.mode == "drive" and not self.prefs["drive"]:
                 raise ValueError("Enable Drive in Personalize first.")
             req.validate()
         except ValueError as exc:
@@ -683,7 +677,7 @@ class Panel(QWidget):
                 verb = line.split(" ", 1)[0]
                 if verb not in ("say", "done"):
                     self.append("›  " + ("Type text" if verb == "type" else line[:180]))
-                if self.planner != DEMO and self.enabled("buddy", True):
+                if self.planner != DEMO and self.prefs["buddy"]:
                     self.buddy.fly(data.get("desktop_region"), cmd.get("target"))
         elif kind == "task.updated":
             if data.get("routine"):
@@ -768,7 +762,7 @@ class Panel(QWidget):
         job.deleteLater()
         if self.quitting:
             QApplication.quit()
-        elif job.speech and job.result == "Ready" and self.transcribed and self.enabled("autorun"):
+        elif job.speech and job.result == "Ready" and self.transcribed and self.prefs["autorun"]:
             QTimer.singleShot(0, self.submit)
         elif self.restore_after_drive:
             self.restore_after_drive = False

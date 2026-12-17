@@ -275,11 +275,11 @@ class Buddy(QLabel):
 
 
 class Settings(QDialog):
-    def __init__(self, parent, storage):
+    def __init__(self, parent, prefs):
         super().__init__(parent)
         self.setWindowTitle("Kitewake settings")
         self.setMinimumWidth(490)
-        self.store = storage
+        self.prefs = prefs
         self.library = parent.library
         layout = QVBoxLayout(self)
         layout.setContentsMargins(19, 15, 19, 16)
@@ -303,7 +303,7 @@ class Settings(QDialog):
             field = QComboBox()
             field.setEditable(key == "model")
             field.addItems(choices)
-            value = storage.value(key, choices[0])
+            value = prefs[key]
             if key == "microphone" and value and value not in choices:
                 field.addItem(value)
             field.setCurrentText(value or choices[0])
@@ -311,9 +311,9 @@ class Settings(QDialog):
             self.fields[key] = field
             return field
 
-        def toggle(key, title, default=False):
+        def toggle(key, title):
             box = QCheckBox(title)
-            box.setChecked(storage.value(key, default, type=bool))
+            box.setChecked(prefs[key])
             self.toggles[key] = box
             form.addRow(box)
             return box
@@ -354,7 +354,7 @@ class Settings(QDialog):
         mic = select("microphone", "Microphone", devices)
         mic.setMinimumContentsLength(18)
         mic.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.language = QLineEdit(storage.value("language", ""))
+        self.language = QLineEdit(prefs["language"])
         self.language.setPlaceholderText("Auto detect • en, fr, de…")
         form.addRow("Language", self.language)
         toggle("speak", "Read planner replies aloud with Windows")
@@ -372,8 +372,8 @@ class Settings(QDialog):
         select("theme", "Appearance", ["System", "Light", "Dark"])
         toggle("hotkey", "Enable global push to talk")
         select("binding", "Shortcut", list(BINDINGS))
-        toggle("draw", "Show Guide annotations and answer cards", True)
-        toggle("buddy", "Show the companion at action targets", True)
+        toggle("draw", "Show Guide annotations and answer cards")
+        toggle("buddy", "Show the companion at action targets")
         toggle("drive", "Allow Drive after confirming each task")
         self.keep = QCheckBox("Remember my last 50 tasks on this PC")
         self.keep.setChecked(self.library.remember)
@@ -505,10 +505,10 @@ class Settings(QDialog):
             return
         if self.save_key():
             for key, field in self.fields.items():
-                self.store.setValue(key, field.currentText().strip())
-            self.store.setValue("language", self.language.text().strip().lower())
+                self.prefs[key] = field.currentText().strip()
+            self.prefs["language"] = self.language.text().strip().lower()
             for key, box in self.toggles.items():
-                self.store.setValue(key, box.isChecked())
+                self.prefs[key] = box.isChecked()
             if self.library.notes != self.notes or self.keep.isChecked() != self.library.remember:
                 old = self.library.notes, self.library.remember
                 self.library.notes, self.library.remember = self.notes, self.keep.isChecked()
