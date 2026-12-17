@@ -80,8 +80,8 @@ changed within 48 px of its point, or of either end of a drag. The brain then
 waits for a fresh frame and plans again.
 
 An element line re-reads the element first. When it moved and exactly one
-element has its role, names and automation id, and the table the model saw
-held only one such element, the line acts on it. An element with no name and
+element has its role, names, automation id and dialog text, and the table
+the model saw held only one such element, the line acts on it. An element with no name and
 no automation id, or with look-alikes, stays `stale_target`. `press #N` on an
 element with no UI Automation action to press it clicks its centre instead,
 through the same on-target checks as any click.
