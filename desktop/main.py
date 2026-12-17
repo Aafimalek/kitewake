@@ -1,4 +1,4 @@
-"""Freefall for Windows. Start with python desktop/main.py."""
+"""Kitewake for Windows. Start with python desktop/main.py."""
 
 import asyncio
 import ctypes
@@ -11,6 +11,7 @@ from ctypes import wintypes
 from datetime import datetime
 
 from engine import DEMO, LIVE, SPEECH, Config, Desktop, Request, keys, worker_path
+from identity import VERSION
 from ink import Ink
 from library import Library
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
@@ -32,7 +33,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from widgets import BINDINGS, STYLE, Buddy, Display, Settings, Target, button, drop, icon, input_devices, note, theme
+from widgets import BINDINGS, STYLE, Buddy, Display, Settings, Target, button, icon, input_devices, kite, note, theme
 
 from freefall.audio.stt import make_stt
 from freefall.providers._http import aclose_all
@@ -102,7 +103,7 @@ class Job(QThread):
         self.event.emit("status", "Transcribing")
         if self.speech == "Windows offline":
             p = await asyncio.create_subprocess_exec(
-                str(worker_path().with_name("FreefallSpeech.exe")),
+                str(worker_path().with_name("KitewakeSpeech.exe")),
                 req.language,
                 stdin=-1,
                 stdout=-1,
@@ -175,7 +176,7 @@ class Panel(QWidget):
         self.setObjectName("home")
         self.store = QSettings("FreefallWindows", "Desktop")
         self.buddy = Buddy()
-        self.setWindowTitle("Freefall")
+        self.setWindowTitle("Kitewake")
         self.setMinimumWidth(415)
         self.resize(480, 595)
         layout = QVBoxLayout(self)
@@ -197,11 +198,16 @@ class Panel(QWidget):
 
         header = row()
         mark = QLabel()
-        mark.setPixmap(drop(50))
+        mark.setPixmap(kite(50))
         mark.setScaledContents(True)
         mark.setFixedSize(25, 25)
         header.addWidget(mark)
-        header.addWidget(note("Freefall", "brand"))
+        header.addWidget(note("Kitewake", "brand"))
+        credit = button("Built on Freefall", self.show_about)
+        credit.setAccessibleName("About Kitewake and Freefall")
+        credit.setToolTip("About Kitewake and Freefall")
+        credit.setStyleSheet("font-size:11px; padding:3px;")
+        header.addWidget(credit)
         header.addStretch()
         self.status = note("●  Ready", "status")
         header.addWidget(self.status)
@@ -230,7 +236,7 @@ class Panel(QWidget):
         ask.addWidget(self.mic)
         self.ask = QLineEdit()
         self.ask.setObjectName("ask")
-        self.ask.setPlaceholderText("Ask Freefall to do something")
+        self.ask.setPlaceholderText("Ask Kitewake to do something")
         self.ask.returnPressed.connect(self.submit)
         ask.addWidget(self.ask, 1)
         self.run = button("Run", self.submit, "run")
@@ -289,11 +295,12 @@ class Panel(QWidget):
         footer.addStretch()
         footer.addWidget(note("Esc twice to stop"))
         self.tray = QSystemTrayIcon(icon(), self)
-        self.tray.setToolTip("Freefall")
+        self.tray.setToolTip("Kitewake")
         self.menu = QMenu()
-        self.menu.addAction("Show Freefall", self.reveal)
+        self.menu.addAction("Show Kitewake", self.reveal)
         self.menu.addAction("Clear annotations", self.erase)
         self.menu.addAction("Stop", self.cancel)
+        self.menu.addAction("About Kitewake", self.show_about)
         self.menu.addAction("Quit", self.quit)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.tray_click)
@@ -309,6 +316,43 @@ class Panel(QWidget):
         QShortcut("Ctrl+Shift+X", self, activated=self.cancel)
         # Keep prompts and answers out of the primary-screen stream.
         ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(self.winId()), 0x11)
+
+    def about_dialog(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("About Kitewake")
+        dialog.setFixedWidth(402)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(24, 22, 24, 20)
+        layout.setSpacing(12)
+        header = QHBoxLayout()
+        mark = QLabel()
+        mark.setPixmap(icon().pixmap(48, 48))
+        header.addWidget(mark)
+        header.addWidget(note("Kitewake", "brand"))
+        header.addStretch()
+        header.addWidget(note("Windows  ·  " + VERSION, "small"))
+        layout.addLayout(header)
+        layout.addWidget(note("Built on Freefall", "heading"))
+        layout.addWidget(
+            note(
+                "Thank you to walidboulanouar and the Freefall contributors for the planner, safety checks and Windows client that make Kitewake possible."
+            )
+        )
+        layout.addWidget(
+            note("Kitewake is an independent fork.\nFreefall © 2026 Freefall contributors · MIT License", "small")
+        )
+        source = QLabel(
+            '<a style="color:#e46438" href="https://github.com/walidboulanouar/freefall">Visit Freefall on GitHub</a>'
+        )
+        source.setOpenExternalLinks(True)
+        layout.addWidget(source)
+        layout.addWidget(button("Close", dialog.accept, "normal"))
+        return dialog
+
+    def show_about(self):
+        dialog = self.about_dialog()
+        dialog.exec()
+        dialog.deleteLater()
 
     def tray_click(self, reason):
         if reason == QSystemTrayIcon.Trigger:
@@ -348,7 +392,7 @@ class Panel(QWidget):
             "Offline demo  ·  Fixed script" if demo else self.planner + "  ·  " + self.decision + " decisions"
         )
         self.run.setText("Try demo" if demo else "Run")
-        self.ask.setPlaceholderText("Try the sample task" if demo else "Ask Freefall to do something")
+        self.ask.setPlaceholderText("Try the sample task" if demo else "Ask Kitewake to do something")
         self.log.setPlainText(
             "Try demo runs a fixed sequence on a sample screen. Choose Set up to connect a model for your own tasks."
             if demo
@@ -474,7 +518,7 @@ class Panel(QWidget):
         if self.job:
             return
         demo = self.planner == DEMO
-        text = self.ask.text().strip() or ("Try Freefall" if demo else "")
+        text = self.ask.text().strip() or ("Try Kitewake" if demo else "")
         target = "" if demo else self.target.target()
         req = Request(
             text,
@@ -557,7 +601,7 @@ class Panel(QWidget):
                 if not png.isNull():
                     box = QMessageBox(
                         QMessageBox.Question,
-                        "Freefall",
+                        "Kitewake",
                         "Replace your clipboard with this screenshot?",
                         QMessageBox.Yes | QMessageBox.No,
                         self,
@@ -632,7 +676,7 @@ class Panel(QWidget):
             self.status.setText("●  Live" if data["on"] else "●  Stopped")
 
     def confirm(self, job, data):
-        box = QMessageBox(QMessageBox.Warning, "Freefall • Confirm action", "", QMessageBox.Yes | QMessageBox.No)
+        box = QMessageBox(QMessageBox.Warning, "Kitewake • Confirm action", "", QMessageBox.Yes | QMessageBox.No)
         box.setTextFormat(Qt.PlainText)
         box.setText("Allow this action once?\n\n" + data["summary"])
         box.setDefaultButton(QMessageBox.No)
@@ -698,7 +742,7 @@ class Panel(QWidget):
                     self.ask.clear()
         self.ask.setFocus()
         if not self.testing and (not self.isVisible() or self.isMinimized()) and not self.restore_after_drive:
-            self.tray.showMessage("Freefall", job.result, QSystemTrayIcon.Information, 2500)
+            self.tray.showMessage("Kitewake", job.result, QSystemTrayIcon.Information, 2500)
         job.deleteLater()
         if self.quitting:
             QApplication.quit()
@@ -714,7 +758,7 @@ class Panel(QWidget):
             return True
         except Exception as exc:
             QMessageBox.warning(
-                self, "Freefall", str(exc) if isinstance(exc, ValueError) else "Could not update the encrypted library."
+                self, "Kitewake", str(exc) if isinstance(exc, ValueError) else "Could not update the encrypted library."
             )
             return False
 
@@ -819,7 +863,7 @@ class Panel(QWidget):
             if (
                 QMessageBox.question(
                     dlg,
-                    "Freefall",
+                    "Kitewake",
                     "Clear all history?" if all_rows else "Delete this entry?",
                     defaultButton=QMessageBox.No,
                 )
@@ -876,7 +920,10 @@ class Panel(QWidget):
 def main():
     if sys.stderr is None:
         sys.stdout = sys.stderr = open(os.devnull, "w")
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Kitewake.Desktop")
     app = QApplication(sys.argv[:1])
+    app.setApplicationName("Kitewake")
+    app.setApplicationVersion(VERSION)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
@@ -894,7 +941,12 @@ def main():
         panel.submit()
 
         def check():
-            ok = panel.history and panel.history[0][1] == "Done" and "click 640" in panel.log.toPlainText()
+            ok = (
+                panel.windowTitle() == panel.tray.toolTip() == "Kitewake"
+                and panel.history
+                and panel.history[0][1] == "Done"
+                and "click 640" in panel.log.toPlainText()
+            )
             app.exit(0 if ok else 1)
 
         panel.job.finished.connect(check)

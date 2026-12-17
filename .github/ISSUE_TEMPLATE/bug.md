@@ -9,7 +9,7 @@ Do not include private logs, screenshots, prompts or credentials. See SECURITY.m
 
 ## Environment
 
-Windows build, CPU architecture, display scale, monitor count, MSI or portable, Freefall version, planner vendor, mode and scope
+Windows build, CPU architecture, display scale, monitor count, MSI or portable, Kitewake version, planner vendor, mode and scope
 
 ## Steps using a blank test document
 

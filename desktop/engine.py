@@ -99,7 +99,7 @@ def keys(*specs):
 
 def worker_path():
     if getattr(sys, "frozen", False):
-        return Path(sys._MEIPASS) / "freefall-worker.exe"
+        return Path(sys._MEIPASS) / "KitewakeWorker.exe"
     return Path(__file__).resolve().parents[1] / "clients/target/release/freefall-worker.exe"
 
 

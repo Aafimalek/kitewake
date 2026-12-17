@@ -1,0 +1,28 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Keep the upgrade family of the independent Freefall Desktop preview. -->
+  <Package Name="Kitewake" Manufacturer="Kitewake contributors"
+           Version="$(var.Version)" UpgradeCode="984766B9-87FA-46E2-BCEF-C607EE1FA670"
+           Scope="perUser" Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Kitewake is installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="Kitewake.ico" SourceFile="$(var.Stage)\Kitewake.exe" />
+    <Property Id="ARPPRODUCTICON" Value="Kitewake.ico" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Kitewake" />
+    </StandardDirectory>
+    <ComponentGroup Id="App" Directory="INSTALLFOLDER">
+      <Files Include="$(var.Stage)\**" />
+    </ComponentGroup>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="Start" Guid="C87A0B6D-E1CC-4026-8E53-6751A46EA27C">
+        <Shortcut Id="StartMenu" Name="Kitewake" Target="[INSTALLFOLDER]Kitewake.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="Kitewake.ico" />
+        <RegistryValue Root="HKCU" Key="Software\Kitewake" Name="Start" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Desktop">
+      <ComponentGroupRef Id="App" />
+      <ComponentRef Id="Start" />
+    </Feature>
+  </Package>
+</Wix>

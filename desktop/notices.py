@@ -8,7 +8,11 @@ from pathlib import Path
 root = Path(sys.argv[1]) / "licenses"
 shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", root / "Python.txt")
 with (root / "NOTICE.txt").open("w", encoding="utf8") as out:
-    print("Freefall Desktop uses unmodified, dynamically linked Qt and PySide6 under LGPLv3.", file=out)
+    print(
+        "Kitewake is based on Freefall by walidboulanouar and the Freefall contributors. See CREDITS.md and LICENSE.txt.",
+        file=out,
+    )
+    print("Kitewake uses unmodified, dynamically linked Qt and PySide6 under LGPLv3.", file=out)
     print("You may replace those libraries and debug modifications. See LGPL-3.0.txt and GPL-3.0.txt.", file=out)
     print("Qt source: https://download.qt.io/official_releases/qt/6.12/6.12.1/", file=out)
     print("PySide source: https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.12.1", file=out)

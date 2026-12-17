@@ -75,7 +75,7 @@ fn desktop(
         MessageBoxW(
             None,
             &message,
-            w!("Freefall • Allow this task?"),
+            w!("Kitewake • Allow this task?"),
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
         )
     };
@@ -124,7 +124,7 @@ fn desktop(
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [mode, target, model, screen @ ..] = args.as_slice() else {
-        return Err("Start from Freefall.".into());
+        return Err("Start from Kitewake.".into());
     };
     let mut cfg = ClientConfig::new(freefall_windows::CLIENT_NAME);
     cfg.mode = Mode::parse(mode).ok_or("Unknown mode")?;

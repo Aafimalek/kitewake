@@ -4,5 +4,5 @@ $assembly = Get-ChildItem "$env:WINDIR\Microsoft.NET\assembly\GAC_MSIL\System.Sp
 if (!$assembly) { throw "Install .NET Framework 4.8 with System.Speech." }
 $out = Join-Path $PSScriptRoot '..\clients\target\release'
 New-Item -Force -ItemType Directory $out | Out-Null
-& $compiler /nologo /optimize+ /target:exe /platform:x64 "/reference:$($assembly.FullName)" "/out:$out\FreefallSpeech.exe" "$PSScriptRoot\Speech.cs"
+& $compiler /nologo /optimize+ /target:exe /platform:x64 "/reference:$($assembly.FullName)" "/out:$out\KitewakeSpeech.exe" "$PSScriptRoot\Speech.cs"
 if ($LASTEXITCODE) { throw 'Speech compilation failed' }

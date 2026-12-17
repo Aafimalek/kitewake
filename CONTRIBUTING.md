@@ -1,6 +1,6 @@
-# Contributing to Freefall Desktop
+# Contributing to Kitewake
 
-Use this guide for the Windows fork. [Upstream's guide](UPSTREAM-CONTRIBUTING.md) covers the original project and other platforms. Changes here are contributed under the [MIT license](LICENSE). Retain attribution, describe reused work, and only submit material you have permission to redistribute.
+Use this guide for Kitewake, the independent Windows fork of [Freefall](https://github.com/walidboulanouar/freefall). [Upstream's guide](UPSTREAM-CONTRIBUTING.md) covers the original project and other platforms. Changes here are contributed under the [MIT license](LICENSE). Retain the Freefall attribution in [the credits](CREDITS.md) and [license](LICENSE), describe reused work, and only submit material you have permission to redistribute.
 
 ## Before coding
 

@@ -43,7 +43,7 @@ class Library:
             history=self.history[:50] if self.remember else [],
         )
         catalog(data)
-        payload = win32crypt.CryptProtectData(json.dumps(data).encode(), "Freefall", None, None, None, 1)
+        payload = win32crypt.CryptProtectData(json.dumps(data).encode(), "Kitewake", None, None, None, 1)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as f:
             tmp = Path(f.name)

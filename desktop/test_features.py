@@ -220,3 +220,21 @@ def test_routine_rejects_wrong_scope_before_launch():
     with pytest.raises(ValueError, match="no longer"):
         Request("run missing", "ollama:fixture", target="Notepad", routines=rows, routine_only=True).validate()
     Request("run open file", "ollama:fixture", target="Notepad", routines=rows, routine_only=True).validate()
+
+
+def test_product_name_and_attribution(app):
+    from main import Panel
+    from PySide6.QtWidgets import QLabel
+
+    panel = Panel(testing=True)
+    try:
+        assert panel.windowTitle() == panel.tray.toolTip() == "Kitewake"
+        assert "About Kitewake" in [a.text() for a in panel.menu.actions()]
+        assert panel.store.organizationName() == "FreefallWindows"
+        about = panel.about_dialog()
+        words = " ".join(label.text() for label in about.findChildren(QLabel))
+        assert "Freefall contributors" in words
+        assert "https://github.com/walidboulanouar/freefall" in words
+        assert "MIT" in words
+    finally:
+        panel.deleteLater()

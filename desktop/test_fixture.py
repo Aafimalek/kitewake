@@ -27,7 +27,7 @@ async def allow_fixture(worker_pid, target, mode):
 
     while True:
         await asyncio.sleep(0.1)
-        hwnd = win32gui.FindWindow("#32770", "Freefall • Allow this task?")
+        hwnd = win32gui.FindWindow("#32770", "Kitewake • Allow this task?")
         if not hwnd or win32process.GetWindowThreadProcessId(hwnd)[1] != worker_pid:
             continue
         texts = []
@@ -86,7 +86,7 @@ def test_native_private_task(tmp_path, monkeypatch, case):
                     assert max(image.getpixel((x, y + round(name["h"] * 40 / 26)))) < 10
                     button = next(e["n"] for e in els if e.get("title") == "Press me")
                     model.scripts = [
-                        f'type #{field} "hello from freefall"\npress #{button}\ndone "typed and pressed"\n'
+                        f'type #{field} "hello from kitewake"\npress #{button}\ndone "typed and pressed"\n'
                     ]
                     if case == "routine":
                         model.scripts = [f'press #{button}\ndone "Pressed"\n']
@@ -133,7 +133,7 @@ def test_native_private_task(tmp_path, monkeypatch, case):
                     pytest.fail("Unexpected fixture field content. Check desktop isolation.", pytrace=False)
 
             if case == "type":
-                await expect_press(b"hello from freefall")
+                await expect_press(b"hello from kitewake")
             elif case == "routine":
                 plan = next(d["routine"] for k, d in events if k == "task.updated" and "routine" in d)
                 assert plan["steps"] == [dict(action="press", role="button", label="Press me")]

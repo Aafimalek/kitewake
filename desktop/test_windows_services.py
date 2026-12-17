@@ -96,7 +96,7 @@ def test_windows_dictation_from_memory():
     audio = bytes(stream.GetData())
     assert stream.Format.Type == 18
     result = subprocess.run(
-        [str(worker_path().with_name("FreefallSpeech.exe")), "en"],
+        [str(worker_path().with_name("KitewakeSpeech.exe")), "en"],
         input=bytes(16000) + audio + bytes(48000),
         capture_output=True,
         timeout=25,

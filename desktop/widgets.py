@@ -1,4 +1,4 @@
-"""Windows shell integration and presentation for the Freefall popover."""
+"""Windows shell integration and presentation for the Kitewake popover."""
 
 import ctypes
 import os
@@ -99,18 +99,26 @@ def theme(choice):
     QApplication.instance().setStyleSheet(style)
 
 
-def drop(size):
+def kite(size):
     pix = QPixmap(size, size)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing)
     p.scale(size / 28, size / 28)
-    path = QPainterPath()
-    path.moveTo(3, 3)
-    path.lineTo(18.43, 7.34)
-    path.arcTo(7, 7, 18, 18, 74.3, -238.6)
-    path.closeSubpath()
-    p.fillPath(path, QColor("#ff5128"))
+
+    # The top-left tip is also the companion's pointing location.
+    def facet(color, first, *vertices):
+        path = QPainterPath()
+        path.moveTo(*first)
+        for point in vertices:
+            path.lineTo(*point)
+        path.closeSubpath()
+        p.fillPath(path, QColor(color))
+
+    facet("#ff742e", (1, 1), (27, 8), (17, 15))
+    facet("#ed4221", (1, 1), (17, 15), (8, 27))
+    facet("#992d37", (9, 10), (17, 15), (13, 21))
+    facet("#ff9e49", (16, 21), (20, 17), (26, 26))
     p.end()
     return pix
 
@@ -118,7 +126,7 @@ def drop(size):
 def icon():
     result = QIcon()
     for n in (16, 24, 32, 48, 64, 128, 256):
-        result.addPixmap(drop(n))
+        result.addPixmap(kite(n))
     return result
 
 
@@ -230,7 +238,7 @@ class Buddy(QLabel):
         )
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setPixmap(drop(40))
+        self.setPixmap(kite(40))
         self.resize(40, 40)
         self.flight = QPropertyAnimation(self, b"pos")
         self.flight.setDuration(260)
@@ -263,7 +271,7 @@ class Buddy(QLabel):
 class Settings(QDialog):
     def __init__(self, parent, storage):
         super().__init__(parent)
-        self.setWindowTitle("Freefall settings")
+        self.setWindowTitle("Kitewake settings")
         self.setMinimumWidth(490)
         self.store = storage
         self.library = parent.library
@@ -392,7 +400,7 @@ class Settings(QDialog):
             )
         )
         form = tab("Setup")
-        form.addRow(note("Welcome to Freefall", "brand"))
+        form.addRow(note("Welcome to Kitewake", "brand"))
         for title, body in (
             (
                 "1   Try it offline",
@@ -405,7 +413,7 @@ class Settings(QDialog):
             ),
             (
                 "4   Stay in control",
-                "Press Esc twice to stop. Drive uses your real pointer. Close hides Freefall in the tray.",
+                "Press Esc twice to stop. Drive uses your real pointer. Close hides Kitewake in the tray.",
             ),
         ):
             form.addRow(note(title, "heading"))
@@ -430,13 +438,13 @@ class Settings(QDialog):
             audio = "Unavailable"
         checks = {
             "Windows worker": worker_path().is_file(),
-            "Speech helper": worker_path().with_name("FreefallSpeech.exe").is_file(),
+            "Speech helper": worker_path().with_name("KitewakeSpeech.exe").is_file(),
             "Codex Store package": bool(store_codex()),
             "Local library": not self.library.unavailable,
         }
         details = [f"{name}    {'Ready' if state else 'Unavailable'}" for name, state in checks.items()]
         details.extend([f"Displays    {len(QApplication.screens())}", f"Microphone inputs    {audio}"])
-        QMessageBox.information(self, "Freefall • This PC", "\n".join(details))
+        QMessageBox.information(self, "Kitewake • This PC", "\n".join(details))
 
     def change_note(self):
         scope = self.scope.currentData()
@@ -462,13 +470,13 @@ class Settings(QDialog):
             self.check()
             return True
         except Exception:
-            QMessageBox.warning(self, "Freefall", "Windows could not save this key.")
+            QMessageBox.warning(self, "Kitewake", "Windows could not save this key.")
             return False
 
     def remove(self):
         if (
             QMessageBox.question(
-                self, "Freefall", "Delete the saved key for this provider?", defaultButton=QMessageBox.No
+                self, "Kitewake", "Delete the saved key for this provider?", defaultButton=QMessageBox.No
             )
             == QMessageBox.Yes
         ):
@@ -476,7 +484,7 @@ class Settings(QDialog):
                 credential(self.vendor.currentText(), "")
                 self.check()
             except Exception:
-                QMessageBox.warning(self, "Freefall", "Windows could not remove this key.")
+                QMessageBox.warning(self, "Kitewake", "Windows could not remove this key.")
 
     def save(self):
         try:
@@ -488,7 +496,7 @@ class Settings(QDialog):
                 raise ValueError("Enter a two-letter language code, or leave it blank.")
             Request("Check", self.fields["model"].currentText().strip()).validate()
         except ValueError as exc:
-            QMessageBox.warning(self, "Freefall", str(exc))
+            QMessageBox.warning(self, "Kitewake", str(exc))
             return
         if self.save_key():
             for key, field in self.fields.items():
@@ -503,6 +511,6 @@ class Settings(QDialog):
                     self.library.save()
                 except Exception:
                     self.library.notes, self.library.remember = old
-                    QMessageBox.warning(self, "Freefall", "Could not update the encrypted library.")
+                    QMessageBox.warning(self, "Kitewake", "Could not update the encrypted library.")
                     return
             self.accept()
