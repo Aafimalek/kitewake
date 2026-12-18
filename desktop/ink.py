@@ -5,9 +5,9 @@ Esc clears them all, as on the Mac. Neither counts when the worker posted it.
 """
 
 import ctypes
+import ctypes.wintypes
 import math
 import time
-from ctypes import wintypes
 
 from companion import EVENT_TAG, injected
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
@@ -19,10 +19,10 @@ WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN, VK_ESCAPE = 13, 0x100, 0x104, 0x1B
 
 class KBDLLHOOKSTRUCT(ctypes.Structure):
     _fields_ = [
-        ("vkCode", wintypes.DWORD),
-        ("scanCode", wintypes.DWORD),
-        ("flags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
+        ("vkCode", ctypes.wintypes.DWORD),
+        ("scanCode", ctypes.wintypes.DWORD),
+        ("flags", ctypes.wintypes.DWORD),
+        ("time", ctypes.wintypes.DWORD),
         ("dwExtraInfo", ctypes.c_size_t),
     ]
 
@@ -35,7 +35,7 @@ def user_escape(message, key):
 class EscapeWatch:
     """A keyboard hook that exists only while drawings show. Esc still reaches the app in front."""
 
-    PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+    PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM)
 
     def __init__(self, pressed):
         self.pressed = pressed
@@ -43,9 +43,14 @@ class EscapeWatch:
         self.proc = self.PROC(self.callback)  # kept alive while the hook may call it
         self.user32 = ctypes.WinDLL("user32", use_last_error=True)
         self.user32.SetWindowsHookExW.restype = ctypes.c_void_p
-        self.user32.SetWindowsHookExW.argtypes = [ctypes.c_int, self.PROC, ctypes.c_void_p, wintypes.DWORD]
+        self.user32.SetWindowsHookExW.argtypes = [ctypes.c_int, self.PROC, ctypes.c_void_p, ctypes.wintypes.DWORD]
         self.user32.CallNextHookEx.restype = ctypes.c_ssize_t
-        self.user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        self.user32.CallNextHookEx.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.wintypes.WPARAM,
+            ctypes.wintypes.LPARAM,
+        ]
         self.user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
 
     def callback(self, code, message, data):

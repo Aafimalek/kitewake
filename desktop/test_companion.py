@@ -5,7 +5,6 @@ import sys
 import threading
 from types import SimpleNamespace
 
-import companion
 import pytest
 from companion import HOLD_AFTER, REST, TRAIL, Companion, State, flight_point, flight_seconds
 from PySide6.QtCore import QPoint, QPointF, Qt
@@ -96,7 +95,7 @@ def test_the_kite_flies_to_a_target_leaves_a_trail_then_returns(kite):
 
 
 def test_the_pill_offers_stop_except_in_drive_and_holds_the_result(kite, monkeypatch):
-    monkeypatch.setattr(companion, "injected", lambda: False)
+    monkeypatch.setattr("companion.injected", lambda: False)
     kite.configure(True, False, "Normal")
     kite.begin(State.THINKING, stoppable=True)
     kite.set_label("Working")
@@ -115,7 +114,7 @@ def test_the_pill_offers_stop_except_in_drive_and_holds_the_result(kite, monkeyp
 
 
 def test_stop_ignores_a_press_the_worker_posted(kite, monkeypatch):
-    monkeypatch.setattr(companion, "injected", lambda: True)
+    monkeypatch.setattr("companion.injected", lambda: True)
     kite.configure(True, False, "Normal")
     kite.begin(State.WORKING, stoppable=True)
     QTest.mouseClick(kite.pill.stop, Qt.LeftButton)
@@ -135,9 +134,7 @@ def ink(app):
 
 
 def test_a_click_dismisses_one_drawing_and_the_last_clears_them(ink, monkeypatch):
-    import ink as ink_module
-
-    monkeypatch.setattr(ink_module, "injected", lambda: False)
+    monkeypatch.setattr("ink.injected", lambda: False)
     assert ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))
     assert ink.draw(REGION, "box", dict(x=300, y=150, w=60, h=40, keep=True))
     ink.resize(480, 300)
@@ -152,9 +149,7 @@ def test_a_click_dismisses_one_drawing_and_the_last_clears_them(ink, monkeypatch
 
 
 def test_the_workers_own_click_dismisses_nothing(ink, monkeypatch):
-    import ink as ink_module
-
-    monkeypatch.setattr(ink_module, "injected", lambda: True)
+    monkeypatch.setattr("ink.injected", lambda: True)
     ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))
     ink.resize(480, 300)
     QTest.mouseClick(ink, Qt.LeftButton, pos=QPoint(100, 81))
