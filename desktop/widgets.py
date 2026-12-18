@@ -9,7 +9,7 @@ from pathlib import Path
 import win32api
 import win32gui
 import win32process
-from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton
 
@@ -229,44 +229,3 @@ class Target(QComboBox):
     def target(self):
         value = self.currentText().strip()
         return "" if value in ("Primary screen", "Entire display") else value.removesuffix(".exe")
-
-
-class Buddy(QLabel):
-    def __init__(self):
-        super().__init__(
-            None,
-            Qt.Tool
-            | Qt.FramelessWindowHint
-            | Qt.WindowStaysOnTopHint
-            | Qt.WindowTransparentForInput
-            | Qt.WindowDoesNotAcceptFocus,
-        )
-        self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.setAttribute(Qt.WA_TranslucentBackground)
-        self.setPixmap(kite(40))
-        self.resize(40, 40)
-        self.flight = QPropertyAnimation(self, b"pos")
-        self.flight.setDuration(260)
-        self.flight.setEasingCurve(QEasingCurve.OutCubic)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.timeout.connect(self.hide)
-
-    def fly(self, region, target):
-        if not region or not target:
-            return
-        left, top, width, height, fw, fh = region
-        x = int(left + target["x"] * width / fw)
-        y = int(top + target["y"] * height / fh)
-        for screen in self.screen().virtualSiblings():
-            g = screen.geometry()
-            ratio = screen.devicePixelRatio()
-            pos = g.topLeft() + QPoint(round((x - g.x()) / ratio), round((y - g.y()) / ratio))
-            if g.contains(pos):
-                self.flight.stop()
-                self.flight.setStartValue(self.pos() if self.isVisible() else pos + QPoint(36, 46))
-                self.flight.setEndValue(pos - QPoint(4, 4))
-                self.show()
-                self.flight.start()
-                self.timer.start(1600)
-                return

@@ -3,8 +3,11 @@
 import sys
 
 import pytest
+from conftest import VOICES
 from engine import LIVE, SPEECH
 from prefs import PREFS
+from settings.form import ShortcutField
+from shortcuts import Shortcut
 from PySide6.QtWidgets import QApplication
 
 # What a user changes, by the label Settings shows, to a value other than the default.
@@ -17,15 +20,25 @@ CHANGES = {
     "language": ("Language", "fr"),
     "theme": ("Appearance", "Dark"),
     "hotkey": ("Enable global push to talk", True),
-    "binding": ("Shortcut", "Alt + Space"),
+    "binding": ("Push to talk (hold)", "Alt + Space"),
+    "open_binding": ("Open Kitewake", "Ctrl + Alt + K"),
+    "stop_binding": ("Also stop with", "Ctrl + Alt + F12"),
     "draw": ("Show Guide annotations and answer cards", False),
     "buddy": ("Show the companion at action targets", False),
     "drive": ("Allow Drive after confirming each task", True),
     "speak": ("Read planner replies aloud with Windows", True),
+    "voice": ("Reply voice", VOICES[1]),
+    "voice_rate": ("Reply speed", "Fast"),
     "autorun": ("Submit dictation as soon as I release the shortcut", True),
+    "updates": ("Check GitHub for a newer Kitewake once a day", True),
     "speed": ("Speed", "Careful"),
     "pointer": ("Pointer tolerance", "Assistive"),
     "countdown": ("Confirmation waits", 10),  # an item's data: the label reads "10 s"
+    "follow": ("Follow my cursor when idle", False),
+    "companion_speed": ("Companion speed", "Fast"),
+    "ink_seen": ("Let the model see its drawings", True),
+    "self_seen": ("Let the model see Kitewake", True),
+    "recall": ("Remember my recent tasks and stated preferences", False),
 }
 
 
@@ -85,6 +98,8 @@ def test_every_pref_survives_settings_and_load(app, monkeypatch, tmp_path):
                 widget.setChecked(value)
             elif isinstance(widget, QLineEdit):
                 widget.setText(value)
+            elif isinstance(widget, ShortcutField):
+                widget.set(Shortcut.parse(value))
             elif widget.findData(value) >= 0:
                 widget.setCurrentIndex(widget.findData(value))
             else:

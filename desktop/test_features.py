@@ -7,6 +7,7 @@ import sys
 import pytest
 from engine import Desktop, Request
 from library import Library
+from tasks import Task
 from PySide6.QtWidgets import QApplication
 
 
@@ -27,7 +28,7 @@ def test_protected_data_and_history_consent(tmp_path):
             ),
         )
     ]
-    first.history.append(["17:41", "Done", "private log", "prompt"])
+    first.history.append(Task(at="17:41", result="Done", log="private log", request="prompt"))
     first.save()
     assert b"Always ask" not in path.read_bytes()
     second = Library(path)
@@ -99,6 +100,7 @@ def test_setup_scope_and_theme(app, tmp_path):
         "Models",
         "Voice",
         "Personalize",
+        "Companion",
         "Safety",
         "Memory",
         "Setup",
@@ -149,14 +151,6 @@ def test_store_discovery_ignores_path(monkeypatch, tmp_path):
     )
     env = chatgpt.child_env(cli or "test.exe", {"OPENAI_API_KEY": "fake", "PATH": str(tmp_path)})
     assert "OPENAI_API_KEY" not in env and str(tmp_path) not in env["PATH"]
-
-
-def test_disconnected_mic_refused(monkeypatch):
-    from job import Job
-
-    monkeypatch.setattr("job.input_devices", lambda _: {})
-    with pytest.raises(ValueError, match="disconnected"):
-        asyncio.run(Job(Request("Speech", microphone="missing"), "Windows offline").record())
 
 
 def test_scope_boundaries():
@@ -249,7 +243,10 @@ def test_clear_all_history_when_search_hides_every_row(app, tmp_path):
 
     panel = Panel(testing=True)
     panel.library.path = tmp_path / "library"
-    panel.history[:] = [["17:41", "Done", "first log", "open notepad"], ["17:42", "Done", "second log", "open paint"]]
+    panel.history[:] = [
+        Task(at="17:41", result="Done", log="first log", request="open notepad"),
+        Task(at="17:42", result="Done", log="second log", request="open paint"),
+    ]
 
     def clear_all():
         dialog = app.activeModalWidget()
@@ -313,7 +310,7 @@ def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
         panel.candidate = {"request": "open file"}
         close_next_dialog()
         panel.save_routine()
-        panel.history[:] = [["17:41", "Done", "log", "open notepad"]]
+        panel.history[:] = [Task(at="17:41", result="Done", log="log", request="open notepad")]
         close_next_dialog(delete_entry)
         show_history(panel)
         panel.library.unavailable = True
@@ -326,13 +323,13 @@ def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
             cancelled=threading.Event(), post=lambda *args: None, engine=SimpleNamespace(session=session)
         )
         close_next_dialog()
-        panel.event_received("confirm.request", {"confirm_id": "a", "summary": "press enter"})
+        panel.event_received("confirm.request", {"confirm_id": "a", "cmd_id": "c_1", "summary": "press enter"})
         panel.job = None
-        for overlay in (panel.ink, panel.buddy):
+        for overlay in (panel.ink, panel.companion.kite, panel.companion.pill):
             overlay.show()
             check(overlay)
             overlay.hide()
-        assert len(shown) == 9
+        assert len(shown) == 10
         assert [title for title, hidden in shown if not hidden] == []
     finally:
         panel.deleteLater()
@@ -364,13 +361,13 @@ def test_stop_closes_every_open_confirmation(app):
     def ask_again():
         # A Live barge-in drops the brain's pending confirmation, and the agent asks again.
         QTimer.singleShot(0, panel.cancel)
-        panel.event_received("confirm.request", {"confirm_id": "b", "summary": "press delete"})
+        panel.event_received("confirm.request", {"confirm_id": "b", "cmd_id": "c_2", "summary": "press delete"})
         QTimer.singleShot(0, close_leftovers)
 
     try:
         panel.job = job
         QTimer.singleShot(0, ask_again)
-        panel.event_received("confirm.request", {"confirm_id": "a", "summary": "press enter"})
+        panel.event_received("confirm.request", {"confirm_id": "a", "cmd_id": "c_1", "summary": "press enter"})
         assert job.cancelled.is_set()
         assert left_open == []
         assert replies == []

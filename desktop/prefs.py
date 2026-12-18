@@ -12,21 +12,32 @@ PREFS = {
     "language": "",
     "theme": "System",
     "hotkey": False,
-    "binding": "Ctrl + Space",
+    "binding": "Ctrl + Space",  # push to talk, a shortcuts.Shortcut text
+    "open_binding": "Ctrl + Alt + Space",  # "" for none
+    "stop_binding": "",
     "draw": True,
     "buddy": True,
     "drive": False,
     "speak": False,
+    "voice": "",
+    "voice_rate": "Normal",
     "autorun": False,
+    "updates": False,
     "speed": "Normal",
     "pointer": "Standard",
     "countdown": 59,
+    "follow": True,
+    "companion_speed": "Normal",
+    "ink_seen": False,
+    "self_seen": False,
+    "recall": True,  # remember recent tasks and stated preferences (recall.py), as the Mac does by default
 }
 
 # Kept by the app and never shown in Settings. model_picked: Kitewake chose the planner, not the user.
 # onboarding: "" before the first run, the page a first run left off on (onboarding.Step.key), or "done".
 # consent: the companies accepted on the share page (onboarding.Consent.stored), "" before the first time.
-STATE = {"model_picked": False, "onboarding": "", "consent": ""}
+# update_checked: when the last update check asked GitHub (time.time()), so the daily one asks once a day.
+STATE = {"model_picked": False, "onboarding": "", "consent": "", "update_checked": 0.0}
 
 
 class Prefs:

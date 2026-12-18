@@ -1,11 +1,69 @@
-"""Non-activating annotation layer. All coordinates arrive in frame pixels."""
+"""Non-activating annotation layer. All coordinates arrive in frame pixels.
 
+Only drawn pixels take clicks (the window is per-pixel translucent): a click dismisses that drawing, and one
+Esc clears them all, as on the Mac. Neither counts when the worker posted it.
+"""
+
+import ctypes
+import ctypes.wintypes
 import math
 import time
 
+from companion import EVENT_TAG, injected
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
+
+WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN, VK_ESCAPE = 13, 0x100, 0x104, 0x1B
+
+
+class KBDLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("vkCode", ctypes.wintypes.DWORD),
+        ("scanCode", ctypes.wintypes.DWORD),
+        ("flags", ctypes.wintypes.DWORD),
+        ("time", ctypes.wintypes.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+def user_escape(message, key):
+    """An Esc the user pressed. The worker's own keys carry EVENT_TAG."""
+    return message in (WM_KEYDOWN, WM_SYSKEYDOWN) and key.vkCode == VK_ESCAPE and key.dwExtraInfo != EVENT_TAG
+
+
+class EscapeWatch:
+    """A keyboard hook that exists only while drawings show. Esc still reaches the app in front."""
+
+    PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM)
+
+    def __init__(self, pressed):
+        self.pressed = pressed
+        self.hook = None
+        self.proc = self.PROC(self.callback)  # kept alive while the hook may call it
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.user32.SetWindowsHookExW.restype = ctypes.c_void_p
+        self.user32.SetWindowsHookExW.argtypes = [ctypes.c_int, self.PROC, ctypes.c_void_p, ctypes.wintypes.DWORD]
+        self.user32.CallNextHookEx.restype = ctypes.c_ssize_t
+        self.user32.CallNextHookEx.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.wintypes.WPARAM,
+            ctypes.wintypes.LPARAM,
+        ]
+        self.user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+
+    def callback(self, code, message, data):
+        if code == 0 and user_escape(message, KBDLLHOOKSTRUCT.from_address(data)):
+            QTimer.singleShot(0, self.pressed)  # out of the hook at once: Windows drops slow hooks
+        return self.user32.CallNextHookEx(None, code, message, data)
+
+    def watch(self, on):
+        if on and not self.hook:
+            self.hook = self.user32.SetWindowsHookExW(WH_KEYBOARD_LL, self.proc, None, 0)
+        elif not on and self.hook:
+            self.user32.UnhookWindowsHookEx(self.hook)
+            self.hook = None
 
 
 def geometry(shape, args, fw, fh):
@@ -31,27 +89,64 @@ def geometry(shape, args, fw, fh):
 
 
 class Ink(QWidget):
-    def __init__(self):
-        super().__init__(
-            None,
-            Qt.Tool
-            | Qt.FramelessWindowHint
-            | Qt.WindowStaysOnTopHint
-            | Qt.WindowTransparentForInput
-            | Qt.WindowDoesNotAcceptFocus,
-        )
+    """cleared(): the user cleared or dismissed every drawing (one Esc, or a click on the last one)."""
+
+    def __init__(self, cleared=lambda: None):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setStyleSheet("background: transparent")
         self.marks = []
+        self.boxes = {}  # id(mark) -> its answer card, in frame pixels, as last painted
         self.region = None
+        self.cleared = cleared
         self.clock = QTimer(self)
         self.clock.timeout.connect(self.tick)
+        self.escape = EscapeWatch(self.user_cleared)
 
     def clear(self):
         self.clock.stop()
         self.marks.clear()
+        self.boxes.clear()
+        self.escape.watch(False)
         self.hide()
+
+    def user_cleared(self):
+        if self.marks:
+            self.clear()
+            self.cleared()
+
+    def set_clickable(self, on):
+        """Off while Drive runs: the agent's pointer must reach the app under a drawing."""
+        if self.testAttribute(Qt.WA_TransparentForMouseEvents) == on:
+            visible = self.isVisible()
+            self.setWindowFlag(Qt.WindowTransparentForInput, not on)
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, not on)
+            if visible:
+                self.show()
+
+    def mark_at(self, point):
+        """The newest drawing under a point in widget coordinates, or None."""
+        fw, fh = self.region[-2:]
+        at = QPointF(point.x() * fw / self.width(), point.y() * fh / self.height())
+        for mark in reversed(self.marks):
+            area = mark[2].adjusted(-12, -12, 12, 12)
+            if area.contains(at) or (box := self.boxes.get(id(mark))) is not None and box.contains(at):
+                return mark
+        return None
+
+    def mousePressEvent(self, event):
+        if injected() or not self.marks:
+            return event.ignore()
+        if (mark := self.mark_at(event.position())) is not None:
+            self.marks.remove(mark)
+            self.boxes.pop(id(mark), None)
+            if not self.marks:
+                self.clear()
+                self.cleared()
+                return None
+            self.update()
+        return None
 
     def tick(self):
         now = time.monotonic()
@@ -94,6 +189,7 @@ class Ink(QWidget):
             return False
         now = time.monotonic()
         self.marks.append((shape, params, rect, points, now, math.inf if params.get("keep") else now + ttl))
+        self.escape.watch(True)
         self.show()
         self.clock.start(33)
         self.update()
@@ -105,7 +201,8 @@ class Ink(QWidget):
         fw, fh = self.region[-2:]
         painter.scale(self.width() / fw, self.height() / fh)
         now = time.monotonic()
-        for shape, a, rect, points, started, end in self.marks:
+        for mark in self.marks:
+            shape, a, rect, points, started, end = mark
             painter.save()
             painter.setOpacity(min(1, max(0, (end - now) * 3)))
             name = a.get("color", "#fc5424")
@@ -154,6 +251,7 @@ class Ink(QWidget):
                 painter.setPen(QPen(color, 2))
                 painter.setBrush(QColor("#202330"))
                 painter.drawRoundedRect(box, 12, 12)
+                self.boxes[id(mark)] = QRectF(box)
                 painter.setPen(Qt.white)
                 painter.drawText(box.adjusted(12, 8, -12, -8), Qt.TextWordWrap, text)
             painter.restore()

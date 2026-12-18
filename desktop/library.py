@@ -5,7 +5,9 @@ import os
 import tempfile
 from pathlib import Path
 
+import recall
 import win32crypt
+from tasks import Task
 
 from freefall.server.routines import catalog
 
@@ -16,6 +18,7 @@ class Library:
         self.notes = {}
         self.routines = []
         self.history = []
+        self.recall = recall.empty()  # recent tasks and stated preferences (recall.py)
         self.remember = False
         self.unavailable = False
 
@@ -27,7 +30,8 @@ class Library:
             catalog(data)
             self.notes, self.routines = data["notes"], data["routines"]
             self.remember = data["remember"]
-            self.history = data["history"] if self.remember else []
+            self.history = [Task.loaded(row) for row in data["history"]] if self.remember else []
+            self.recall = recall.valid(data.get("recall", {}))  # absent before this version
         except FileNotFoundError:
             return
         except Exception:
@@ -40,7 +44,8 @@ class Library:
             notes=self.notes,
             routines=self.routines,
             remember=self.remember,
-            history=self.history[:50] if self.remember else [],
+            history=[task.saved() for task in self.history[:50]] if self.remember else [],
+            recall=self.recall,
         )
         catalog(data)
         payload = win32crypt.CryptProtectData(json.dumps(data).encode(), "Kitewake", None, None, None, 1)
@@ -53,7 +58,11 @@ class Library:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def memory(self, target):
+    def memory(self, target, recalled=False):
+        """What the planner gets with a task: the notes for its scope, then what memory recalls, within 2000."""
         general = self.notes.get("*", "")
         specific = self.notes.get(target.casefold(), "") if target else ""
-        return "\n".join(filter(None, [general, specific]))
+        notes = "\n".join(filter(None, [general, specific]))
+        room = 2000 - len(notes) - 1
+        extra = recall.context(self.recall)[: max(0, room)] if recalled else ""
+        return "\n".join(filter(None, [notes, extra]))

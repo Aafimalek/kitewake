@@ -1,6 +1,7 @@
 """Kitewake settings. Each tab lives in its own module, and TABS sets their order."""
 
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QMessageBox, QTabWidget, QVBoxLayout
+from settings.companion import Companion
 from settings.memory import Memory
 from settings.models import Models
 from settings.personalize import Personalize
@@ -8,7 +9,7 @@ from settings.safety import Safety
 from settings.setup import Setup
 from settings.voice import Voice
 
-TABS = [Models, Voice, Personalize, Safety, Memory, Setup]
+TABS = [Models, Voice, Personalize, Companion, Safety, Memory, Setup]
 
 
 class Settings(QDialog):
@@ -24,6 +25,10 @@ class Settings(QDialog):
         layout.addWidget(self.tabs)
         for tab in TABS:
             self.tabs.addTab(tab(prefs, library), tab.title)
+        self.ensurePolished()  # the stylesheet's tab padding counts
+        margins = layout.contentsMargins()
+        bar = self.tabs.tabBar().sizeHint().width() + margins.left() + margins.right() + 2
+        self.setMinimumWidth(max(self.minimumWidth(), bar))  # every tab in view, none behind scroll arrows
         actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         actions.accepted.connect(self.save)
         actions.rejected.connect(self.reject)

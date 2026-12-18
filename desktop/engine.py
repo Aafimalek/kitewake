@@ -38,6 +38,10 @@ LIVE = ["gemini-live:gemini-live-1", "openai-realtime:gpt-realtime"]
 VENDORS = {"chatgpt", "openai", "openrouter", "anthropic", "gemini", "ollama", "lmstudio", "vllm", "deepseek", "vercel"}
 
 
+# Said once per recording when the chosen microphone is gone, because Windows still has one to listen with.
+MIC_FALLBACK = "{} is not connected. Using the system default microphone."
+
+
 def input_devices(sd):
     return {
         f"{d['name']} ({sd.query_hostapis(d['hostapi'])['name']})": i
@@ -74,6 +78,12 @@ def credential(vendor, value=None):
     return ""
 
 
+def secrets():
+    """Every key saved in Credential Manager. They are not in the environment between tasks, so anything
+    redacted outside a run (the log, the diagnostic report) has to hand them to freefall.redact itself."""
+    return [key for key in (credential(vendor) for vendor in sorted(VENDORS)) if key]
+
+
 @contextlib.contextmanager
 def keys(*specs):
     # Let the upstream redactor see the same secrets as the provider clients.
@@ -103,6 +113,11 @@ def worker_path():
     return Path(__file__).resolve().parents[1] / "clients/target/release/freefall-worker.exe"
 
 
+def speech_path():
+    """The helper that recognizes speech with Windows' own recognizer, beside the worker."""
+    return worker_path().with_name("KitewakeSpeech.exe")
+
+
 @dataclass(frozen=True)
 class Request:
     text: str
@@ -120,6 +135,7 @@ class Request:
     routine_only: bool = False
     speed: str = "normal"  # the worker's --speed
     pointer: str = "standard"  # the worker's --pointer
+    insert: bool = False  # type text, a reply Kitewake gave, into the focused field (Session.insert_answer)
 
     def validate(self):
         if len(self.memory) > 2000 or self.screen and self.target:
@@ -145,6 +161,8 @@ class Request:
             raise ValueError("Choose a speed and pointer tolerance in Safety.")
         if self.mode == "background" and not self.target:
             raise ValueError("Choose a target app for Background.")
+        if self.insert and (self.model == DEMO or self.mode == "guide" or self.live):
+            raise ValueError("Insert types into an app: choose Dry-run, Background or Drive with a real model.")
         if self.target and (not self.target.isprintable() or len(self.target) > 256):
             raise ValueError("Invalid target app.")
         if self.routines or self.routine_only:
@@ -270,9 +288,27 @@ class Desktop:
                 started = True
                 if self.req.live:
                     self.live_task = asyncio.create_task(self.listen())
+                elif self.req.insert:
+                    await self.start_insert()
                 else:
                     await self.session.start(self.req.text, user=True)
                     self.job = self.session.job
+
+    async def start_insert(self):
+        """Type the reply as one line. It is Done only when the client typed it (or Dry-run planned it)."""
+        job = await self.session.insert_answer(self.req.text)
+        if job is None:  # refused before typing; the brain said why
+            self.result = "Failed"
+            self.finished.set()
+            return
+
+        def inserted(task):
+            lines = [] if task.cancelled() or task.exception() else task.result()
+            self.result = "Done" if lines and lines[-1].endswith(" (ok)") else "Failed"
+            self.finished.set()
+
+        self.job = job
+        job.add_done_callback(inserted)
 
     async def listen(self):
         import sounddevice as sd
@@ -287,7 +323,7 @@ class Desktop:
             if self.req.microphone and self.req.microphone != "System default":
                 device = input_devices(sd).get(self.req.microphone)
                 if device is None:
-                    raise ValueError("Microphone disconnected. Select another microphone.")
+                    self.notify("notice", MIC_FALLBACK.format(self.req.microphone))
             mic_rate = int(sd.query_devices(device, kind="input")["default_samplerate"])
             speaker_rate = int(sd.query_devices(kind="output")["default_samplerate"])
             self.playback = bytearray()
@@ -347,8 +383,8 @@ class Desktop:
             stt_language=r.language,
             codex_bin="windows-store",
         )
-        instant = r.instant()
-        if r.model.startswith("chatgpt:") and not instant:
+        quiet = r.instant() or r.insert  # the planner is not asked: an Insert is one typed line through the gate
+        if r.model.startswith("chatgpt:") and not quiet:
             from freefall.providers._store import store_codex
 
             if not store_codex():
@@ -356,20 +392,21 @@ class Desktop:
         self.session = Session(cfg, self)
         self.session.owner = True  # inherited anonymous pipes, no network listener
         try:
-            for spec in (r.decision, r.live) if instant else (r.model, r.decision, r.live):
+            for spec in (r.decision, r.live) if quiet else (r.model, r.decision, r.live):
                 if spec:
                     self.session.require_key(spec)
         except Exception:
             await self.session.close()
             raise
-        recipients = [] if instant else [r.model]
+        recipients = [] if quiet else [r.model]
         if r.decision != "local":
             recipients.append(r.decision)
         if r.live:
             recipients.append(r.live + " (includes microphone)")
-        if instant:
+        if quiet:
             # Never "fake:demo": the worker would switch to its fake screen and input.
-            named = ", ".join(recipients) or "Kitewake on this PC (instant command, no model)"
+            what = "Insert" if r.insert else "instant command"
+            named = ", ".join(recipients) or f"Kitewake on this PC ({what}, no model)"
         else:
             named = ", ".join(recipients) + (" (includes saved notes)" if r.memory else "")
         env = {

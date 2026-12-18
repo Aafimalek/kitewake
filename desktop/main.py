@@ -5,9 +5,11 @@ import ctypes
 import getpass
 import os
 import sys
+import tempfile
 import time
 from ctypes import wintypes
 from datetime import datetime
+from pathlib import Path
 
 import choice
 import pywintypes
@@ -16,13 +18,17 @@ import win32file
 from engine import DEMO, SPEECH, Config, Request
 from history import show_history
 from hotkeys import Hotkeys
+from shortcuts import Shortcut
 from identity import VERSION
+from companion import Companion, State, injected, region_point
 from ink import Ink
 from job import Job
 from library import Library
+import logs
 from prefs import saved, scratch
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QTextCursor
+import recall
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,9 +47,37 @@ from PySide6.QtWidgets import (
 )
 from settings import Settings
 import startup
+from tasks import CLOCKS, Step, Task, age, duration, pace, safe_line, shorten
 from tray import Tray
-from widgets import STYLE, Background, Buddy, Display, Target, button, icon, kite, note, theme
+import updates
+import voices
+from widgets import STYLE, Background, Display, Target, button, icon, kite, note, theme
 from wizard import Wizard
+
+
+APPROVE_SETTLE = 0.5  # seconds after a confirmation opens in which Yes does not count, as the Mac's approveSettle
+APPROVING = {
+    QEvent.MouseButtonPress,
+    QEvent.MouseButtonRelease,
+    QEvent.MouseButtonDblClick,
+    QEvent.KeyPress,
+    QEvent.KeyRelease,
+}
+
+
+class OnlyTheUser(QObject):
+    """Yes on a confirmation counts only from the user: never input the worker posted (a click or key still on its
+    way when the box opened), and never in the box's first moment. No and the countdown always count."""
+
+    def __init__(self, button):
+        super().__init__(button)
+        self.shown = time.monotonic()
+        button.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() not in APPROVING:
+            return False
+        return time.monotonic() - self.shown < APPROVE_SETTLE or injected()
 
 
 MODES = {
@@ -52,7 +86,7 @@ MODES = {
     "background": "Works inside one app. Your pointer stays put.",
     "drive": "Controls your mouse and keyboard after you approve.",
 }
-TALK = 1
+TALK, OPEN, STOP = 1, 2, 3  # global hotkey ids
 MODELS_TAB = 0  # settings.TABS
 # Requests the brain runs with no model (freefall.instant), as the command box names them.
 INSTANT = ("scroll down", "next tab", "zoom in", "open Notepad", "page down")
@@ -70,17 +104,24 @@ class Panel(QWidget):
         self.questions = []  # nested: a new request can arrive while an older box is open
         self.restore_after_drive = False
         self.quitting = False
+        self.checking = False  # an update check is on its way back
         self.hotkeys = Hotkeys(self)
-        self.library = Library()
+        # Tests and --self-test get a library of their own: nothing they do reaches the user's file.
+        self.library = (
+            Library(Path(tempfile.mkdtemp(prefix="kitewake-test-")) / "library.dat") if testing else Library()
+        )
         if not testing:
             self.library.load()
         self.history = self.library.history
+        self.activity = []  # what the activity area shows: messages, and a Step per command
+        self.steps = {}  # the running task's steps, by command id
+        self.started_at = 0.0
         self.candidate = None
-        self.ink = Ink()
+        self.ink = Ink(self.erase)  # the user cleared or dismissed the drawings
         self.speaker = None
         self.setObjectName("home")
         self.prefs = scratch() if testing else saved()
-        self.buddy = Buddy()
+        self.companion = Companion(self.cancel)
         self.setWindowTitle("Kitewake")
         self.setMinimumWidth(415)
         self.resize(480, 595)
@@ -178,12 +219,17 @@ class Panel(QWidget):
         self.model = note("")
         layout.addWidget(self.model)
         activity = row()
-        self.title = note("Recent", "heading")
+        self.title = note("Activity", "heading")
         self.elapsed = note("", "small")
         self.timer = QTimer(self)
         self.last_answer = ""
         self.copy_answer = button("Copy reply", self.copy_reply)
         self.copy_answer.hide()
+        self.insert_answer = button("Insert reply", self.insert_reply)
+        self.insert_answer.setToolTip(
+            "Types the reply into the field you were in, through the safety checks, in this mode"
+        )
+        self.insert_answer.hide()
         self.timer.timeout.connect(self.update_elapsed)
         activity.addWidget(self.title)
         activity.addWidget(self.elapsed)
@@ -203,13 +249,30 @@ class Panel(QWidget):
         self.log.setOpenLinks(False)
         self.log.setMinimumHeight(104)
         layout.addWidget(self.log, 1)
+        recent = row()
+        recent.addWidget(note("Recent", "heading"))
+        recent.addStretch()
+        recent.addWidget(button("See all", lambda: show_history(self)))
+        self.recent = QVBoxLayout()
+        self.recent.setSpacing(1)
+        layout.addLayout(self.recent)
         footer = row()
         footer.addWidget(button("History", lambda: show_history(self)))
         footer.addWidget(button("Routines", lambda: show_history(self, True)))
         footer.addWidget(self.copy_answer)
+        footer.addWidget(self.insert_answer)
         footer.addStretch()
         footer.addWidget(note("Esc twice to stop"))
-        self.tray = Tray(self, self.reveal, self.open_settings, self.erase, self.cancel, self.show_about, self.quit)
+        self.tray = Tray(
+            self,
+            self.reveal,
+            self.open_settings,
+            lambda: self.check_updates(),  # the menu would hand a QAction's checked flag to `daily`
+            self.erase,
+            self.cancel,
+            self.show_about,
+            self.quit,
+        )
         if not testing:
             self.tray.show()
         self.load()
@@ -223,10 +286,16 @@ class Panel(QWidget):
         QApplication.instance().installEventFilter(self)
 
     def eventFilter(self, watched, event):
-        # Keep every Kitewake window, dialogs and menus included, out of the screen stream.
         if event.type() == QEvent.Show and watched.isWidgetType() and watched.isWindow():
-            ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(watched.winId()), 0x11)
+            self.cloak(watched)
         return False
+
+    def cloak(self, window):
+        """Keep a Kitewake window, dialogs and menus included, out of the screen stream, unless Settings > Companion
+        lets the model see it. The drawings have a setting of their own."""
+        seen = self.prefs["ink_seen"] if window is self.ink else self.prefs["self_seen"]
+        affinity = 0 if seen else 0x11  # WDA_NONE or WDA_EXCLUDEFROMCAPTURE
+        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(window.winId()), affinity)
 
     def about_dialog(self):
         dialog = QDialog(self)
@@ -290,22 +359,11 @@ class Panel(QWidget):
 
     def load(self):
         theme(self.prefs["theme"])
+        self.speaker = None  # Settings may have changed the reply voice, so the next reply makes one
         self.planner = self.prefs["model"]
         self.speech = SPEECH[0] if self.planner == DEMO else self.prefs["speech"]
         self.decision = self.prefs["decision"]
-        self.hotkeys.unregister(TALK)
-        msg = "Hold the mic"
-        talk = None
-        if not self.testing and self.prefs["hotkey"]:
-            binding = self.prefs["binding"]
-            if self.hotkeys.register(TALK, binding, self.push_to_talk):
-                msg = "Hold " + binding
-                talk = binding
-            else:
-                msg = "Shortcut busy • Hold the mic"
-        self.tray.set_talk(talk)
-        self.voice.setText(msg + "  ·  " + self.speech)
-        self.mic.setToolTip(self.voice.text())
+        self.register_shortcuts()
         demo = self.planner == DEMO
         self.show_offer()
         if demo or self.group.checkedButton().property("mode") == "drive" and not self.prefs["drive"]:
@@ -315,15 +373,55 @@ class Panel(QWidget):
         )
         self.run.setText("Try demo" if demo else "Run")
         self.ask.setPlaceholderText("Try the sample task" if demo else "Ask Kitewake to do something")
-        self.log.setPlainText(
+        self.show_activity(
             "Try demo runs a fixed sequence on a sample screen. Pick a real model for your own tasks."
             if demo
             else "Pick a visible app for Private, or share the selected display. You’ll confirm before capture starts."
         )
         if self.library.unavailable:
-            self.log.setPlainText("Could not unlock your saved data. The file is preserved.")
+            self.show_activity("Could not unlock your saved data. The file is preserved.")
         self.update_mode()
         self.busy(False)
+        self.companion.configure(
+            not self.testing and self.prefs["buddy"], self.prefs["follow"], self.prefs["companion_speed"]
+        )
+        for window in QApplication.topLevelWidgets():
+            if window.isVisible():
+                self.cloak(window)
+
+    def register_shortcuts(self):
+        """Take the global shortcuts from Windows. A shortcut another app holds is named busy."""
+        for id in (TALK, OPEN, STOP):
+            self.hotkeys.unregister(id)
+        msg, talk = "Hold the mic", None
+        if not self.testing:
+            if self.prefs["hotkey"] and (shortcut := Shortcut.parse(self.prefs["binding"])):
+                if self.hotkeys.register(TALK, shortcut, self.push_to_talk):
+                    msg, talk = "Hold " + shortcut.text, shortcut.text
+                else:
+                    msg = "Shortcut busy • Hold the mic"
+            for id, key, act in (
+                (OPEN, "open_binding", self.open_shortcut),
+                (STOP, "stop_binding", self.stop_shortcut),
+            ):
+                if shortcut := Shortcut.parse(self.prefs[key]):
+                    self.hotkeys.register(id, shortcut, act)
+        self.tray.set_talk(talk)
+        self.voice.setText(msg + "  ·  " + self.speech)
+        self.mic.setToolTip(self.voice.text())
+
+    def open_shortcut(self):
+        """Bring Kitewake forward, but never in the middle of Drive: it would take the focus from the target."""
+        if self.job and self.job.engine.req.mode == "drive":
+            return False
+        self.reveal()
+        return True
+
+    def stop_shortcut(self):
+        if not self.job:
+            return False
+        self.cancel()
+        return True
 
     def nativeEvent(self, kind, address):
         if self.hotkeys.handle(wintypes.MSG.from_address(int(address))):
@@ -342,6 +440,8 @@ class Panel(QWidget):
     def configure(self, tab=None):
         if self.job or self.wizard:
             return
+        for id in (TALK, OPEN, STOP):
+            self.hotkeys.unregister(id)  # so Settings can record them
         dialog = Settings(self, self.prefs, self.library)
         if tab is not None:
             dialog.tabs.setCurrentIndex(tab)
@@ -349,6 +449,7 @@ class Panel(QWidget):
             self.load()
         else:
             self.show_offer()  # Check and save stores a key before Settings closes
+            self.register_shortcuts()
         dialog.deleteLater()
         if dialog.onboard:
             self.onboard(again=True)
@@ -357,6 +458,11 @@ class Panel(QWidget):
         """What a launch shows: the first-run window until it is done, else the panel. show=False: the tray only."""
         first_run = self.onboarding_due()  # before pick_first_model, which saves a planner
         self.pick_first_model()
+        # The daily check. It asks nothing while Personalize keeps it off, so the timer can always run.
+        self.daily = QTimer(self)
+        self.daily.timeout.connect(lambda: self.check_updates(daily=True))
+        self.daily.start(3600_000)
+        QTimer.singleShot(30_000, self, lambda: self.check_updates(daily=True))  # self: dropped if the panel goes
         if first_run:
             self.onboard()
         elif show:
@@ -367,6 +473,37 @@ class Panel(QWidget):
         self.reveal()
         if not self.wizard:
             self.configure()
+
+    def check_updates(self, daily=False):
+        """Check for updates… in the tray menu, and the opt-in daily check.
+
+        Kitewake asks GitHub nothing before one of these two: the daily check is off until Personalize turns
+        it on, and then asks at most once a day.
+        """
+        now = time.time()
+        if self.checking or (daily and not updates.due(self.prefs["updates"], self.prefs["update_checked"], now)):
+            return
+        self.checking = True
+        self.prefs["update_checked"] = now
+        Background(lambda: updates.look(VERSION), lambda answer: self.show_update(answer, daily), self)
+
+    def show_update(self, answer, daily):
+        """What the check found. The daily one only tells, and never interrupts."""
+        self.checking = False
+        found = answer.newer
+        if daily and (not found or self.job or self.wizard or QApplication.activeModalWidget()):
+            return
+        box = QMessageBox(QMessageBox.Information, "Kitewake", "", QMessageBox.Close, self)
+        page = None
+        if found:
+            box.setText(f"Kitewake {found.version} is available. You have {VERSION}.")
+            box.setInformativeText("Kitewake does not install it. The release page has the installer.")
+            page = box.addButton("Open release page", QMessageBox.AcceptRole)
+        else:
+            box.setText(answer.problem or f"Kitewake {VERSION} is the newest.")
+        box.exec()
+        if page is not None and box.clickedButton() is page:
+            QDesktopServices.openUrl(QUrl(found.page))
 
     def onboarding_due(self):
         """True until the first run is done."""
@@ -457,6 +594,34 @@ class Panel(QWidget):
         if self.job and hasattr(self.job.engine, "session"):
             self.job.post(self.job.engine.session.draw_event, {"kind": "cleared", "by": "user"})
 
+    def insert_reply(self):
+        """Type the last reply into the field the user was in: one line through the safety gate, in this mode."""
+        if self.job or self.wizard or not self.last_answer:
+            return
+        target = self.target.target()
+        req = Request(
+            self.last_answer,
+            self.planner,
+            self.mode,
+            target,
+            decision=self.decision,
+            screen="" if target else self.display.currentData(),
+            speed=self.prefs["speed"].lower(),
+            pointer=self.prefs["pointer"].lower(),
+            insert=True,
+        )
+        try:
+            if req.screen is None:
+                raise ValueError("Choose an available display.")
+            req.validate()
+        except ValueError as exc:
+            self.append(str(exc))
+            return
+        if self.mode != "background" and not self.testing:  # the reply goes to the app in front, never Kitewake
+            self.restore_after_drive = True
+            self.showMinimized()
+        self.start(Job(req), "Inserting")
+
     def copy_reply(self):
         if self.last_answer:
             QApplication.clipboard().setText(self.last_answer)
@@ -466,12 +631,11 @@ class Panel(QWidget):
         self.last_answer = text
         self.copy_answer.setText("Copy reply")
         self.copy_answer.show()
+        self.insert_answer.setVisible(self.planner != DEMO)
         if not self.prefs["speak"] or self.job.engine.req.live:
             return
         try:
-            from win32com.client import Dispatch
-
-            self.speaker = self.speaker or Dispatch("SAPI.SpVoice")
+            self.speaker = self.speaker or voices.speaker(self.prefs["voice"], self.prefs["voice_rate"])
             self.speaker.Speak(text[:4000], 17)  # asynchronous literal text, never XML
         except Exception:
             self.append("Windows speech playback unavailable.")
@@ -496,7 +660,8 @@ class Panel(QWidget):
         self.target.setEnabled(not value)
         self.display.setEnabled(not value)
         self.welcome.setEnabled(not value)
-        self.title.setText("Now" if value else "Recent")
+        self.title.setText("Now" if value else "Activity")
+        self.refresh_recent()
         self.tray.set_busy(value, listening=bool(value and self.job and self.job.speech))
         self.log.setAccessibleName("Task activity")
         self.display.setAccessibleName("Display to share")
@@ -530,7 +695,7 @@ class Panel(QWidget):
             self.prefs["live"] if live else "",
             "local" if demo else self.decision,
             screen="" if demo or target else self.display.currentData(),
-            memory="" if demo else self.library.memory(target),
+            memory="" if demo else self.library.memory(target, self.prefs["recall"]),
             routines=tuple(self.library.routines) if not demo else (),
             drawing=not demo and self.prefs["draw"],
             language=self.prefs["language"],
@@ -546,28 +711,44 @@ class Panel(QWidget):
                 raise ValueError("Enable Drive in Personalize first.")
             req.validate()
         except ValueError as exc:
-            self.log.setPlainText(str(exc))
+            self.show_activity(str(exc))
             return
         if self.mode == "drive" and not self.testing:
             self.restore_after_drive = True
             self.showMinimized()
+        self.remember_task(req)
         self.start(Job(req), "Starting" if demo else "Permission")
+
+    def remember_task(self, req):
+        """Memory keeps the tasks the user asks for, after this one's request was built: it carries the earlier ones."""
+        if self.prefs["recall"] and req.model != DEMO and not req.live and not req.routine_only:
+            if not self.library.unavailable:
+                recall.record(self.library.recall, req.text)
+                with contextlib.suppress(Exception):  # kept for this session when the library cannot be written
+                    self.library.save()
 
     def start(self, job, status):
         self.erase()
+        drive = not job.speech and job.engine.req.mode == "drive"
+        self.ink.set_clickable(not drive)
+        self.companion.begin(State.LISTENING if job.speech else State.THINKING, stoppable=not drive)
         self.candidate = None
-        self.last_answer = ""
-        self.copy_answer.hide()
+        if not job.engine.req.insert:  # an Insert keeps the reply it types
+            self.last_answer = ""
+            self.copy_answer.hide()
+        self.insert_answer.hide()
         self.save_plan.hide()
         self.transcribed = False
+        self.steps = {}
         self.began = time.monotonic()
+        self.started_at = time.time()
         self.timer.start(500)
         self.update_elapsed()
         self.job = job
         self.busy(True)
         self.status.setStyleSheet("")
         self.status.setText("●  " + status)
-        self.log.setPlainText(
+        self.show_activity(
             "Listening…" if job.speech else ("Live voice" if job.engine.req.live else job.engine.req.text)
         )
         job.event.connect(self.event_received)
@@ -575,9 +756,61 @@ class Panel(QWidget):
         job.start()
 
     def append(self, text):
-        self.log.moveCursor(QTextCursor.End)
-        self.log.insertPlainText("\n" + text)
-        self.log.ensureCursorVisible()
+        self.activity.append(text)
+        self.draw_activity()
+
+    def show_activity(self, *entries):
+        """Replace what the activity area shows: plain messages, and the steps of the running task."""
+        self.activity = list(entries)
+        self.draw_activity()
+
+    def step_text(self, step):
+        if not step.line:  # its confirmation is open, so the brain has not sent the line yet
+            return f"›  Waiting for you   ·   in {step.left} s"
+        return "›  " + step.line + (f"   ·   {pace(step.total)}" if step.total else "")
+
+    def draw_activity(self):
+        """Draw the whole activity area. A step is drawn again when its clocks or its countdown arrive."""
+        bar = self.log.verticalScrollBar()
+        at_end = bar.value() >= bar.maximum() - 2
+        where = bar.value()
+        self.log.setPlainText(
+            "\n".join(entry if isinstance(entry, str) else self.step_text(entry) for entry in self.activity)
+        )
+        bar.setValue(bar.maximum() if at_end else where)  # never scroll away from what is being read
+
+    def refresh_recent(self):
+        """The last three tasks under the activity area: result, how long each took, and how long ago."""
+
+        def drop(item):
+            """Off the panel now, not when the event loop next runs: a kept widget draws over the one below."""
+            if widget := item.widget():
+                widget.setParent(None)
+                widget.deleteLater()
+            elif line := item.layout():
+                while (cell := line.takeAt(0)) is not None:
+                    drop(cell)
+                line.deleteLater()
+
+        while (old := self.recent.takeAt(0)) is not None:
+            drop(old)
+        if not self.history:
+            self.recent.addWidget(note("Nothing yet. Ask for something above.", "small"))
+            return
+        now = time.time()
+        for task in self.history[:3]:
+            line = QHBoxLayout()
+            line.setSpacing(7)
+            for text, kind, stretch in (
+                (task.result, "small", 0),
+                (shorten(task.request or "Live voice"), "muted", 1),
+                (duration(task.seconds) if task.seconds else "", "small", 0),
+                (age(task.started, now), "small", 0),
+            ):
+                label = note(text, kind)
+                label.setWordWrap(False)
+                line.addWidget(label, stretch)
+            self.recent.addLayout(line)
 
     def event_received(self, kind, data):
         job = self.job
@@ -589,11 +822,12 @@ class Panel(QWidget):
 
     def show_label(self, job, data):
         self.status.setText("●  " + data["label"])
+        self.companion.set_label(data["label"])
 
     def review_transcript(self, job, text):
         self.transcribed = True
         self.ask.setText(text)
-        self.log.setPlainText("Review your transcript and press Enter to run.")
+        self.show_activity("Review your transcript and press Enter to run.")
 
     def say(self, job, data):
         self.append(data["text"])
@@ -663,19 +897,31 @@ class Panel(QWidget):
     def show_error(self, job, data):
         self.append(data["message"])
 
+    def show_notice(self, job, text):
+        """A line about this recording: the microphone or the speech service was not the one you chose."""
+        self.append(text)
+
     def confirm(self, job, data):
         box = QMessageBox(QMessageBox.Warning, "Kitewake • Confirm action", "", QMessageBox.Yes | QMessageBox.No)
         box.setTextFormat(Qt.PlainText)
         box.setText("Allow this action once?\n\n" + data["summary"])
         box.setDefaultButton(QMessageBox.No)
         box.setWindowFlag(Qt.WindowStaysOnTopHint)
+        yes = box.button(QMessageBox.Yes)
+        yes.setText("Yes")  # no "&Yes" mnemonic: a "y" typed while the box opens must not approve
+        OnlyTheUser(yes)
         self.questions.append(box)
-        left = [self.prefs["countdown"]]  # seconds; not choosing Yes in time refuses (Settings > Safety)
+        step = self.step_for(data["cmd_id"])
+        since = time.monotonic()
+        # Seconds; not choosing Yes in time refuses (Settings > Safety). The count is the step's own, so a
+        # second confirmation opening over this one never shortens it.
+        step.left = self.prefs["countdown"]
 
         def tick():
-            box.setInformativeText(f"Kitewake does not do it unless you choose Yes within {left[0]} s.")
-            left[0] -= 1
-            if left[0] < 0:
+            box.setInformativeText(f"Kitewake does not do it unless you choose Yes within {step.left} s.")
+            self.draw_activity()
+            step.left -= 1
+            if step.left < 0:
                 box.reject()
 
         timer = QTimer(box)
@@ -683,18 +929,38 @@ class Panel(QWidget):
         tick()
         timer.start(1000)
         approved = box.exec() == QMessageBox.Yes
+        step.waited = (time.monotonic() - since) * 1000
+        if not approved:  # the action never ran, so it is no action of this task
+            self.steps.pop(data["cmd_id"], None)
+            self.activity = [entry for entry in self.activity if entry is not step]
+        self.draw_activity()
         self.questions.remove(box)
         if self.job is job and not job.cancelled.is_set():
             job.post(job.engine.session.resolve, data["confirm_id"], approved)
 
+    def step_for(self, cmd_id):
+        """The timeline row for one command. A confirmation opens the row before the command line arrives."""
+        step = self.steps.get(cmd_id)
+        if step is None:
+            step = self.steps[cmd_id] = Step()
+            self.activity.append(step)
+        return step
+
     def show_commands(self, job, data):
         for cmd in data["cmds"]:
-            line = cmd["line"]
-            verb = line.split(" ", 1)[0]
-            if verb not in ("say", "done"):
-                self.append("›  " + ("Type text" if verb == "type" else line[:180]))
-            if self.planner != DEMO and self.prefs["buddy"]:
-                self.buddy.fly(data.get("desktop_region"), cmd.get("target"))
+            self.step_for(cmd["cmd_id"]).line = safe_line(cmd["line"])
+            if self.planner != DEMO:  # the Demo's targets are on its sample screen
+                self.companion.fly(region_point(data.get("desktop_region"), cmd.get("target")))
+        self.draw_activity()
+
+    def show_clocks(self, job, data):
+        """The six clocks for one command. The brain sends them again when the app response or feedback lands.
+
+        A command the panel never showed (a screenshot, a drawing, one the gate blocked) is no row of its own.
+        """
+        if step := self.steps.get(data["cmd_id"]):
+            step.ms = [data.get(field) for _, field in CLOCKS]
+            self.draw_activity()
 
     def update_task(self, job, data):
         if data.get("routine"):
@@ -720,8 +986,10 @@ class Panel(QWidget):
         "desktop.draw": lambda self, job, data: self.draw(job, data, data["cmds"][0]),
         "ink.draw": lambda self, job, data: self.draw(job, data, None),
         "error": show_error,
+        "notice": show_notice,
         "confirm.request": confirm,
         "computer.commands": show_commands,
+        "clock.report": show_clocks,
         "task.updated": update_task,
         "live.transcript": live_transcript,
         "live.state": live_state,
@@ -729,7 +997,6 @@ class Panel(QWidget):
 
     def cancel(self):
         self.erase()
-        self.buddy.hide()
         if self.speaker:
             try:
                 self.speaker.Speak("", 19)
@@ -750,22 +1017,34 @@ class Panel(QWidget):
         for box in self.questions:
             box.reject()
         self.busy(False)
+        self.ink.set_clickable(True)
+        self.companion.end(job.result)
         self.status.setText("●  " + job.result)
         if job.result == "Failed":
             self.status.setStyleSheet("background:#ffe2d9;color:#962b10")
         else:
             self.status.setStyleSheet("")
-        if not job.speech:
+        if job.engine.req.insert:
+            dry = job.engine.req.mode == "dry-run"
+            done = "Dry run: planned, nothing typed" if dry else "Inserted"
+            self.append(done if job.result == "Done" else "Insert did not run")
+            self.insert_answer.setVisible(bool(self.last_answer))
+        elif not job.speech:
             self.history.insert(
                 0,
-                (
-                    datetime.now().strftime("%d %b %H:%M"),
-                    job.result,
-                    self.log.toPlainText()[:20000],
-                    job.engine.req.text,
+                Task(
+                    at=datetime.fromtimestamp(self.started_at).strftime("%d %b %H:%M"),
+                    result=job.result,
+                    log=self.log.toPlainText()[:20000],
+                    request=job.engine.req.text,
+                    mode=job.engine.req.mode,
+                    started=self.started_at,
+                    seconds=time.monotonic() - self.began,
+                    steps=list(self.steps.values()),
                 ),
             )
             del self.history[50:]
+            self.refresh_recent()
             if self.library.remember:
                 self.persist()
             self.save_plan.setVisible(bool(self.candidate and job.result == "Done"))
@@ -871,13 +1150,15 @@ def main():
             ok = (
                 panel.windowTitle() == panel.tray.toolTip() == "Kitewake"
                 and panel.history
-                and panel.history[0][1] == "Done"
+                and panel.history[0].result == "Done"
                 and "click 640" in panel.log.toPlainText()
             )
             app.exit(0 if ok else 1)
 
         panel.job.finished.connect(check)
     else:
+        logs.start()  # not under --self-test and not in tests: those leave the log closed or in a tmp directory
+        logs.log.info("Kitewake %s started", VERSION)
         panel.answer_launches(instance)
         startup.refresh()
         panel.launch(show=startup.TRAY not in sys.argv)

@@ -1,0 +1,286 @@
+"""The companion and its pill, drawings a click or one Esc dismisses, and what of Kitewake the model may see."""
+
+import ctypes
+import sys
+import threading
+from types import SimpleNamespace
+
+import pytest
+from companion import HOLD_AFTER, REST, TRAIL, Companion, State, flight_point, flight_seconds
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+REGION = (0, 0, 480, 300, 480, 300)
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication(sys.argv[:1])
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def kite(app):
+    """A companion with a fixed pointer and a clock the test moves."""
+    pointer, clock, stops = [QPoint(400, 300)], Clock(), []
+    c = Companion(lambda: stops.append(True), cursor=lambda: pointer[0], clock=clock)
+    c.pointer, c.time, c.stops = pointer, clock, stops
+    yield c
+    c.configure(False, False, "Normal")
+
+
+def settle(c, ticks=40):
+    for _ in range(ticks):
+        c.tick()
+
+
+def test_the_pill_names_what_the_brain_says():
+    assert [State.from_label(w) for w in ("Listening", "Thinking", "Working", "Waiting for you", "Paused")] == [
+        State.LISTENING,
+        State.THINKING,
+        State.WORKING,
+        State.WAITING,
+        State.PAUSED,
+    ]
+    assert State.from_label("Done") == State.from_label("Nonsense") == State.IDLE  # only the app says Done
+    assert State.WAITING.dot == State.PAUSED.dot != State.WORKING.dot
+    assert len({State.ERROR.dot, State.DONE.dot, State.WORKING.dot}) == 3
+
+
+def test_a_flight_arcs_from_start_to_end_and_takes_longer_when_further():
+    start, end = QPointF(0, 500), QPointF(800, 500)
+    assert flight_point(start, end, 0) == start and flight_point(start, end, 1) == end
+    assert flight_point(start, end, 0.5).y() < 500  # lifted into an arc on the way
+    assert flight_seconds(10) == 0.55 and flight_seconds(5000) == 1.2
+    assert flight_seconds(900, factor=1.6) < flight_seconds(900) < flight_seconds(900, factor=0.65)
+
+
+def test_the_kite_follows_the_pointer_when_idle_and_hides_when_told_not_to(kite):
+    kite.configure(True, True, "Normal")
+    settle(kite)
+    assert kite.kite.isVisible() and not kite.pill.isVisible()
+    assert (kite.tip - QPointF(kite.pointer[0] + REST)).manhattanLength() < 1
+    kite.pointer[0] = QPoint(100, 100)
+    settle(kite)
+    assert (kite.tip - QPointF(QPoint(100, 100) + REST)).manhattanLength() < 1
+    kite.configure(True, False, "Normal")  # no task and no following: nothing on screen
+    assert not kite.kite.isVisible() and not kite.timer.isActive()
+
+
+def test_the_kite_flies_to_a_target_leaves_a_trail_then_returns(kite):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.THINKING, stoppable=True)
+    settle(kite)
+    kite.fly(QPoint(50, 60))
+    kite.time.t += 0.2
+    kite.tick()
+    assert 0 < len(kite.trail) <= TRAIL
+    kite.time.t += 0.5  # a 0.55 s flight
+    kite.tick()
+    assert kite.tip == QPointF(50, 60) and kite.flight is None
+    kite.time.t += 1  # it stays on the target a moment (1.6 s)
+    settle(kite, 3)
+    assert (kite.tip - QPointF(50, 60)).manhattanLength() < 1
+    kite.time.t += 2
+    settle(kite)
+    assert (kite.tip - QPointF(kite.pointer[0] + REST)).manhattanLength() < 1 and not kite.trail
+
+
+def test_the_pill_offers_stop_except_in_drive_and_holds_the_result(kite, monkeypatch):
+    monkeypatch.setattr("companion.injected", lambda: False)
+    kite.configure(True, False, "Normal")
+    kite.begin(State.THINKING, stoppable=True)
+    kite.set_label("Working")
+    assert kite.pill.isVisible() and kite.pill.text.text() == "Working" and kite.pill.stop.isVisibleTo(kite.pill)
+    QTest.mouseClick(kite.pill.stop, Qt.LeftButton)
+    assert kite.stops == [True]
+    kite.begin(State.THINKING, stoppable=False)  # Drive: the agent's pointer could land on the pill
+    assert not kite.pill.stop.isVisibleTo(kite.pill)
+    kite.end("Done")
+    assert kite.pill.text.text() == "Done" and not kite.pill.stop.isVisibleTo(kite.pill)
+    kite.time.t += HOLD_AFTER + 0.1
+    kite.tick()
+    assert kite.state == State.IDLE and not kite.kite.isVisible()
+    kite.end("Stopped")
+    assert kite.state == State.IDLE
+
+
+def test_stop_ignores_a_press_the_worker_posted(kite, monkeypatch):
+    monkeypatch.setattr("companion.injected", lambda: True)
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=True)
+    QTest.mouseClick(kite.pill.stop, Qt.LeftButton)
+    assert kite.stops == []
+
+
+@pytest.fixture
+def ink(app):
+    from ink import Ink
+
+    cleared = []
+    ink = Ink(lambda: cleared.append(True))
+    ink.resize(480, 300)
+    ink.cleared_calls = cleared
+    yield ink
+    ink.clear()
+
+
+def test_a_click_dismisses_one_drawing_and_the_last_clears_them(ink, monkeypatch):
+    monkeypatch.setattr("ink.injected", lambda: False)
+    assert ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))
+    assert ink.draw(REGION, "box", dict(x=300, y=150, w=60, h=40, keep=True))
+    ink.resize(480, 300)
+    assert ink.escape.hook  # one Esc is watched only while drawings show
+    QTest.mouseClick(ink, Qt.LeftButton, pos=QPoint(10, 10))  # on no drawing
+    assert len(ink.marks) == 2
+    QTest.mouseClick(ink, Qt.LeftButton, pos=QPoint(100, 81))
+    assert [m[0] for m in ink.marks] == ["box"] and ink.cleared_calls == []
+    QTest.mouseClick(ink, Qt.LeftButton, pos=QPoint(330, 170))
+    assert ink.marks == [] and ink.cleared_calls == [True]
+    assert not ink.isVisible() and ink.escape.hook is None
+
+
+def test_the_workers_own_click_dismisses_nothing(ink, monkeypatch):
+    monkeypatch.setattr("ink.injected", lambda: True)
+    ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))
+    ink.resize(480, 300)
+    QTest.mouseClick(ink, Qt.LeftButton, pos=QPoint(100, 81))
+    assert len(ink.marks) == 1
+
+
+def test_drawings_let_clicks_through_while_drive_runs(ink):
+    ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))
+    ink.set_clickable(False)
+    assert ink.testAttribute(Qt.WA_TransparentForMouseEvents) and ink.isVisible()
+    ink.set_clickable(True)
+    assert not ink.testAttribute(Qt.WA_TransparentForMouseEvents)
+
+
+def test_one_user_esc_clears_and_the_workers_esc_does_not():
+    from ink import EVENT_TAG, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_SYSKEYDOWN, user_escape
+
+    def key(vk, extra=0):
+        return KBDLLHOOKSTRUCT(vkCode=vk, dwExtraInfo=extra)
+
+    assert user_escape(WM_KEYDOWN, key(0x1B)) and user_escape(WM_SYSKEYDOWN, key(0x1B))
+    assert not user_escape(WM_KEYDOWN, key(0x1B, EVENT_TAG))
+    assert not user_escape(WM_KEYDOWN, key(0x41))
+    assert not user_escape(0x101, key(0x1B))  # the key going up
+
+
+def test_an_esc_clears_the_drawings_and_tells_the_brain(app, tmp_path):
+    from main import Panel
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    events = []
+    session = SimpleNamespace(draw_event=lambda e: events.append(e))
+    panel.job = SimpleNamespace(engine=SimpleNamespace(session=session), post=lambda fn, *a: fn(*a))
+    try:
+        panel.ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))
+        panel.clear_ink.show()
+        panel.ink.escape.pressed()  # what the hook calls for the user's Esc
+        assert panel.ink.marks == [] and not panel.clear_ink.isVisibleTo(panel)
+        assert events == [{"kind": "cleared", "by": "user"}]
+    finally:
+        panel.job = None
+        panel.deleteLater()
+
+
+def test_the_model_sees_drawings_or_kitewake_only_when_allowed(app, tmp_path, monkeypatch):
+    from main import Panel
+    from PySide6.QtCore import QEvent
+
+    app.sendPostedEvents(None, QEvent.DeferredDelete)  # earlier panels' app-wide filters cloak by their own prefs
+    affinity = {}
+    monkeypatch.setattr(
+        ctypes.windll.user32, "SetWindowDisplayAffinity", lambda hwnd, a: affinity.__setitem__(hwnd.value, a) or 1
+    )
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    windows = {"ink": panel.ink, "kite": panel.companion.kite, "pill": panel.companion.pill, "panel": panel}
+    try:
+
+        def seen():
+            for w in windows.values():
+                w.show()
+            return {name: affinity[int(w.winId())] == 0 for name, w in windows.items()}
+
+        assert seen() == dict(ink=False, kite=False, pill=False, panel=False)
+        panel.prefs["ink_seen"] = True
+        panel.load()
+        assert seen() == dict(ink=True, kite=False, pill=False, panel=False)
+        panel.prefs["self_seen"] = True
+        panel.prefs["ink_seen"] = False
+        panel.load()
+        assert affinity[int(panel.winId())] == 0  # a window already open changes at once
+        assert seen() == dict(ink=False, kite=True, pill=True, panel=True)
+    finally:
+        for w in windows.values():
+            w.hide()
+        panel.deleteLater()
+
+
+def test_a_task_drives_the_pill_from_start_to_done(app, tmp_path):
+    from engine import Request
+    from job import Job
+    from main import Panel
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    c = panel.companion
+    c.configure(True, False, "Normal")  # tests keep it off unless they ask
+    job = Job(Request("scroll down", "anthropic:claude-sonnet-4-6", "drive"))
+    job.run = lambda: None
+    try:
+        panel.prefs["drive"] = True
+        panel.start(job, "Permission")
+        assert c.state == State.THINKING and not c.pill.stop.isVisibleTo(c.pill)  # Drive: Esc twice
+        assert panel.ink.testAttribute(Qt.WA_TransparentForMouseEvents)
+        panel.event_received("computer.label.updated", {"label": "Working"})
+        assert c.pill.text.text() == "Working"
+        job.result = "Done"
+        job.wait()
+        panel.complete()
+        assert c.state == State.DONE and not panel.ink.testAttribute(Qt.WA_TransparentForMouseEvents)
+    finally:
+        c.configure(False, False, "Normal")
+        panel.deleteLater()
+
+
+def test_the_companion_flies_to_the_planners_target(app, tmp_path):
+    from main import Panel
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    panel.prefs["model"] = "anthropic:claude-sonnet-4-6"
+    panel.load()
+    c = panel.companion
+    c.configure(True, False, "Normal")
+    flown = []
+    c.fly = flown.append
+    panel.job = SimpleNamespace(cancelled=threading.Event())
+    try:
+        screen = app.primaryScreen().geometry()
+        region = (screen.x(), screen.y(), 1000, 500, 1000, 500)
+        panel.event_received(
+            "computer.commands",
+            {
+                "cmds": [{"cmd_id": "c_1", "line": "click 640 360", "target": {"x": 10, "y": 20}}],
+                "desktop_region": region,
+            },
+        )
+        ratio = app.primaryScreen().devicePixelRatio()
+        assert flown == [QPoint(screen.x() + round(10 / ratio), screen.y() + round(20 / ratio))]
+    finally:
+        panel.job = None
+        c.configure(False, False, "Normal")
+        panel.deleteLater()
