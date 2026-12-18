@@ -713,7 +713,7 @@ class Panel(QWidget):
             if shortcut:
                 with contextlib.suppress(pywintypes.error, OSError):
                     self.dictation.point = win32api.GetCursorPos()
-            self.job.release.set()
+            self.job.finish_recording()
 
     def submit(self, live=False, routine=False, *, point=None):
         if self.job or self.wizard:
