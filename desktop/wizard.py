@@ -6,6 +6,7 @@ pages are the Settings tabs of the same name, so a choice made here is the one S
 
 import os
 
+import accounts
 import onboarding
 from engine import DEMO, Request
 from job import Job
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from freefall import first_model
 from settings.models import Models
 from settings.voice import Voice
 from widgets import button, kite, note
@@ -138,6 +140,10 @@ class Wizard(QWidget):
             self.body.addWidget(
                 button(offer.title, lambda: self.models.model.setCurrentText(offer.spec), "normal"), 0, Qt.AlignLeft
             )
+        for agent in accounts.installed():
+            self.body.addWidget(note(agent.line))
+            add_key = button(agent.button, lambda checked=False, vendor=agent.vendor: self.add_key(vendor), "normal")
+            self.body.addWidget(add_key, 0, Qt.AlignLeft)
         self.body.addWidget(note("See it work first", "heading"))
         self.body.addWidget(
             note(
@@ -150,6 +156,11 @@ class Wizard(QWidget):
         self.looked = note("")
         self.body.addWidget(self.looked)
         self.show_look()
+
+    def add_key(self, vendor):
+        """The planner of the vendor whose key works, with the key field ready for it."""
+        self.models.model.setCurrentText(f"{vendor}:{first_model.default_model(vendor)}")
+        self.models.key.secret.setFocus()
 
     def share_page(self):
         r = onboarding.recipients(self.prefs)

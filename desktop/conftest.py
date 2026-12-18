@@ -1,4 +1,4 @@
-"""Every desktop test runs on a PC with no saved keys, no key variables, no Codex sign-in, no Ollama and no sign-in entry.
+"""Every desktop test runs on a PC with no saved keys, no key variables, no Codex sign-in, no Ollama, no sign-in entry and no agent apps.
 
 Keys live in a dict instead of Windows Credential Manager, and a key check never reaches the network.
 """
@@ -33,6 +33,7 @@ def sign_in(monkeypatch):
 @pytest.fixture(autouse=True)
 def credentials(request, monkeypatch):
     """The saved keys, by Credential Manager target name."""
+    import accounts
     import choice
     import keycheck
     import pywintypes
@@ -47,6 +48,7 @@ def credentials(request, monkeypatch):
             monkeypatch.delenv(name)
     monkeypatch.setattr(choice, "chatgpt_signed_in", lambda: False)
     monkeypatch.setattr(choice, "ollama_models", lambda: [])
+    monkeypatch.setattr(accounts, "installed", lambda env=None: [])  # no Claude Code or Antigravity CLI
     monkeypatch.setattr(keycheck, "status_of", lambda url, headers: None)
     saved = {}
     if request.node.get_closest_marker("real_credentials"):

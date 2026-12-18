@@ -22,6 +22,7 @@ SCENARIOS = [(theme, model) for theme in ("Light", "Dark") for model in ("", "ol
 
 def isolate(scratch):
     """Replace every outside source the panel reads with a fixed one."""
+    import accounts
     import choice
     import onboarding
     import pywintypes
@@ -42,6 +43,7 @@ def isolate(scratch):
         os.environ.pop(name, None)
     choice.chatgpt_signed_in = lambda: True
     choice.ollama_models = lambda: []
+    accounts.installed = lambda env=None: []
     onboarding.microphone_allowed = lambda: False  # the permissions page with its button
     win32gui.EnumWindows = lambda callback, extra: None
     sounddevice.query_devices = lambda *args, **kwargs: []

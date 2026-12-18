@@ -22,7 +22,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
 | First-run wizard with Agent, What is sent, Permissions, Voice and Practice pages that resumes at the saved page | `FreefallCore/Onboarding.swift:18`, `FreefallApp/main.swift:429` | `desktop/onboarding.py:67`, `desktop/wizard.py:34`, `desktop/main.py:352`, `desktop/main.py:862` | ported | `desktop/test_onboarding_flow.py::test_nothing_can_be_sent_before_consent_from_any_path_or_step`, `desktop/test_onboarding_flow.py::test_a_relaunch_resumes_where_the_first_run_left_off`, `desktop/test_onboarding.py::test_walking_through_saves_the_planner_the_consent_and_finishes`, `desktop/test_onboarding.py::test_closing_midway_resumes_there_on_the_next_launch`, `desktop/test_onboarding.py::test_an_install_from_before_the_first_run_window_is_not_asked`, `desktop/test_layout.py::test_every_first_run_page_fits_at_every_scale` |
-| Detect Codex, Claude and Antigravity accounts signed in on this computer | `FreefallCore/AgentAccounts.swift:14` | none | planned | none |
+| Detect Codex, Claude and Antigravity accounts signed in on this computer | `FreefallCore/AgentAccounts.swift:14` | `desktop/accounts.py:50`, `desktop/wizard.py:143`, `desktop/choice.py:28` | windows-equivalent: the ChatGPT plan is found signed in through the Microsoft Store Codex; Claude Code and the Antigravity CLI are found where they install and never run, and their cards lead to an Anthropic or Gemini key as on the Mac | `desktop/test_accounts.py::test_each_install_place_is_found`, `desktop/test_accounts.py::test_a_folder_named_like_a_pattern_is_read_literally`, `desktop/test_accounts.py::test_this_pc_answers_without_running_anything`, `desktop/test_accounts.py::test_the_first_run_points_each_agent_to_its_key`, `desktop/test_first_model.py::test_the_demo_model_offers_the_chatgpt_plan` |
 | Check a key before saving it, with "Save without checking" as a fallback | `FreefallApp/OnboardingAgentStep.swift:266`, `FreefallApp/OnboardingAgentStep.swift:279` | `desktop/keycheck.py:83`, `desktop/settings/models.py:13`, `desktop/settings/models.py:98` | ported | `desktop/test_first_model.py::test_a_pasted_key_is_checked_with_the_provider_before_it_is_saved`, `desktop/test_first_model.py::test_save_with_a_refused_key_keeps_settings_open`, `desktop/test_first_model.py::test_a_custom_base_url_gets_the_key_only_when_the_brain_would_use_it`, `desktop/test_first_model.py::test_a_provider_with_no_check_saves_its_key_as_not_verified` |
 | Consent to what is sent, and to whom, before the first frame | `FreefallCore/Onboarding.swift:19`, `FreefallApp/ShareView.swift:56` | `desktop/onboarding.py:244`, `desktop/onboarding.py:287`, `desktop/wizard.py:154`, `desktop/engine.py:336`, `clients/windows/src/bin/freefall-worker.rs:78` | windows-equivalent: the first run's What is sent page keeps a consent per company and, during the first run, asks again when a later page adds one. It gates the first run's pages, not the panel: a native dialog before each real task names the mode, target and recipients | `desktop/test_onboarding_flow.py::test_consent_covers_only_the_companies_accepted`, `desktop/test_onboarding_flow.py::test_who_a_spec_sends_to`, `desktop/test_onboarding.py::test_cloud_dictation_picked_on_voice_asks_again_before_practice`, `desktop/test_fixture.py::test_native_private_task` (opt-in) |
 | Permissions page with System Settings links | `FreefallCore/Onboarding.swift:19`, `FreefallApp/SettingsView.swift:276` | `desktop/onboarding.py:345`, `desktop/wizard.py:162` | windows-equivalent: Windows asks no grant for capture or input, so the page reads the three microphone switches, links to them, and is passed over when they are on | `desktop/test_onboarding.py::test_the_microphone_is_allowed_unless_a_switch_is_off`, `desktop/test_onboarding.py::test_the_permissions_page_shows_a_microphone_switch_that_is_off` |
@@ -169,16 +169,14 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 | Verdict | Rows |
 | --- | --- |
 | ported | 57 |
-| windows-equivalent | 15 |
-| planned | 13 |
+| windows-equivalent | 16 |
+| planned | 12 |
 | macos-only | 1 |
 | divergent | 4 |
 | windows-only | 11 |
 
-The planned rows ship in four pull requests, in this order.
+The planned rows ship in three pull requests, in this order.
 
-1. Onboarding and first model
-   - Detect Codex, Claude and Antigravity accounts signed in on this computer
 3. History, answer actions, report and logs
    - Step timeline with per-step durations and the confirmation countdown
    - Recent tasks with result, duration and age, and See all
