@@ -40,7 +40,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Step timeline with per-step durations and the confirmation countdown | `FreefallApp/PopoverView.swift:284`, `FreefallApp/PopoverView.swift:323` | none, the activity log at `desktop/main.py:657` lists command lines only | planned | none |
 | Recent tasks with result, duration and age, and See all | `FreefallApp/PopoverView.swift:340` | none, the "Recent" heading at `desktop/main.py:266` labels the activity log | planned | none |
 | Copy the latest answer | `FreefallApp/PopoverView.swift:268`, `FreefallApp/AppState.swift:1439` | `desktop/main.py:455` | ported | none |
-| Insert the answer into the field you were in, through the safety checks | `FreefallApp/PopoverView.swift:270`, `FreefallApp/AppState.swift:1448` | none | planned | none |
+| Insert the answer into the field you were in, through the safety checks | `FreefallApp/PopoverView.swift:270`, `FreefallApp/AppState.swift:1448` | `desktop/main.py:505`, `desktop/engine.py:282`, `desktop/engine.py:371`, `src/freefall/server/session.py:1596` | ported | `desktop/test_insert.py::test_insert_reply_types_the_last_reply_and_keeps_it`, `desktop/test_insert.py::test_an_insert_is_done_only_when_the_line_ran`, `desktop/test_insert.py::test_an_insert_asks_no_planner_and_needs_no_planner_key`, `desktop/test_insert.py::test_insert_needs_a_real_model_and_a_mode_that_types`, `desktop/test_insert.py::test_a_finished_insert_says_what_happened_and_keeps_the_reply` |
 | Follow-up requests in the same session | `FreefallClient/ClientSession.swift:511` | none, see `README.md:55` | divergent: `README.md:55` says each request starts a new session | none |
 | Instant commands such as "scroll down" that skip the model | `FreefallCore/Protocol.swift:714` | `desktop/engine.py:252` reaches the same brain path | ported | none |
 | Instant commands work before a key is saved, and the command box names them | `FreefallApp/PopoverView.swift:199`, `FreefallApp/OnboardingAgentStep.swift:76` | `desktop/engine.py:162`, `desktop/engine.py:346`, `desktop/main.py:173`, `desktop/main.py:270` | ported | `desktop/test_first_model.py::test_an_instant_command_needs_no_planner_key`, `desktop/test_first_model.py::test_kitewake_skips_the_planner_only_where_the_brain_does_in_any_app`, `desktop/test_first_model.py::test_the_command_box_names_instant_commands_that_need_no_model`, `desktop/test_first_model.py::test_the_demo_runs_an_instant_command_in_dry_run` (needs the worker build), `tests/test_instant.py::test_instant_runs_through_gate_and_mode` |
@@ -168,9 +168,9 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 56 |
+| ported | 57 |
 | windows-equivalent | 15 |
-| planned | 14 |
+| planned | 13 |
 | macos-only | 1 |
 | divergent | 4 |
 | windows-only | 11 |
@@ -182,7 +182,6 @@ The planned rows ship in four pull requests, in this order.
 3. History, answer actions, report and logs
    - Step timeline with per-step durations and the confirmation countdown
    - Recent tasks with result, duration and age, and See all
-   - Insert the answer into the field you were in, through the safety checks
    - History grouped by day, with six clocks and waited time per action
    - Copy a task's log
    - Copy a diagnostic report that leaves out keys and request text

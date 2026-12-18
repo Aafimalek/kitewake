@@ -192,6 +192,11 @@ class Panel(QWidget):
         self.last_answer = ""
         self.copy_answer = button("Copy reply", self.copy_reply)
         self.copy_answer.hide()
+        self.insert_answer = button("Insert reply", self.insert_reply)
+        self.insert_answer.setToolTip(
+            "Types the reply into the field you were in, through the safety checks, in this mode"
+        )
+        self.insert_answer.hide()
         self.timer.timeout.connect(self.update_elapsed)
         activity.addWidget(self.title)
         activity.addWidget(self.elapsed)
@@ -215,6 +220,7 @@ class Panel(QWidget):
         footer.addWidget(button("History", lambda: show_history(self)))
         footer.addWidget(button("Routines", lambda: show_history(self, True)))
         footer.addWidget(self.copy_answer)
+        footer.addWidget(self.insert_answer)
         footer.addStretch()
         footer.addWidget(note("Esc twice to stop"))
         self.tray = Tray(self, self.reveal, self.open_settings, self.erase, self.cancel, self.show_about, self.quit)
@@ -502,6 +508,34 @@ class Panel(QWidget):
         if self.job and hasattr(self.job.engine, "session"):
             self.job.post(self.job.engine.session.draw_event, {"kind": "cleared", "by": "user"})
 
+    def insert_reply(self):
+        """Type the last reply into the field the user was in: one line through the safety gate, in this mode."""
+        if self.job or self.wizard or not self.last_answer:
+            return
+        target = self.target.target()
+        req = Request(
+            self.last_answer,
+            self.planner,
+            self.mode,
+            target,
+            decision=self.decision,
+            screen="" if target else self.display.currentData(),
+            speed=self.prefs["speed"].lower(),
+            pointer=self.prefs["pointer"].lower(),
+            insert=True,
+        )
+        try:
+            if req.screen is None:
+                raise ValueError("Choose an available display.")
+            req.validate()
+        except ValueError as exc:
+            self.append(str(exc))
+            return
+        if self.mode != "background" and not self.testing:  # the reply goes to the app in front, never Kitewake
+            self.restore_after_drive = True
+            self.showMinimized()
+        self.start(Job(req), "Inserting")
+
     def copy_reply(self):
         if self.last_answer:
             QApplication.clipboard().setText(self.last_answer)
@@ -511,6 +545,7 @@ class Panel(QWidget):
         self.last_answer = text
         self.copy_answer.setText("Copy reply")
         self.copy_answer.show()
+        self.insert_answer.setVisible(self.planner != DEMO)
         if not self.prefs["speak"] or self.job.engine.req.live:
             return
         try:
@@ -613,8 +648,10 @@ class Panel(QWidget):
         self.ink.set_clickable(not drive)
         self.companion.begin(State.LISTENING if job.speech else State.THINKING, stoppable=not drive)
         self.candidate = None
-        self.last_answer = ""
-        self.copy_answer.hide()
+        if not job.engine.req.insert:  # an Insert keeps the reply it types
+            self.last_answer = ""
+            self.copy_answer.hide()
+        self.insert_answer.hide()
         self.save_plan.hide()
         self.transcribed = False
         self.began = time.monotonic()
@@ -814,7 +851,12 @@ class Panel(QWidget):
             self.status.setStyleSheet("background:#ffe2d9;color:#962b10")
         else:
             self.status.setStyleSheet("")
-        if not job.speech:
+        if job.engine.req.insert:
+            dry = job.engine.req.mode == "dry-run"
+            done = "Dry run: planned, nothing typed" if dry else "Inserted"
+            self.append(done if job.result == "Done" else "Insert did not run")
+            self.insert_answer.setVisible(bool(self.last_answer))
+        elif not job.speech:
             self.history.insert(
                 0,
                 (
