@@ -16,6 +16,7 @@ class Settings(QDialog):
         self.setWindowTitle("Kitewake settings")
         self.setMinimumWidth(490)
         self.library = library
+        self.onboard = False  # Run onboarding again was clicked: the panel opens the first-run window
         layout = QVBoxLayout(self)
         layout.setContentsMargins(19, 15, 19, 16)
         self.tabs = QTabWidget()

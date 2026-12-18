@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 from settings import Settings
 from tray import Tray
 from widgets import STYLE, Background, Buddy, Display, Target, button, icon, kite, note, theme
+from wizard import Wizard
 
 
 MODES = {
@@ -64,6 +65,7 @@ class Panel(QWidget):
         self.testing = testing
         self.job = None
         self.chatgpt = False  # Codex signed in with ChatGPT, once pick_first_model has asked
+        self.wizard = None  # the first-run window, while it is open: no task starts meanwhile
         self.questions = []  # nested: a new request can arrive while an older box is open
         self.restore_after_drive = False
         self.quitting = False
@@ -263,6 +265,11 @@ class Panel(QWidget):
         dialog.deleteLater()
 
     def reveal(self):
+        if self.wizard:
+            self.wizard.showNormal()
+            self.wizard.raise_()
+            self.wizard.activateWindow()
+            return
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -320,7 +327,7 @@ class Panel(QWidget):
         return super().nativeEvent(kind, address)
 
     def push_to_talk(self):
-        if self.job or QApplication.activeModalWidget():
+        if self.job or self.wizard or QApplication.activeModalWidget():
             return False
         self.reveal()
         self.talk()
@@ -329,7 +336,7 @@ class Panel(QWidget):
         return True
 
     def configure(self, tab=None):
-        if self.job:
+        if self.job or self.wizard:
             return
         dialog = Settings(self, self.prefs, self.library)
         if tab is not None:
@@ -339,6 +346,38 @@ class Panel(QWidget):
         else:
             self.show_offer()  # Check and save stores a key before Settings closes
         dialog.deleteLater()
+        if dialog.onboard:
+            self.onboard(again=True)
+
+    def onboarding_due(self):
+        """True until the first run is done. Call before pick_first_model, which saves a planner."""
+        if not self.prefs["onboarding"] and self.prefs.stored("model"):
+            self.prefs["onboarding"] = "done"  # installed before the first-run window existed
+        return self.prefs["onboarding"] != "done"
+
+    def onboard(self, again=False):
+        """Show the first-run window in place of the panel. again: Run onboarding again, from the first page."""
+        if self.job:
+            return
+        if not self.wizard:
+            self.hide()
+            self.wizard = Wizard(self, again)
+            self.wizard.closed.connect(self.onboarded)
+        self.reveal()
+
+    def onboarded(self):
+        wizard, self.wizard = self.wizard, None
+        wizard.deleteLater()
+        if not self.quitting:
+            self.reveal()
+
+    def practice(self, text):
+        """The first run's practice: a dry run of an instant command on this screen, or the demo's sample."""
+        self.group.buttons()[0].setChecked(True)
+        self.update_mode()
+        if self.planner != DEMO:
+            self.ask.setText(text)
+        self.submit()
 
     def show_offer(self):
         """The offer card, shown while the planner cannot work: the Demo model, or a missing key."""
@@ -445,7 +484,7 @@ class Panel(QWidget):
         self.target.setAccessibleName("Private target app")
 
     def talk(self):
-        if not self.job:
+        if not self.job and not self.wizard:
             self.start(
                 Job(
                     Request("Speech", language=self.prefs["language"], microphone=self.prefs["microphone"]),
@@ -459,7 +498,7 @@ class Panel(QWidget):
             self.job.release.set()
 
     def submit(self, live=False, routine=False):
-        if self.job:
+        if self.job or self.wizard:
             return
         demo = self.planner == DEMO
         text = self.ask.text().strip() or ("Try Kitewake" if demo else "")
@@ -752,6 +791,8 @@ class Panel(QWidget):
 
     def quit(self):
         self.quitting = True
+        if self.wizard:
+            self.wizard.close()  # stops its first look before the app goes
         if self.job:
             self.cancel()
         else:
@@ -809,8 +850,12 @@ def main():
         panel.job.finished.connect(check)
     else:
         panel.answer_launches(instance)
+        first_run = panel.onboarding_due()
         panel.pick_first_model()
-        panel.show()
+        if first_run:
+            panel.onboard()
+        else:
+            panel.show()
     return app.exec()
 
 
