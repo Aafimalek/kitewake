@@ -8,9 +8,19 @@ CLOCKS = (("See", "obs"), ("Send", "net"), ("Think", "inf"), ("Act", "disp"), ("
 
 
 def safe_line(line):
-    """A command line with any quoted value dropped, so no field value is ever shown or saved."""
-    verb, quote, _ = line.partition(' "')
-    return (verb + " text" if quote and verb == "type" else verb)[:180]
+    """A command line with its text dropped, so no field value is ever shown, saved or copied.
+
+    `type` takes its text quoted, single-quoted or bare (freefall/commands.py:416), so it goes by the verb.
+    """
+    verb, _, _ = line.partition(" ")
+    if verb == "type":
+        return "type text"
+    return line.partition(' "')[0].partition(" '")[0][:180]
+
+
+def shorten(text, limit=30):
+    """A request narrow enough for a recent row, cut in the middle the way Freefall for Mac cuts it."""
+    return text if len(text) <= limit else text[: limit // 2 - 1] + "…" + text[-limit // 2 :]
 
 
 @dataclass
@@ -20,6 +30,7 @@ class Step:
     line: str = ""  # empty while the confirmation for this command is still open
     ms: list = field(default_factory=lambda: [None] * len(CLOCKS))
     waited: float = 0.0  # ms of Act spent waiting for your confirmation
+    left: int = 0  # seconds left on the confirmation that is open now; never saved
 
     @property
     def total(self):

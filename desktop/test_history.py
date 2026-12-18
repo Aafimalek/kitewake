@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QLabel, QListWidget, QMessageBox, QPushButton, QTextBrowser
-from tasks import Step, Task, age, day, duration, safe_line
+from tasks import Step, Task, age, day, duration, safe_line, shorten
 
 
 @pytest.fixture(scope="module")
@@ -91,10 +91,11 @@ def test_each_step_of_a_running_task_shows_its_command_and_how_long_it_took(pane
     ]
 
 
-def test_a_command_the_safety_gate_refused_is_marked_not_done(panel, running):
-    """The brain times a command it blocked, and never sends its line."""
+def test_a_command_the_panel_never_showed_opens_no_row_of_its_own(panel, running):
+    """A screenshot, a drawing and a command the gate blocked are timed too, and reach the panel another way."""
     clocks(panel, "c_1", obs=64.8, net=0.5, inf=820.0, disp=7.6)
-    assert panel.log.toPlainText().splitlines() == ["open notepad", "›  Not done"]
+    assert panel.log.toPlainText() == "open notepad"
+    assert panel.steps == {}
 
 
 def test_a_clock_the_brain_sends_again_replaces_the_first_one(panel, running):
@@ -109,11 +110,11 @@ def test_a_confirmation_counts_down_on_the_timeline_and_the_wait_is_charged_to_i
     panel.prefs["countdown"] = 2
     seen = []
 
-    def read_then_refuse():
+    def read_then_allow():
         seen.append(panel.log.toPlainText())
-        app.activeModalWidget().button(QMessageBox.No).click()
+        app.activeModalWidget().button(QMessageBox.Yes).click()
 
-    QTimer.singleShot(0, read_then_refuse)
+    QTimer.singleShot(0, read_then_allow)
     panel.confirm(running, {"confirm_id": "k1", "cmd_id": "c_1", "summary": 'type "my password"'})
     assert "›  Waiting for you   ·   in 2 s" in seen[0]
     command(panel, "c_1", 'type "my password"')
@@ -122,11 +123,44 @@ def test_a_confirmation_counts_down_on_the_timeline_and_the_wait_is_charged_to_i
     assert "›  type text" in panel.log.toPlainText()
 
 
+def test_an_action_you_refused_leaves_the_timeline(app, panel, running):
+    QTimer.singleShot(0, lambda: app.activeModalWidget().button(QMessageBox.No).click())
+    panel.confirm(running, {"confirm_id": "k1", "cmd_id": "c_1", "summary": "press delete"})
+    assert panel.log.toPlainText() == "open notepad"
+    assert panel.steps == {}
+
+
+def test_a_second_confirmation_never_shortens_the_one_already_open(app, panel, running):
+    """A new request can arrive while an older box is open, and each box counts down its own seconds."""
+    panel.prefs["countdown"] = 9
+    seen = []
+
+    def inner():
+        outer = app.activeModalWidget()
+        panel.prefs["countdown"] = 2
+
+        def answer_both():
+            seen.append((outer.informativeText(), app.activeModalWidget().informativeText()))
+            app.activeModalWidget().button(QMessageBox.No).click()
+            outer.button(QMessageBox.No).click()
+
+        QTimer.singleShot(0, answer_both)
+        panel.confirm(running, {"confirm_id": "k2", "cmd_id": "c_2", "summary": "press delete"})
+
+    QTimer.singleShot(0, inner)
+    panel.confirm(running, {"confirm_id": "k1", "cmd_id": "c_1", "summary": "press enter"})
+    outer, nested = seen[0]
+    assert "within 9 s" in outer
+    assert "within 2 s" in nested
+
+
 def test_no_typed_value_reaches_the_timeline_or_the_saved_history(panel, running):
     command(panel, "c_1", 'type "hello from Freefall"')
-    command(panel, "c_2", 'say "I opened Notepad"')
-    assert panel.log.toPlainText().splitlines()[1:] == ["›  type text", "›  say"]
-    assert "hello from Freefall" not in str([step for step in panel.steps.values()])
+    command(panel, "c_2", "type hello from Freefall")  # the brain also takes the text bare or single-quoted
+    command(panel, "c_3", "type 'hello from Freefall'")
+    command(panel, "c_4", 'say "I opened Notepad"')
+    assert panel.log.toPlainText().splitlines()[1:] == ["›  type text", "›  type text", "›  type text", "›  say"]
+    assert "hello from Freefall" not in str(list(panel.steps.values()))
 
 
 def test_the_panel_lists_the_last_three_tasks_with_result_duration_and_age(panel):
@@ -311,5 +345,12 @@ def test_how_long_and_how_long_ago_are_said_the_way_the_mac_says_them():
 def test_a_command_line_keeps_its_numbers_and_loses_its_text():
     assert safe_line("click 640 360") == "click 640 360"
     assert safe_line("press ctrl+shift+n") == "press ctrl+shift+n"
-    assert safe_line('type "my password"') == "type text"
+    assert safe_line("open notepad") == "open notepad"
+    assert [safe_line(line) for line in ('type "pw"', "type pw", "type 'pw'", 'type #3 "pw"')] == ["type text"] * 4
     assert safe_line('done "it is open"') == "done"
+    assert safe_line("open 'https://example.com/?token=secret'") == "open"
+
+
+def test_a_long_request_is_cut_in_the_middle_for_a_recent_row():
+    assert shorten("open notepad") == "open notepad"
+    assert shorten("summarize the third paragraph of this page") == "summarize the …ph of this page"

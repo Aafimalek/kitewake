@@ -145,10 +145,12 @@ app.setStyle("Fusion")
 app.setStyleSheet(STYLE)
 panel = Panel(testing=True)
 panel.history[:] = [
-    Task(at="18:00", result="Done", log="Opened Notepad.", request="open notepad", mode="dry-run",
-         started=time.time(), seconds=2.4,
+    Task(at="18:00", result="Stopped", log="Opened Notepad.", mode="dry-run",
+         request="summarize every paragraph of this page and mail it to my team",
+         started=time.time() - 400000, seconds=2400.0,
          steps=[Step(line="press ctrl+shift+n", ms=[64.8, 0.5, 15300.0, 7.6, 1200.0, 940.0], waited=2200.0)])
 ]
+panel.refresh_recent()
 panel.resize(panel.minimumWidth(), panel.height())
 panel.show()
 app.processEvents()
@@ -164,9 +166,9 @@ def fits(window, widget=None):
 
 
 fits(panel)
-for label in panel.findChildren(QLabel):
-    if label.isVisibleTo(panel) and not label.wordWrap() and label.text() not in ("open notepad",):
-        assert label.width() >= label.fontMetrics().horizontalAdvance(label.text()), label.text()
+for label in panel.findChildren(QLabel):  # the recent row: the request is cut, the rest must be whole
+    if label.isVisibleTo(panel) and not label.wordWrap():
+        assert label.width() >= label.fontMetrics().horizontalAdvance(label.text()), (label.text(), label.width())
 
 
 measured = []

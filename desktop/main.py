@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (
 )
 from settings import Settings
 import startup
-from tasks import CLOCKS, Step, Task, age, duration, pace, safe_line
+from tasks import CLOCKS, Step, Task, age, duration, pace, safe_line, shorten
 from tray import Tray
 import updates
 import voices
@@ -90,8 +90,6 @@ class Panel(QWidget):
         self.history = self.library.history
         self.activity = []  # what the activity area shows: messages, and a Step per command
         self.steps = {}  # the running task's steps, by command id
-        self.waiting = None  # the step whose confirmation is open, while it counts down
-        self.left = 0  # seconds left on that countdown
         self.started_at = 0.0
         self.candidate = None
         self.ink = Ink(self.erase)  # the user cleared or dismissed the drawings
@@ -742,22 +740,19 @@ class Panel(QWidget):
         self.draw_activity()
 
     def step_text(self, step):
-        if step is self.waiting:
-            return f"›  Waiting for you   ·   in {self.left} s"
-        if not step.line:
-            # The brain times a command it never sent, so a line that never arrived was refused or withdrawn.
-            return "›  Not done" if step.total else "›  Waiting for you"
+        if not step.line:  # its confirmation is open, so the brain has not sent the line yet
+            return f"›  Waiting for you   ·   in {step.left} s"
         return "›  " + step.line + (f"   ·   {pace(step.total)}" if step.total else "")
 
     def draw_activity(self):
         """Draw the whole activity area. A step is drawn again when its clocks or its countdown arrive."""
         bar = self.log.verticalScrollBar()
         at_end = bar.value() >= bar.maximum() - 2
+        where = bar.value()
         self.log.setPlainText(
             "\n".join(entry if isinstance(entry, str) else self.step_text(entry) for entry in self.activity)
         )
-        if at_end:
-            bar.setValue(bar.maximum())
+        bar.setValue(bar.maximum() if at_end else where)  # never scroll away from what is being read
 
     def refresh_recent(self):
         """The last three tasks under the activity area: result, how long each took, and how long ago."""
@@ -783,7 +778,7 @@ class Panel(QWidget):
             line.setSpacing(7)
             for text, kind, stretch in (
                 (task.result, "small", 0),
-                ((task.request or "Live voice")[:48], "muted", 1),
+                (shorten(task.request or "Live voice"), "muted", 1),
                 (duration(task.seconds) if task.seconds else "", "small", 0),
                 (age(task.started, now), "small", 0),
             ):
@@ -890,14 +885,15 @@ class Panel(QWidget):
         self.questions.append(box)
         step = self.step_for(data["cmd_id"])
         since = time.monotonic()
-        self.waiting = step
-        self.left = self.prefs["countdown"]  # seconds; not choosing Yes in time refuses (Settings > Safety)
+        # Seconds; not choosing Yes in time refuses (Settings > Safety). The count is the step's own, so a
+        # second confirmation opening over this one never shortens it.
+        step.left = self.prefs["countdown"]
 
         def tick():
-            box.setInformativeText(f"Kitewake does not do it unless you choose Yes within {self.left} s.")
+            box.setInformativeText(f"Kitewake does not do it unless you choose Yes within {step.left} s.")
             self.draw_activity()
-            self.left -= 1
-            if self.left < 0:
+            step.left -= 1
+            if step.left < 0:
                 box.reject()
 
         timer = QTimer(box)
@@ -906,7 +902,9 @@ class Panel(QWidget):
         timer.start(1000)
         approved = box.exec() == QMessageBox.Yes
         step.waited = (time.monotonic() - since) * 1000
-        self.waiting = None
+        if not approved:  # the action never ran, so it is no action of this task
+            self.steps.pop(data["cmd_id"], None)
+            self.activity = [entry for entry in self.activity if entry is not step]
         self.draw_activity()
         self.questions.remove(box)
         if self.job is job and not job.cancelled.is_set():
@@ -928,9 +926,13 @@ class Panel(QWidget):
         self.draw_activity()
 
     def show_clocks(self, job, data):
-        """The six clocks for one command. The brain sends them again when the app response or feedback lands."""
-        self.step_for(data["cmd_id"]).ms = [data.get(field) for _, field in CLOCKS]
-        self.draw_activity()
+        """The six clocks for one command. The brain sends them again when the app response or feedback lands.
+
+        A command the panel never showed (a screenshot, a drawing, one the gate blocked) is no row of its own.
+        """
+        if step := self.steps.get(data["cmd_id"]):
+            step.ms = [data.get(field) for _, field in CLOCKS]
+            self.draw_activity()
 
     def update_task(self, job, data):
         if data.get("routine"):
