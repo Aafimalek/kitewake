@@ -9,7 +9,6 @@ import choice
 import keycheck
 import pytest
 from engine import DEMO, credential
-from keycheck import Verdict
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
 from test_prefs import field
 
@@ -89,7 +88,12 @@ def paste_key(app, dialog, vendor, key=KEY):
 
 @pytest.mark.parametrize(
     ("status", "verdict"),
-    [(200, Verdict.VALID), (429, Verdict.LIMITED), (401, Verdict.REFUSED), (None, Verdict.UNREACHABLE)],
+    [
+        (200, keycheck.Verdict.VALID),
+        (429, keycheck.Verdict.LIMITED),
+        (401, keycheck.Verdict.REFUSED),
+        (None, keycheck.Verdict.UNREACHABLE),
+    ],
 )
 def test_a_pasted_key_is_checked_with_the_provider_before_it_is_saved(app, panel, sent, status, verdict):
     sent.status = status
@@ -108,7 +112,7 @@ def test_a_pasted_key_is_checked_with_the_provider_before_it_is_saved(app, panel
             assert credential("openai") == ""
             shown(dialog, "Save without checking").click()
             assert credential("openai") == KEY
-            assert Verdict.NOT_VERIFIED.message in words(dialog)
+            assert keycheck.Verdict.NOT_VERIFIED.message in words(dialog)
             assert KEY not in words(dialog)
     finally:
         dialog.deleteLater()
@@ -129,7 +133,7 @@ def test_a_custom_base_url_gets_the_key_only_when_the_brain_would_use_it(app, pa
         paste_key(app, dialog, "openai")
         assert sent == checked
         assert credential("openai") == KEY
-        assert Verdict.NOT_VERIFIED.message in words(dialog)
+        assert keycheck.Verdict.NOT_VERIFIED.message in words(dialog)
     finally:
         dialog.deleteLater()
 
@@ -142,7 +146,7 @@ def test_a_provider_with_no_check_saves_its_key_as_not_verified(app, panel, sent
         paste_key(app, dialog, vendor)
         assert sent == []
         assert credential(vendor) == KEY
-        assert Verdict.NOT_VERIFIED.message in words(dialog)
+        assert keycheck.Verdict.NOT_VERIFIED.message in words(dialog)
         assert KEY not in words(dialog)
     finally:
         dialog.deleteLater()
@@ -161,7 +165,7 @@ def test_an_answer_for_a_provider_the_user_left_is_dropped(app, panel, sent):
         wait_until(app, check.isEnabled)
         assert len(sent) == 1
         assert credential("openai") == credential("anthropic") == ""
-        assert Verdict.VALID.message not in words(dialog)
+        assert keycheck.Verdict.VALID.message not in words(dialog)
     finally:
         dialog.deleteLater()
 
@@ -189,7 +193,7 @@ def test_save_with_a_refused_key_keeps_settings_open(app, panel, sent):
     panel.configure()
     [(still_open, tab, text)] = seen
     assert still_open and tab == "Models"
-    assert Verdict.REFUSED.message in text and "Save without checking" in text
+    assert keycheck.Verdict.REFUSED.message in text and "Save without checking" in text
     assert KEY not in text
     assert credential("openai") == ""
     assert panel.prefs["model"] == DEMO
