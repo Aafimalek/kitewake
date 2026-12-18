@@ -20,14 +20,14 @@ from history import show_history
 from hotkeys import Hotkeys
 from shortcuts import Shortcut
 from identity import VERSION
-from companion import Companion, State, region_point
+from companion import Companion, State, injected, region_point
 from ink import Ink
 from job import Job
 from library import Library
 import logs
 from prefs import saved, scratch
 import recall
-from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (
@@ -53,6 +53,31 @@ import updates
 import voices
 from widgets import STYLE, Background, Display, Target, button, icon, kite, note, theme
 from wizard import Wizard
+
+
+APPROVE_SETTLE = 0.5  # seconds after a confirmation opens in which Yes does not count, as the Mac's approveSettle
+APPROVING = {
+    QEvent.MouseButtonPress,
+    QEvent.MouseButtonRelease,
+    QEvent.MouseButtonDblClick,
+    QEvent.KeyPress,
+    QEvent.KeyRelease,
+}
+
+
+class OnlyTheUser(QObject):
+    """Yes on a confirmation counts only from the user: never input the worker posted (a click or key still on its
+    way when the box opened), and never in the box's first moment. No and the countdown always count."""
+
+    def __init__(self, button):
+        super().__init__(button)
+        self.shown = time.monotonic()
+        button.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() not in APPROVING:
+            return False
+        return time.monotonic() - self.shown < APPROVE_SETTLE or injected()
 
 
 MODES = {
@@ -882,6 +907,9 @@ class Panel(QWidget):
         box.setText("Allow this action once?\n\n" + data["summary"])
         box.setDefaultButton(QMessageBox.No)
         box.setWindowFlag(Qt.WindowStaysOnTopHint)
+        yes = box.button(QMessageBox.Yes)
+        yes.setText("Yes")  # no "&Yes" mnemonic: a "y" typed while the box opens must not approve
+        OnlyTheUser(yes)
         self.questions.append(box)
         step = self.step_for(data["cmd_id"])
         since = time.monotonic()
