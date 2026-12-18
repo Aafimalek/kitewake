@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 from settings import Settings
 import startup
 from tray import Tray
+import voices
 from widgets import STYLE, Background, Display, Target, button, icon, kite, note, theme
 from wizard import Wizard
 
@@ -310,6 +311,7 @@ class Panel(QWidget):
 
     def load(self):
         theme(self.prefs["theme"])
+        self.speaker = None  # Settings may have changed the reply voice, so the next reply makes one
         self.planner = self.prefs["model"]
         self.speech = SPEECH[0] if self.planner == DEMO else self.prefs["speech"]
         self.decision = self.prefs["decision"]
@@ -549,9 +551,7 @@ class Panel(QWidget):
         if not self.prefs["speak"] or self.job.engine.req.live:
             return
         try:
-            from win32com.client import Dispatch
-
-            self.speaker = self.speaker or Dispatch("SAPI.SpVoice")
+            self.speaker = self.speaker or voices.speaker(self.prefs["voice"], self.prefs["voice_rate"])
             self.speaker.Speak(text[:4000], 17)  # asynchronous literal text, never XML
         except Exception:
             self.append("Windows speech playback unavailable.")
@@ -758,6 +758,10 @@ class Panel(QWidget):
     def show_error(self, job, data):
         self.append(data["message"])
 
+    def show_notice(self, job, text):
+        """A line about this recording: the microphone or the speech service was not the one you chose."""
+        self.append(text)
+
     def confirm(self, job, data):
         box = QMessageBox(QMessageBox.Warning, "Kitewake • Confirm action", "", QMessageBox.Yes | QMessageBox.No)
         box.setTextFormat(Qt.PlainText)
@@ -815,6 +819,7 @@ class Panel(QWidget):
         "desktop.draw": lambda self, job, data: self.draw(job, data, data["cmds"][0]),
         "ink.draw": lambda self, job, data: self.draw(job, data, None),
         "error": show_error,
+        "notice": show_notice,
         "confirm.request": confirm,
         "computer.commands": show_commands,
         "task.updated": update_task,

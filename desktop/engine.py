@@ -38,6 +38,10 @@ LIVE = ["gemini-live:gemini-live-1", "openai-realtime:gpt-realtime"]
 VENDORS = {"chatgpt", "openai", "openrouter", "anthropic", "gemini", "ollama", "lmstudio", "vllm", "deepseek", "vercel"}
 
 
+# Said once per recording when the chosen microphone is gone, because Windows still has one to listen with.
+MIC_FALLBACK = "{} is not connected. Using the system default microphone."
+
+
 def input_devices(sd):
     return {
         f"{d['name']} ({sd.query_hostapis(d['hostapi'])['name']})": i
@@ -101,6 +105,11 @@ def worker_path():
     if getattr(sys, "frozen", False):
         return Path(sys._MEIPASS) / "KitewakeWorker.exe"
     return Path(__file__).resolve().parents[1] / "clients/target/release/freefall-worker.exe"
+
+
+def speech_path():
+    """The helper that recognizes speech with Windows' own recognizer, beside the worker."""
+    return worker_path().with_name("KitewakeSpeech.exe")
 
 
 @dataclass(frozen=True)
@@ -308,7 +317,7 @@ class Desktop:
             if self.req.microphone and self.req.microphone != "System default":
                 device = input_devices(sd).get(self.req.microphone)
                 if device is None:
-                    raise ValueError("Microphone disconnected. Select another microphone.")
+                    self.notify("notice", MIC_FALLBACK.format(self.req.microphone))
             mic_rate = int(sd.query_devices(device, kind="input")["default_samplerate"])
             speaker_rate = int(sd.query_devices(kind="output")["default_samplerate"])
             self.playback = bytearray()

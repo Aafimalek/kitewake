@@ -3,22 +3,30 @@
 import asyncio
 import subprocess
 import threading
+import time
 
-from engine import SPEECH, Config, Desktop, input_devices, keys, worker_path
+from engine import MIC_FALLBACK, SPEECH, Config, Desktop, input_devices, keys, speech_path
 from PySide6.QtCore import QThread, Signal
 
+from freefall.audio.sources import resample
 from freefall.audio.stt import make_stt
 from freefall.providers._http import aclose_all
 from freefall.redact import error_text
+
+OFFLINE = SPEECH[0]  # "Windows offline": Windows' own recognizer, which never leaves this PC
+# A microphone that delivers only zero frames, or no frames at all, for this long: a warning, then a stop.
+SILENT_WARNING = 3.0
+SILENT_STOP = 8.0
 
 
 class Job(QThread):
     event = Signal(str, object)
 
-    def __init__(self, req, speech=None):
+    def __init__(self, req, speech=None, clock=time.monotonic):
         super().__init__()
         self.engine = Desktop(req, self.event.emit)
         self.speech = speech
+        self.clock = clock
         self.release = threading.Event()
         self.cancelled = threading.Event()
         self.result = "Stopped"
@@ -46,57 +54,92 @@ class Job(QThread):
     async def record(self):
         import sounddevice as sd
 
-        from freefall.audio.sources import resample
-
         # Laptop arrays and Bluetooth devices often reject 24 kHz capture.
         req = self.engine.req
         options = {}
+        notes = []  # said after the transcript, which replaces the activity log
+        mic = "System default"
         if req.microphone and req.microphone != "System default":
-            if req.microphone not in (devices := input_devices(sd)):
-                raise ValueError("Microphone disconnected. Choose a microphone in Voice.")
-            options["device"] = devices[req.microphone]
+            if (device := input_devices(sd).get(req.microphone)) is None:
+                notes.append(MIC_FALLBACK.format(req.microphone))
+            else:
+                options["device"] = device
+                mic = req.microphone
         rate = int(sd.query_devices(kind="input", **options)["default_samplerate"])
         limit = rate * 2 * 60
         pcm = bytearray()
+        began = self.clock()
+        heard = [None]  # when a frame last carried sound, while the microphone delivers only silence: None
 
         def record(data, frames, time, flags):
             if not self.release.is_set() and len(pcm) < limit:
                 pcm.extend(data)
+                if any(bytes(data)):
+                    heard[0] = self.clock()
 
+        warned = False
         with sd.RawInputStream(
             **options, samplerate=rate, channels=1, dtype="int16", blocksize=rate // 20, callback=record
         ):
             while not self.release.is_set() and len(pcm) < limit:
                 await asyncio.sleep(0.04)
+                silent = self.clock() - (began if heard[0] is None else heard[0])
+                if silent >= SILENT_WARNING and not warned:
+                    warned = True
+                    self.event.emit("notice", f"No audio from {mic}. Check the microphone or its privacy switch.")
+                if silent >= SILENT_STOP:
+                    break  # the microphone delivers nothing, so stop rather than wait for the release
+        if warned and heard[0] is None:
+            raise ValueError("Microphone stopped: no sound.")
         if len(pcm) < rate // 5:
             raise ValueError("Hold the mic button while you speak.")
         if len(pcm) >= limit:
             raise ValueError("Recording limit reached. Try a shorter request.")
         self.event.emit("status", "Transcribing")
-        if self.speech == "Windows offline":
-            p = await asyncio.create_subprocess_exec(
-                str(worker_path().with_name("KitewakeSpeech.exe")),
-                req.language,
-                stdin=-1,
-                stdout=-1,
-                stderr=-1,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            try:
-                output, error = await asyncio.wait_for(p.communicate(resample(bytes(pcm), rate, 16000)), 30)
-            finally:
-                if p.returncode is None:
-                    p.kill()
-                    await p.wait()
-            if p.returncode:
-                raise ValueError(error.decode(errors="replace"))
-            text = output.decode("utf8")
-        else:
-            text = await self.transcribe(resample(bytes(pcm), rate, 24000))
+        text, by = await self.speech_to_text(bytes(pcm), rate)
         if not text.strip():
             raise ValueError("No speech detected.")
+        if by != self.speech:
+            notes.append(f"{self.speech} could not transcribe this. {by} did.")
         self.result = "Ready"
         self.event.emit("transcript", text.strip())
+        for note in notes:
+            self.event.emit("notice", note)
+
+    async def speech_to_text(self, pcm, rate):
+        """The transcript and what produced it. A speech service that fails is retried once with Windows' own
+        recognizer, which runs on this PC, so the audio reaches no service the user did not choose."""
+        if self.speech == OFFLINE:
+            return await self.offline(pcm, rate), OFFLINE
+        try:
+            return await self.transcribe(resample(pcm, rate, 24000)), self.speech
+        except Exception as failed:
+            if not speech_path().exists():
+                raise
+            try:
+                return await self.offline(pcm, rate), OFFLINE
+            except Exception:
+                raise failed from None  # the chosen service's problem is the one the user can fix
+
+    async def offline(self, pcm, rate):
+        """Windows' own recognizer, through the bundled helper. It needs an installed speech language."""
+        p = await asyncio.create_subprocess_exec(
+            str(speech_path()),
+            self.engine.req.language,
+            stdin=-1,
+            stdout=-1,
+            stderr=-1,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        try:
+            output, error = await asyncio.wait_for(p.communicate(resample(pcm, rate, 16000)), 30)
+        finally:
+            if p.returncode is None:
+                p.kill()
+                await p.wait()
+        if p.returncode:
+            raise ValueError(error.decode(errors="replace"))
+        return output.decode("utf8")
 
     async def transcribe(self, pcm):
         if self.speech not in SPEECH:

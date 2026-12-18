@@ -152,14 +152,6 @@ def test_store_discovery_ignores_path(monkeypatch, tmp_path):
     assert "OPENAI_API_KEY" not in env and str(tmp_path) not in env["PATH"]
 
 
-def test_disconnected_mic_refused(monkeypatch):
-    from job import Job
-
-    monkeypatch.setattr("job.input_devices", lambda _: {})
-    with pytest.raises(ValueError, match="disconnected"):
-        asyncio.run(Job(Request("Speech", microphone="missing"), "Windows offline").record())
-
-
 def test_scope_boundaries():
     with pytest.raises(ValueError):
         Request("test", "ollama:example", target="Notepad", screen="0,0,800,600").validate()

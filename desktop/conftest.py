@@ -1,15 +1,44 @@
 """Every desktop test runs on a PC with no saved keys, no key variables, no Codex sign-in, no Ollama, no sign-in entry and no agent apps.
 
-Keys live in a dict instead of Windows Credential Manager, and a key check never reaches the network.
+Keys live in a dict instead of Windows Credential Manager, a key check never reaches the network, and the speech
+voices are stand-ins, so no test lists the real ones or reads anything aloud.
 """
 
 import os
 
 import pytest
 
+VOICES = ["Microsoft David Desktop", "Microsoft Zira Desktop"]
+
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_credentials: uses the real Windows Credential Manager")
+
+
+class Spoken:
+    """A stand-in for a Windows speech voice. It records the lines it was given instead of playing them."""
+
+    def __init__(self, name, rate):
+        self.name, self.rate, self.lines = name, rate, []
+
+    def Speak(self, text, flags):  # the name SAPI gives it
+        self.lines.append((text, flags))
+
+
+@pytest.fixture(autouse=True)
+def sapi(monkeypatch):
+    """Every voice made while this test runs, in the order they were made."""
+    import voices
+
+    made = []
+
+    def speaker(name, rate):
+        made.append(Spoken(name, rate))
+        return made[-1]
+
+    monkeypatch.setattr(voices, "names", lambda: list(VOICES))
+    monkeypatch.setattr(voices, "speaker", speaker)
+    return made
 
 
 @pytest.fixture(autouse=True)

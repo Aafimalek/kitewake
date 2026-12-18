@@ -3,6 +3,7 @@
 import sys
 
 import pytest
+from conftest import VOICES
 from engine import LIVE, SPEECH
 from prefs import PREFS
 from settings.form import ShortcutField
@@ -26,6 +27,8 @@ CHANGES = {
     "buddy": ("Show the companion at action targets", False),
     "drive": ("Allow Drive after confirming each task", True),
     "speak": ("Read planner replies aloud with Windows", True),
+    "voice": ("Reply voice", VOICES[1]),
+    "voice_rate": ("Reply speed", "Fast"),
     "autorun": ("Submit dictation as soon as I release the shortcut", True),
     "speed": ("Speed", "Careful"),
     "pointer": ("Pointer tolerance", "Assistive"),

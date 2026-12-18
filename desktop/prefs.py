@@ -19,6 +19,8 @@ PREFS = {
     "buddy": True,
     "drive": False,
     "speak": False,
+    "voice": "",
+    "voice_rate": "Normal",
     "autorun": False,
     "speed": "Normal",
     "pointer": "Standard",

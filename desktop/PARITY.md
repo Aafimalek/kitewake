@@ -86,15 +86,15 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Microphone button in the command box | `FreefallApp/PopoverView.swift:165` | `desktop/main.py:231` | ported | `desktop/test_windows_services.py::test_dictation_uses_default_device_rate` |
 | A spoken request runs when you release the talk keys | `FreefallApp/AppState.swift:1369` | `desktop/main.py:584`, `desktop/widgets.py:355` | windows-equivalent: the transcript waits for Enter unless you turn on automatic submit | none |
 | Choose a microphone | `FreefallApp/SettingsView.swift:358` | `desktop/widgets.py:341` | ported | none |
-| An unplugged microphone falls back to the system default | `FreefallApp/SettingsView.swift:367` | none, `desktop/main.py:83` refuses to record | planned | none |
+| An unplugged microphone falls back to the system default | `FreefallApp/SettingsView.swift:367` | `desktop/job.py:63`, `desktop/engine.py:42`, `desktop/engine.py:299`, `desktop/settings/voice.py:27` | ported: hold to talk and Live both record on the system default and say so in the activity log, and Settings keeps the saved choice listed | `desktop/test_voice.py::test_an_unplugged_microphone_records_on_the_system_default`, `desktop/test_voice.py::test_the_microphone_note_outlives_the_transcript`, `desktop/test_voice.py::test_a_connected_microphone_is_the_one_opened` |
 | Choose the spoken language | `FreefallApp/SettingsView.swift:383` | `desktop/widgets.py:351` | ported | none |
 | Cloud speech to text | `FreefallApp/SpeechModel.swift:123` | `desktop/engine.py:30` | ported | `desktop/test_windows_services.py::test_dictation_uses_default_device_rate` |
 | Speech to text on a local Whisper server | `FreefallApp/SettingsView.swift:371` | `desktop/engine.py:33` | ported | none |
 | On-device speech models downloaded in the app | `FreefallCore/Protocol.swift:161`, `FreefallApp/OnboardingVoiceStep.swift:128` | `desktop/main.py:104` | windows-equivalent: Windows offline dictation uses an installed Windows speech recognizer | `desktop/test_windows_services.py::test_windows_dictation_from_memory` (opt-in) |
-| Fall back to the system recognizer when speech to text fails | `FreefallClient/OnDeviceSpeech.swift:5` | none | planned | none |
-| Warn when no microphone audio arrives, then stop | `FreefallApp/AppState.swift:438`, `FreefallApp/AppState.swift:1262` | none | planned | none |
+| Fall back to the system recognizer when speech to text fails | `FreefallClient/OnDeviceSpeech.swift:5` | `desktop/job.py:109`, `desktop/job.py:124`, `desktop/engine.py:110` | windows-equivalent: a speech service that fails is retried once with Windows' own recognizer when its helper is installed, the activity log names which produced the text, and the chosen service's error stands when the retry fails too | `desktop/test_voice.py::test_a_speech_service_that_fails_falls_back_to_windows_offline`, `desktop/test_voice.py::test_the_chosen_services_problem_stands_when_windows_offline_cannot_help`, `desktop/test_voice.py::test_nothing_falls_back_when_windows_offline_is_not_installed` |
+| Warn when no microphone audio arrives, then stop | `FreefallApp/AppState.swift:438`, `FreefallApp/AppState.swift:1262` | `desktop/job.py:18`, `desktop/job.py:87` | windows-equivalent: hold to talk warns in the activity log after `SILENT_WARNING` seconds of zero frames and stops after `SILENT_STOP` instead of waiting for the release, keeping what it heard before the silence. Live is not watched | `desktop/test_voice.py::test_no_audio_warns_and_then_stops_the_recording`, `desktop/test_voice.py::test_a_microphone_that_goes_quiet_keeps_what_it_heard` |
 | Speak replies with an on-device voice | `FreefallApp/SettingsView.swift:394` | `desktop/main.py:460`, `desktop/widgets.py:354` | windows-equivalent: Windows SAPI reads replies aloud | none |
-| Choose the reply voice engine, voice and rate, and play a test reply | `FreefallApp/SettingsView.swift:401`, `FreefallApp/SettingsView.swift:426` | none | planned | none |
+| Choose the reply voice engine, voice and rate, and play a test reply | `FreefallApp/SettingsView.swift:401`, `FreefallApp/SettingsView.swift:426` | `desktop/voices.py:19`, `desktop/settings/voice.py:44`, `desktop/settings/voice.py:60`, `desktop/main.py:487` | windows-equivalent: Settings > Voice picks any installed Windows voice and one of three reading speeds, and plays a test reply in the pick before it is saved. Windows reads replies on this PC, so there is no cloud engine to choose | `desktop/test_voice.py::test_settings_lists_the_installed_voices_and_plays_a_test_reply`, `desktop/test_voice.py::test_a_voice_windows_no_longer_has_stays_selected`, `desktop/test_voice.py::test_replies_are_read_in_the_chosen_voice_and_speed`, `desktop/test_prefs.py::test_every_pref_survives_settings_and_load` |
 
 ## Overlay, ink and companion
 
@@ -168,9 +168,9 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 57 |
-| windows-equivalent | 16 |
-| planned | 12 |
+| ported | 58 |
+| windows-equivalent | 19 |
+| planned | 8 |
 | macos-only | 1 |
 | divergent | 4 |
 | windows-only | 11 |
@@ -184,11 +184,6 @@ The planned rows ship in three pull requests, in this order.
    - Copy a task's log
    - Copy a diagnostic report that leaves out keys and request text
    - Rotating brain logs
-4. Voice
-   - An unplugged microphone falls back to the system default
-   - Fall back to the system recognizer when speech to text fails
-   - Warn when no microphone audio arrives, then stop
-   - Choose the reply voice engine, voice and rate, and play a test reply
-5. Updates
+4. Updates
    - Check for updates from the menu and once a day
    - Download, install and roll back an update
