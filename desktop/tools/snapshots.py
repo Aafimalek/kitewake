@@ -2,8 +2,8 @@
 
     python desktop/tools/snapshots.py OUT [BASELINE]
 
-Each window is drawn in Light and Dark, with the demo planner and with a configured one, and the
-panel once more with the offer for a planner whose key is missing. With BASELINE, every image is
+Each window is drawn in Light and Dark, with the demo planner and with a configured one, the panel
+once more with the offer for a planner whose key is missing, and every page of the first-run window. With BASELINE, every image is
 compared pixel by pixel with the file of the same name there, and the exit code is 1 on any
 difference. Run it before and after a refactor that should not change pixels.
 
@@ -23,6 +23,7 @@ SCENARIOS = [(theme, model) for theme in ("Light", "Dark") for model in ("", "ol
 def isolate(scratch):
     """Replace every outside source the panel reads with a fixed one."""
     import choice
+    import onboarding
     import pywintypes
     import sounddevice
     import win32api
@@ -41,6 +42,7 @@ def isolate(scratch):
         os.environ.pop(name, None)
     choice.chatgpt_signed_in = lambda: True
     choice.ollama_models = lambda: []
+    onboarding.microphone_allowed = lambda: False  # the permissions page with its button
     win32gui.EnumWindows = lambda callback, extra: None
     sounddevice.query_devices = lambda *args, **kwargs: []
     win32api.EnumDisplayMonitors = lambda *args: [(1, None, (0, 0, 1920, 1080))]
@@ -127,6 +129,27 @@ def render(out):
             app.processEvents()
         app.processEvents()
         panel.grab().save(str(out / f"panel-{theme.lower()}-offer.png"))
+        panel.hide()
+        panel.deleteLater()
+        app.sendPostedEvents(None, QEvent.DeferredDelete)
+    import onboarding
+
+    for theme in ("Light", "Dark"):
+        store = prefs()
+        store.clear()
+        store.setValue("theme", theme)
+        store.setValue("model", "openrouter:anthropic/claude-haiku-5.5")
+        store.setValue("speech", "openai:gpt-4o-mini-transcribe")
+        store.setValue("consent", '["OpenAI", "OpenRouter (Anthropic model)"]')
+        store.sync()
+        panel = Panel()
+        panel.onboard()
+        for step in onboarding.Step:
+            panel.wizard.flow = onboarding.Flow.walked(step)
+            panel.wizard.show_page()
+            app.processEvents()
+            panel.wizard.grab().save(str(out / f"onboarding-{theme.lower()}-{step.value}-{step.key}.png"))
+        panel.wizard.close()
         panel.hide()
         panel.deleteLater()
         app.sendPostedEvents(None, QEvent.DeferredDelete)

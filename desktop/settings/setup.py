@@ -1,7 +1,7 @@
 """First steps, and a check of what this PC has."""
 
 from engine import input_devices, worker_path
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox
 from settings.form import Tab
 from widgets import button, note
 
@@ -28,7 +28,16 @@ class Setup(Tab):
         for title, body in STEPS:
             self.form.addRow(note(title, "heading"))
             self.form.addRow(note(body))
-        self.form.addRow(button("Check this PC", self.diagnostics, "normal"))
+        actions = QHBoxLayout()
+        actions.addWidget(button("Check this PC", self.diagnostics, "normal"))
+        actions.addWidget(button("Run onboarding again", self.onboard, "normal"))
+        actions.addStretch()
+        self.form.addRow(actions)
+
+    def onboard(self):
+        """Close Settings without saving, and walk through the first-run window again."""
+        self.window().onboard = True
+        self.window().reject()
 
     def diagnostics(self):
         from freefall.providers._store import store_codex

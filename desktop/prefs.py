@@ -21,7 +21,9 @@ PREFS = {
 }
 
 # Kept by the app and never shown in Settings. model_picked: Kitewake chose the planner, not the user.
-STATE = {"model_picked": False}
+# onboarding: "" before the first run, the page a first run left off on (onboarding.Step.key), or "done".
+# consent: the companies accepted on the share page (onboarding.Consent.stored), "" before the first time.
+STATE = {"model_picked": False, "onboarding": "", "consent": ""}
 
 
 class Prefs:

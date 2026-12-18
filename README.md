@@ -23,6 +23,7 @@ If you installed this fork's **Freefall Desktop** MSI, quit the old app before y
 
 ## Run your first task
 
+- The first launch opens a short setup window: **Agent** (pick a planner and check its key, or select **Show me** to watch “scroll down” planned on a sample screen), **What is sent** (who receives your screen, voice and request, which you accept before going on), **Permissions** (the Windows microphone switches), **Voice**, and an optional practice dry run on your own screen. Close it at any time. The next launch resumes on the same page. **Settings > Setup > Run onboarding again** walks through it later. An install from before this window does not see it.
 - Click **Try demo**. It uses a fixed test image, runs a scripted sequence, and sends no input or external requests. A typed question does not change the script. An instant command such as “scroll down” runs on the test image instead.
 - At launch, Kitewake selects the first planner that works on your PC. It tries a saved OpenAI or OpenRouter key, your ChatGPT plan in the Store version of Codex, a saved Anthropic or DeepSeek key, and then a vision model already pulled in Ollama. With none of these, it stays on the demo. It never replaces a planner you chose.
 - When the demo or a planner without a key is selected, a card above the command box offers one click to a planner that works, or opens **Models**.

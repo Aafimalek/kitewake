@@ -23,7 +23,7 @@ def test_credential_round_trip():
 
 def test_dictation_uses_default_device_rate(monkeypatch):
     import sounddevice
-    from main import Job
+    from job import Job
 
     job = Job(Request("test"), SPEECH[1])
 
@@ -46,7 +46,7 @@ def test_dictation_uses_default_device_rate(monkeypatch):
 
     monkeypatch.setattr(sounddevice, "query_devices", lambda kind: {"default_samplerate": 48000})
     monkeypatch.setattr(sounddevice, "RawInputStream", Microphone)
-    monkeypatch.setattr("main.make_stt", lambda *args: Stub())
+    monkeypatch.setattr("job.make_stt", lambda *args: Stub())
     events = []
     job.event.connect(lambda *args: events.append(args))
     asyncio.run(job.record())

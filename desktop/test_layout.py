@@ -44,8 +44,48 @@ for button in panel.group.buttons():
 """
 
 
-@pytest.mark.parametrize("scale", ["1", "1.5", "2"])
-def test_mode_buttons_fit_at_every_scale(scale):
+WIZARD_FITS = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import onboarding
+import pywintypes
+import win32cred
+
+
+def missing(*args):
+    raise pywintypes.error(1168, "CredRead", "Element not found.")
+
+
+win32cred.CredRead = missing
+onboarding.microphone_allowed = lambda: False  # the permissions page with its button
+from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QStyleOptionButton
+
+app = QApplication([])
+from main import Panel
+from widgets import STYLE
+
+app.setStyle("Fusion")
+app.setStyleSheet(STYLE)
+panel = Panel(testing=True)
+panel.onboard()
+w = panel.wizard
+w.resize(w.minimumSize())
+for step in onboarding.Step:
+    w.flow = onboarding.Flow.walked(step)
+    w.show_page()
+    app.processEvents()
+    assert not w.scroll.horizontalScrollBar().isVisible(), step
+    for button in w.findChildren(QPushButton):
+        if button.isVisibleTo(w):
+            option = QStyleOptionButton()
+            button.initStyleOption(option)
+            room = button.style().subElementRect(QStyle.SE_PushButtonContents, option, button).width()
+            assert room >= button.fontMetrics().horizontalAdvance(button.text()), (step, button.text(), room)
+"""
+
+
+def run_at(script, scale):
     env = dict(
         os.environ,
         QT_QPA_PLATFORM="offscreen",
@@ -54,6 +94,16 @@ def test_mode_buttons_fit_at_every_scale(scale):
     )
     desktop = str(Path(__file__).parent)
     check = subprocess.run(
-        [sys.executable, "-c", MODE_BUTTONS_FIT, desktop, scale], env=env, capture_output=True, text=True, timeout=60
+        [sys.executable, "-c", script, desktop, scale], env=env, capture_output=True, text=True, timeout=60
     )
     assert check.returncode == 0, check.stderr
+
+
+@pytest.mark.parametrize("scale", ["1", "1.5", "2"])
+def test_every_first_run_page_fits_at_every_scale(scale):
+    run_at(WIZARD_FITS, scale)
+
+
+@pytest.mark.parametrize("scale", ["1", "1.5", "2"])
+def test_mode_buttons_fit_at_every_scale(scale):
+    run_at(MODE_BUTTONS_FIT, scale)
