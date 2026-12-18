@@ -113,7 +113,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
-| Remember recent tasks and stated preferences, send a summary with each request, and clear it | `FreefallApp/SettingsView.swift:469` | none | planned | none |
+| Remember recent tasks and stated preferences, send a summary with each request, and clear it | `FreefallApp/SettingsView.swift:469` | `desktop/recall.py:59`, `desktop/library.py:60`, `desktop/main.py:602`, `desktop/settings/memory.py:54` | ported | `desktop/test_recall.py::test_each_request_carries_the_earlier_tasks_and_is_remembered_after`, `desktop/test_recall.py::test_secrets_are_never_remembered`, `desktop/test_recall.py::test_memory_survives_a_relaunch_encrypted`, `desktop/test_recall.py::test_notes_come_first_and_memory_fills_what_is_left_of_2000`, `desktop/test_recall.py::test_settings_shows_what_is_remembered_and_forgets_it`, `desktop/test_recall.py::test_memory_off_neither_keeps_nor_sends` |
 | Notes for one app | `FreefallApp/SettingsView.swift:499` | `desktop/widgets.py:380`, `desktop/library.py:56` | windows-equivalent: notes reach the planner only on private tasks, up to 990 characters | `desktop/test_features.py::test_protected_data_and_history_consent` |
 | Notes sent with every real task | none | `desktop/widgets.py:384` | windows-only | `desktop/test_features.py::test_setup_scope_and_theme` |
 | Save, preview and run routines | none | `desktop/main.py:765`, `desktop/main.py:844` | windows-only | `desktop/test_features.py::test_routine_rejects_wrong_scope_before_launch`, `desktop/test_fixture.py::test_native_private_task` (opt-in) |
@@ -168,9 +168,9 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 55 |
+| ported | 56 |
 | windows-equivalent | 15 |
-| planned | 15 |
+| planned | 14 |
 | macos-only | 1 |
 | divergent | 4 |
 | windows-only | 11 |
@@ -183,7 +183,6 @@ The planned rows ship in four pull requests, in this order.
    - Step timeline with per-step durations and the confirmation countdown
    - Recent tasks with result, duration and age, and See all
    - Insert the answer into the field you were in, through the safety checks
-   - Remember recent tasks and stated preferences, send a summary with each request, and clear it
    - History grouped by day, with six clocks and waited time per action
    - Copy a task's log
    - Copy a diagnostic report that leaves out keys and request text

@@ -34,6 +34,7 @@ CHANGES = {
     "companion_speed": ("Companion speed", "Fast"),
     "ink_seen": ("Let the model see its drawings", True),
     "self_seen": ("Let the model see Kitewake", True),
+    "recall": ("Remember my recent tasks and stated preferences", False),
 }
 
 

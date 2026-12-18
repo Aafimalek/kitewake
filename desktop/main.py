@@ -5,9 +5,11 @@ import ctypes
 import getpass
 import os
 import sys
+import tempfile
 import time
 from ctypes import wintypes
 from datetime import datetime
+from pathlib import Path
 
 import choice
 import pywintypes
@@ -23,6 +25,7 @@ from ink import Ink
 from job import Job
 from library import Library
 from prefs import saved, scratch
+import recall
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtNetwork import QLocalServer
@@ -73,7 +76,10 @@ class Panel(QWidget):
         self.restore_after_drive = False
         self.quitting = False
         self.hotkeys = Hotkeys(self)
-        self.library = Library()
+        # Tests and --self-test get a library of their own: nothing they do reaches the user's file.
+        self.library = (
+            Library(Path(tempfile.mkdtemp(prefix="kitewake-test-")) / "library.dat") if testing else Library()
+        )
         if not testing:
             self.library.load()
         self.history = self.library.history
@@ -569,7 +575,7 @@ class Panel(QWidget):
             self.prefs["live"] if live else "",
             "local" if demo else self.decision,
             screen="" if demo or target else self.display.currentData(),
-            memory="" if demo else self.library.memory(target),
+            memory="" if demo else self.library.memory(target, self.prefs["recall"]),
             routines=tuple(self.library.routines) if not demo else (),
             drawing=not demo and self.prefs["draw"],
             language=self.prefs["language"],
@@ -590,7 +596,16 @@ class Panel(QWidget):
         if self.mode == "drive" and not self.testing:
             self.restore_after_drive = True
             self.showMinimized()
+        self.remember_task(req)
         self.start(Job(req), "Starting" if demo else "Permission")
+
+    def remember_task(self, req):
+        """Memory keeps the tasks the user asks for, after this one's request was built: it carries the earlier ones."""
+        if self.prefs["recall"] and req.model != DEMO and not req.live and not req.routine_only:
+            if not self.library.unavailable:
+                recall.record(self.library.recall, req.text)
+                with contextlib.suppress(Exception):  # kept for this session when the library cannot be written
+                    self.library.save()
 
     def start(self, job, status):
         self.erase()

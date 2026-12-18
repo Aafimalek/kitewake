@@ -27,6 +27,7 @@ PREFS = {
     "companion_speed": "Normal",
     "ink_seen": False,
     "self_seen": False,
+    "recall": True,  # remember recent tasks and stated preferences (recall.py), as the Mac does by default
 }
 
 # Kept by the app and never shown in Settings. model_picked: Kitewake chose the planner, not the user.

@@ -277,7 +277,8 @@ def disclosure(r):
             f"Live voice, when you start it, streams your microphone and the shared screen or app to {r.live}."
         )
     lines.append(
-        "Notes you save in Memory are sent with your tasks. Kitewake asks before every task and names who "
+        "Your recent tasks and stated preferences, and notes you save in Memory, are sent with your tasks. "
+        "Kitewake asks before every task and names who "
         "receives it. Private shares one app instead of the screen. Press Esc twice to stop at any time."
     )
     return lines
