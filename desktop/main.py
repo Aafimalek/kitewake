@@ -24,10 +24,11 @@ from companion import Companion, State, region_point
 from ink import Ink
 from job import Job
 from library import Library
+import logs
 from prefs import saved, scratch
 import recall
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QTextCursor
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QTextCursor
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (
     QApplication,
@@ -47,6 +48,7 @@ from PySide6.QtWidgets import (
 from settings import Settings
 import startup
 from tray import Tray
+import updates
 import voices
 from widgets import STYLE, Background, Display, Target, button, icon, kite, note, theme
 from wizard import Wizard
@@ -76,6 +78,7 @@ class Panel(QWidget):
         self.questions = []  # nested: a new request can arrive while an older box is open
         self.restore_after_drive = False
         self.quitting = False
+        self.checking = False  # an update check is on its way back
         self.hotkeys = Hotkeys(self)
         # Tests and --self-test get a library of their own: nothing they do reaches the user's file.
         self.library = (
@@ -224,7 +227,16 @@ class Panel(QWidget):
         footer.addWidget(self.insert_answer)
         footer.addStretch()
         footer.addWidget(note("Esc twice to stop"))
-        self.tray = Tray(self, self.reveal, self.open_settings, self.erase, self.cancel, self.show_about, self.quit)
+        self.tray = Tray(
+            self,
+            self.reveal,
+            self.open_settings,
+            lambda: self.check_updates(),  # the menu would hand a QAction's checked flag to `daily`
+            self.erase,
+            self.cancel,
+            self.show_about,
+            self.quit,
+        )
         if not testing:
             self.tray.show()
         self.load()
@@ -410,6 +422,11 @@ class Panel(QWidget):
         """What a launch shows: the first-run window until it is done, else the panel. show=False: the tray only."""
         first_run = self.onboarding_due()  # before pick_first_model, which saves a planner
         self.pick_first_model()
+        # The daily check. It asks nothing while Personalize keeps it off, so the timer can always run.
+        self.daily = QTimer(self)
+        self.daily.timeout.connect(lambda: self.check_updates(daily=True))
+        self.daily.start(3600_000)
+        QTimer.singleShot(30_000, self, lambda: self.check_updates(daily=True))  # self: dropped if the panel goes
         if first_run:
             self.onboard()
         elif show:
@@ -420,6 +437,37 @@ class Panel(QWidget):
         self.reveal()
         if not self.wizard:
             self.configure()
+
+    def check_updates(self, daily=False):
+        """Check for updates… in the tray menu, and the opt-in daily check.
+
+        Kitewake asks GitHub nothing before one of these two: the daily check is off until Personalize turns
+        it on, and then asks at most once a day.
+        """
+        now = time.time()
+        if self.checking or (daily and not updates.due(self.prefs["updates"], self.prefs["update_checked"], now)):
+            return
+        self.checking = True
+        self.prefs["update_checked"] = now
+        Background(lambda: updates.look(VERSION), lambda answer: self.show_update(answer, daily), self)
+
+    def show_update(self, answer, daily):
+        """What the check found. The daily one only tells, and never interrupts."""
+        self.checking = False
+        found = answer.newer
+        if daily and (not found or self.job or self.wizard or QApplication.activeModalWidget()):
+            return
+        box = QMessageBox(QMessageBox.Information, "Kitewake", "", QMessageBox.Close, self)
+        page = None
+        if found:
+            box.setText(f"Kitewake {found.version} is available. You have {VERSION}.")
+            box.setInformativeText("Kitewake does not install it. The release page has the installer.")
+            page = box.addButton("Open release page", QMessageBox.AcceptRole)
+        else:
+            box.setText(answer.problem or f"Kitewake {VERSION} is the newest.")
+        box.exec()
+        if page is not None and box.clickedButton() is page:
+            QDesktopServices.openUrl(QUrl(found.page))
 
     def onboarding_due(self):
         """True until the first run is done."""
@@ -984,6 +1032,8 @@ def main():
 
         panel.job.finished.connect(check)
     else:
+        logs.start()  # not under --self-test and not in tests: those leave the log closed or in a tmp directory
+        logs.log.info("Kitewake %s started", VERSION)
         panel.answer_launches(instance)
         startup.refresh()
         panel.launch(show=startup.TRAY not in sys.argv)

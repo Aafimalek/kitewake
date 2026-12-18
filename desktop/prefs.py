@@ -22,6 +22,7 @@ PREFS = {
     "voice": "",
     "voice_rate": "Normal",
     "autorun": False,
+    "updates": False,
     "speed": "Normal",
     "pointer": "Standard",
     "countdown": 59,
@@ -35,7 +36,8 @@ PREFS = {
 # Kept by the app and never shown in Settings. model_picked: Kitewake chose the planner, not the user.
 # onboarding: "" before the first run, the page a first run left off on (onboarding.Step.key), or "done".
 # consent: the companies accepted on the share page (onboarding.Consent.stored), "" before the first time.
-STATE = {"model_picked": False, "onboarding": "", "consent": ""}
+# update_checked: when the last update check asked GitHub (time.time()), so the daily one asks once a day.
+STATE = {"model_picked": False, "onboarding": "", "consent": "", "update_checked": 0.0}
 
 
 class Prefs:

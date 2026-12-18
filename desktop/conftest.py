@@ -1,10 +1,12 @@
 """Every desktop test runs on a PC with no saved keys, no key variables, no Codex sign-in, no Ollama, no sign-in entry and no agent apps.
 
-Keys live in a dict instead of Windows Credential Manager, a key check never reaches the network, and the speech
-voices are stand-ins, so no test lists the real ones or reads anything aloud.
+Keys live in a dict instead of Windows Credential Manager, a key check never reaches the network, the update
+check never reaches GitHub, Kitewake's log goes to a directory of the test's own, and the speech voices are
+stand-ins, so no test lists the real ones or reads anything aloud.
 """
 
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -57,6 +59,31 @@ def sign_in(monkeypatch):
             winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
         except OSError:
             pass  # never created, or still in use
+
+
+@pytest.fixture(autouse=True)
+def github(monkeypatch):
+    """The releases API, answered from `payload` instead of the network. `asked` counts the calls made."""
+    import updates
+
+    feed = SimpleNamespace(payload=[], asked=0)
+
+    def releases(timeout=updates.TIMEOUT):
+        feed.asked += 1
+        return feed.payload
+
+    monkeypatch.setattr(updates, "releases", releases)
+    return feed
+
+
+@pytest.fixture(autouse=True)
+def kitewake_log(tmp_path):
+    """Kitewake's rotating log, in this test's own directory. Only main() opens the real one."""
+    import logs
+
+    path = logs.start(tmp_path / "logs")
+    yield path
+    logs.stop()  # Windows keeps an open file undeletable
 
 
 @pytest.fixture(autouse=True)

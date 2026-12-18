@@ -30,6 +30,7 @@ CHANGES = {
     "voice": ("Reply voice", VOICES[1]),
     "voice_rate": ("Reply speed", "Fast"),
     "autorun": ("Submit dictation as soon as I release the shortcut", True),
+    "updates": ("Check GitHub for a newer Kitewake once a day", True),
     "speed": ("Speed", "Careful"),
     "pointer": ("Pointer tolerance", "Assistive"),
     "countdown": ("Confirmation waits", 10),  # an item's data: the label reads "10 s"

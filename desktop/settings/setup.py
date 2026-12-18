@@ -1,9 +1,15 @@
-"""First steps, and a check of what this PC has."""
+"""First steps, a check of what this PC has, and the diagnostic report."""
 
+import report
 from engine import input_devices, worker_path
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QMessageBox
 from settings.form import Tab
 from widgets import button, note
+
+REPORT = (
+    "Copies the versions, what this PC has, the planner's name, how Kitewake is set up and the last log "
+    "lines, for a GitHub issue. No keys, no request text and nothing seen on screen."
+)
 
 STEPS = (
     ("1   Try it offline", "Save with fake:demo selected. Try demo uses a sample screen and never sends input."),
@@ -24,12 +30,16 @@ class Setup(Tab):
 
     def __init__(self, prefs, library):
         super().__init__("Welcome to Kitewake")
+        self.prefs = prefs
         self.library = library
         for title, body in STEPS:
             self.form.addRow(note(title, "heading"))
             self.form.addRow(note(body))
         actions = QHBoxLayout()
         actions.addWidget(button("Check this PC", self.diagnostics, "normal"))
+        copy = button("Copy diagnostic report", self.copy_report, "normal")
+        copy.setToolTip(REPORT)  # a row of its own would squeeze every wrapped step above it
+        actions.addWidget(copy)
         actions.addWidget(button("Run onboarding again", self.onboard, "normal"))
         actions.addStretch()
         self.form.addRow(actions)
@@ -38,6 +48,11 @@ class Setup(Tab):
         """Close Settings without saving, and walk through the first-run window again."""
         self.window().onboard = True
         self.window().reject()
+
+    def copy_report(self):
+        """Put the diagnostic report on the clipboard, with the panel's current mode in it."""
+        QApplication.clipboard().setText(report.text(self.prefs, self.window().parent().mode))
+        QMessageBox.information(self.window(), "Kitewake", "Diagnostic report copied. " + REPORT)
 
     def diagnostics(self):
         from freefall.providers._store import store_codex

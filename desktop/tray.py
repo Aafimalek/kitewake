@@ -21,7 +21,7 @@ def dotted(base, size=32):
 
 
 class Tray(QSystemTrayIcon):
-    def __init__(self, parent, reveal, settings, erase, cancel, about, quit):
+    def __init__(self, parent, reveal, settings, check_updates, erase, cancel, about, quit):
         self.idle_icon = icon()
         self.busy_icon = dotted(self.idle_icon)
         super().__init__(self.idle_icon, parent)
@@ -31,6 +31,7 @@ class Tray(QSystemTrayIcon):
         self.menu = QMenu()
         self.menu.addAction("Show Kitewake", reveal)
         self.menu.addAction("Settings…", settings)
+        self.menu.addAction("Check for updates…", check_updates)
         self.menu.addSeparator()
         self.menu.addAction("Clear annotations", erase)
         self.menu.addAction("Stop", cancel)

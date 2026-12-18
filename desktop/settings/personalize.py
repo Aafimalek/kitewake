@@ -29,6 +29,7 @@ class Personalize(Tab):
             )
         )
         self.form.addRow(PrefCheck(prefs, "drive", "Allow Drive after confirming each task"))
+        self.form.addRow(PrefCheck(prefs, "updates", "Check GitHub for a newer Kitewake once a day"))
         self.keep = QCheckBox("Remember my last 50 tasks on this PC")
         self.keep.setChecked(library.remember)
         self.form.addRow(self.keep)

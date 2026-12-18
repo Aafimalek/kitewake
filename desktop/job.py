@@ -6,6 +6,7 @@ import threading
 import time
 
 from engine import MIC_FALLBACK, SPEECH, Config, Desktop, input_devices, keys, speech_path
+from logs import log
 from PySide6.QtCore import QThread, Signal
 
 from freefall.audio.sources import resample
@@ -32,6 +33,11 @@ class Job(QThread):
         self.result = "Stopped"
         self.loop = None
 
+    @property
+    def kind(self):
+        """What the log calls this job. Never its request: that is the user's own words."""
+        return "dictation" if self.speech else f"{self.engine.req.mode} task"
+
     def run(self):
         try:
             asyncio.run(self.work())
@@ -40,6 +46,9 @@ class Job(QThread):
         except Exception as exc:
             self.result = "Failed"
             self.event.emit("error", {"message": error_text(exc)})
+            log.error("%s failed: %s", self.kind, error_text(exc))  # error_text is already redacted and cut
+        finally:
+            log.info("%s %s", self.kind, self.result)
 
     async def work(self):
         self.task = asyncio.current_task()

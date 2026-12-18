@@ -78,6 +78,12 @@ def credential(vendor, value=None):
     return ""
 
 
+def secrets():
+    """Every key saved in Credential Manager. They are not in the environment between tasks, so anything
+    redacted outside a run (the log, the diagnostic report) has to hand them to freefall.redact itself."""
+    return [key for key in (credential(vendor) for vendor in sorted(VENDORS)) if key]
+
+
 @contextlib.contextmanager
 def keys(*specs):
     # Let the upstream redactor see the same secrets as the provider clients.
