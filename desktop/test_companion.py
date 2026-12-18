@@ -273,7 +273,10 @@ def test_the_companion_flies_to_the_planners_target(app, tmp_path):
         region = (screen.x(), screen.y(), 1000, 500, 1000, 500)
         panel.event_received(
             "computer.commands",
-            {"cmds": [{"line": "click 640 360", "target": {"x": 10, "y": 20}}], "desktop_region": region},
+            {
+                "cmds": [{"cmd_id": "c_1", "line": "click 640 360", "target": {"x": 10, "y": 20}}],
+                "desktop_region": region,
+            },
         )
         ratio = app.primaryScreen().devicePixelRatio()
         assert flown == [QPoint(screen.x() + round(10 / ratio), screen.y() + round(20 / ratio))]
