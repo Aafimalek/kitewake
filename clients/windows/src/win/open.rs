@@ -20,10 +20,13 @@ use windows::Win32::UI::Shell::{
     SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
     ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsIconic, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
+};
 use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 
-use crate::open::{KnownFolder, OpenEnv, OpenTarget, resolve};
+use super::probe;
+use crate::open::{KnownFolder, OpenEnv, OpenTarget, resolve, switch_window};
 
 /// How long `open` waits for Windows; a launch still running then may finish later.
 const WAIT: Duration = Duration::from_secs(10);
@@ -129,8 +132,32 @@ fn launch_brave(url: &str) -> Result<(), String> {
         .map_err(|e| format!("open_failed: {e}"))
 }
 
+fn activate(name: &str) -> Result<(), String> {
+    let (raw, pid) = switch_window(name, &probe::raw_windows(), &probe::image_path)?;
+    let hwnd = probe::hwnd(raw);
+    if probe::owner_of(hwnd).0 != pid {
+        return Err("stale_target".into());
+    }
+    // SAFETY: these calls use only the enumerated window handle. Windows can
+    // refuse foreground activation. Never synthesize input to force it.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        for _ in 0..25 {
+            if GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() && probe::owner_of(hwnd).0 == pid {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    Err("switch_failed: Windows did not bring the window forward. Choose it with Alt+Tab.".into())
+}
+
 fn launch(target: &OpenTarget) -> Result<(), String> {
     let file = HSTRING::from(match target {
+        OpenTarget::Switch(name) => return activate(name),
         OpenTarget::Brave(url) => return launch_brave(url),
         OpenTarget::Link(url) => url.clone(),
         OpenTarget::Folder(path) => format!("{}\\", path.to_string_lossy().trim_end_matches('\\')),

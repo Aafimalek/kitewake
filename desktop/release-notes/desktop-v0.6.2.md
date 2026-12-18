@@ -12,6 +12,16 @@ In **Settings > Safety > Task access**, choose an option and select **Save**.
 
 You can change this setting at any time. The separate switch for risky actions stays on by default. Only you can approve a confirmation. Move the mouse to take over in Drive or press Esc twice to stop.
 
+## Speak from another app
+
+Enable **global push to talk** and **Allow Drive** in **Settings > Personalize**. Under **Voice**, turn on **Submit dictation as soon as I release the shortcut**. Select **Save**, choose **Drive** and the display with your app, then return to that app. Hold Ctrl + Space or your chosen shortcut, speak and release.
+
+- “Switch to Notepad” brings an existing window forward. Choose the window yourself if several match or Windows blocks the switch.
+- “Dictate, the meeting is at four.” types one line in the focused field. It never adds Enter. Literal dictation stays out of future planner memory. Optional history can still include it.
+- “Click” and “scroll down” use the pointer position at release.
+
+Kitewake starts loading your downloaded model while you speak. Automatic submission leaves the other app in front. Stopping a recording cancels its command.
+
 ## Open a site in Brave
 
 In full-screen Drive, try “open Brave open youtube.com” or “open youtube.com in Brave.” Kitewake passes the web address directly to Brave. This requires Brave in Program Files.

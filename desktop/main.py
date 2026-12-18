@@ -8,11 +8,13 @@ import sys
 import tempfile
 import time
 from ctypes import wintypes
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 import choice
 import pywintypes
+import win32api
 import win32con
 import win32file
 from engine import DEMO, SPEECH, Config, Request
@@ -91,7 +93,22 @@ MODES = {
 TALK, OPEN, STOP = 1, 2, 3  # global hotkey ids
 MODELS_TAB = 0  # settings.TABS
 # Requests the brain runs with no model (freefall.instant), as the command box names them.
-INSTANT = ("scroll down", "next tab", "zoom in", "open Notepad", "page down")
+INSTANT = (
+    "scroll down",
+    "open Notepad",
+    "switch to Brave",
+    "dictate Hello, world!",
+    "next tab",
+    "zoom in",
+    "page down",
+)
+
+
+@dataclass
+class Dictation:
+    shortcut: bool = False
+    point: tuple[int, int] | None = None
+    text: str = ""
 
 
 class Panel(QWidget):
@@ -101,6 +118,7 @@ class Panel(QWidget):
         super().__init__()
         self.testing = testing
         self.job = None
+        self.dictation = Dictation()
         self.chatgpt = False  # Codex signed in with ChatGPT, once pick_first_model has asked
         self.wizard = None  # the first-run window, while it is open: no task starts meanwhile
         self.questions = []  # nested: a new request can arrive while an older box is open
@@ -435,10 +453,12 @@ class Panel(QWidget):
     def push_to_talk(self):
         if self.job or self.wizard or QApplication.activeModalWidget():
             return False
-        self.reveal()
-        self.talk()
+        auto = self.prefs["autorun"]
+        if not auto:
+            self.reveal()
+        self.talk(shortcut=auto)
         job = self.job
-        self.hotkeys.hold(TALK, lambda: self.job is job and job.speech, self.release)
+        self.hotkeys.hold(TALK, lambda: self.job is job and job.speech, lambda: self.release(shortcut=auto))
         return True
 
     def configure(self, tab=None):
@@ -673,8 +693,9 @@ class Panel(QWidget):
         self.display.setAccessibleName("Display to share")
         self.target.setAccessibleName("Private target app")
 
-    def talk(self):
+    def talk(self, *, shortcut=False):
         if not self.job and not self.wizard:
+            self.dictation = Dictation(shortcut=shortcut)
             self.start(
                 Job(
                     Request("Speech", language=self.prefs["language"], microphone=self.prefs["microphone"]),
@@ -683,11 +704,16 @@ class Panel(QWidget):
                 "Recording",
             )
 
-    def release(self):
-        if self.job and self.job.speech:
+    def release(self, *, shortcut=False):
+        if self.dictation.shortcut != shortcut:
+            return
+        if self.job and self.job.speech and not self.job.release.is_set():
+            if shortcut:
+                with contextlib.suppress(pywintypes.error, OSError):
+                    self.dictation.point = win32api.GetCursorPos()
             self.job.release.set()
 
-    def submit(self, live=False, routine=False):
+    def submit(self, live=False, routine=False, *, point=None):
         if self.job or self.wizard:
             return
         demo = self.planner == DEMO
@@ -707,6 +733,7 @@ class Panel(QWidget):
             language=self.prefs["language"],
             microphone=self.prefs["microphone"],
             routine_only=routine,
+            point=point,
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
             confirmations=self.prefs["confirmations"],
@@ -720,10 +747,13 @@ class Panel(QWidget):
             req.validate()
         except ValueError as exc:
             self.show_activity(str(exc))
+            if point is not None:
+                self.reveal()
             return
         if self.mode == "drive" and not self.testing:
-            self.restore_after_drive = True
-            self.showMinimized()
+            self.restore_after_drive = point is None
+            if self.isVisible() and not self.isMinimized():
+                self.showMinimized()
         self.remember_task(req)
         self.start(Job(req), "Starting" if demo else "Permission")
 
@@ -746,7 +776,6 @@ class Panel(QWidget):
             self.copy_answer.hide()
         self.insert_answer.hide()
         self.save_plan.hide()
-        self.transcribed = False
         self.steps = {}
         self.began = time.monotonic()
         self.started_at = time.time()
@@ -833,9 +862,11 @@ class Panel(QWidget):
         self.companion.set_label(data["label"])
 
     def review_transcript(self, job, text):
-        self.transcribed = True
+        if not job.speech or self.sender() not in (None, job):
+            return
+        self.dictation.text = text
         self.ask.setText(text)
-        self.show_activity("Review your transcript and press Enter to run.")
+        self.show_activity("Transcribed" if self.prefs["autorun"] else "Review your transcript and press Enter to run.")
 
     def say(self, job, data):
         self.append(data["text"])
@@ -1018,6 +1049,15 @@ class Panel(QWidget):
 
     def complete(self):
         job, self.job = self.job, None
+        voice, self.dictation = self.dictation, Dictation()
+        autorun = (
+            job.speech
+            and job.result == "Ready"
+            and not job.cancelled.is_set()
+            and self.prefs["autorun"]
+            and voice.text
+            and voice.text == self.ask.text()
+        )
         self.timer.stop()
         self.update_elapsed()
         if job.result != "Done":
@@ -1061,14 +1101,20 @@ class Panel(QWidget):
                     self.ask.setText(job.engine.req.text)
                 else:
                     self.ask.clear()
-        self.ask.setFocus()
-        if not self.testing and (not self.isVisible() or self.isMinimized()) and not self.restore_after_drive:
+        if self.isActiveWindow():
+            self.ask.setFocus()
+        hidden = not self.isVisible() or self.isMinimized()
+        if hidden and not self.testing and not self.restore_after_drive and not autorun:
             self.tray.showMessage("Kitewake", job.result, QSystemTrayIcon.Information, 2500)
         job.deleteLater()
         if self.quitting:
             QApplication.quit()
-        elif job.speech and job.result == "Ready" and self.transcribed and self.prefs["autorun"]:
-            QTimer.singleShot(0, self.submit)
+        elif autorun and voice.shortcut and voice.point is None:
+            self.append("Could not locate your cursor. Review the request before running it.")
+            self.reveal()
+        elif autorun:
+            # Submit this recording before another UI event can replace the text or change the target.
+            self.submit(point=voice.point)
         elif self.restore_after_drive:
             self.restore_after_drive = False
             self.reveal()

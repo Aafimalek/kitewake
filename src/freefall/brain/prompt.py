@@ -147,6 +147,8 @@ _WINDOWS_OPEN_LINES = (
     '- To open an app, a folder or a web page, write open "Name" with the name the Start menu shows (open '
     '"Microsoft Edge", open "Notepad", open "Downloads", open "https://www.youtube.com"). Use it instead of '
     "searching Start. In a folder path, write each backslash twice.\n"
+    '- To bring an existing app to the front without opening a new window, use open "@switch Notepad" '
+    "with the requested app name. Check that the intended window has focus before typing.\n"
     '- For a site in Brave use open "Brave https://example.com" with the requested URL. '
     "When navigating by keyboard, focus the browser address bar, type the URL, then press return. "
     "Wait for the page and verify the destination before done.\n" + _WINDOWS_START_LINE

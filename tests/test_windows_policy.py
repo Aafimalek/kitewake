@@ -104,6 +104,7 @@ def test_windows_prompt_preserves_coordinate_space_and_pointer():
 
 def test_windows_planner_submits_addresses_and_checks_that_the_page_loaded():
     text = prompt.system_prompt(app_client=True)
+    assert 'open "@switch Notepad"' in text
     assert 'open "Brave https://example.com"' in text
     assert "address bar" in text and "press return" in text and "verify the destination" in text
 

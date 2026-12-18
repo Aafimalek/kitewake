@@ -143,6 +143,7 @@ class Request:
     insert: bool = False  # type text, a reply Kitewake gave, into the focused field (Session.insert_answer)
     confirmations: bool = True
     task_access: str = ASK_EACH
+    point: tuple[int, int] | None = None  # screen pixels when the talk shortcut was released
 
     def validate(self):
         if len(self.memory) > 2000 or self.screen and self.target:
@@ -399,6 +400,8 @@ class Desktop:
             if not store_codex():
                 raise ValueError("Install Codex from the Microsoft Store and sign in with ChatGPT first.")
         self.session = Session(cfg, self)
+        if r.point is not None:
+            self.session.request_pointer = dict(x=r.point[0], y=r.point[1])
         self.session.owner = True  # inherited anonymous pipes, no network listener
         try:
             for spec in (r.decision, r.live) if quiet else (r.model, r.decision, r.live):

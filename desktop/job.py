@@ -62,6 +62,8 @@ class Job(QThread):
             self.result = await self.engine.run()
 
     async def record(self):
+        if local_speech.is_local(self.speech):
+            local_speech.preload(self.speech)
         import sounddevice as sd
 
         # Laptop arrays and Bluetooth devices often reject 24 kHz capture.

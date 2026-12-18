@@ -44,6 +44,23 @@ If you installed this fork's **Freefall Desktop** MSI, quit the old app before y
 
 **Stop** from the app or its tray menu. Press **Esc twice within one second** during a real task. Elevated windows may block keyboard hooks. Close the panel to cancel and hide it, click the tray icon to reopen, or choose **Quit** to end the process. Uninstall via Windows Settings. Remove saved keys separately in the app or Windows Credential Manager.
 
+## Speak from another app
+
+1. In **Settings > Personalize**, enable **global push to talk** and **Allow Drive**. Check the talk shortcut (Ctrl + Space by default).
+2. In **Voice**, choose a downloaded model and turn on **Submit dictation as soon as I release the shortcut**. Save. Leave this off if you want to review each transcript.
+3. Choose **Drive** and the display with your app. For a task confined to one app, select it as the private target instead. Kitewake starts in Dry-run each time you launch it.
+4. Put the app in front. Hold the shortcut, speak, then release it. Kitewake leaves your app in front. Double-tap Esc to stop.
+
+| Say | Result |
+| --- | --- |
+| “Open Brave, open YouTube dot com” | Opens the site directly in Brave in full-screen Drive. |
+| “Switch to Notepad” | Brings an existing window forward in full-screen Drive. If several windows match, choose one yourself. |
+| “Dictate, the meeting is at four.” | Types the transcript after “dictate” into the focused field, including punctuation, without pressing Enter. |
+| “Click” or “scroll down” | Uses the pointer position when you released the talk shortcut. A click outside the selected scope stops. |
+| “Find the most recent invoice and summarize it” | The selected planner uses the screen to work through the steps. |
+
+The local decision engine can handle direct commands without a planner. Memory leaves literal typing and dictation out of future planner requests. Optional history can still store the request. Windows may refuse a focus change. Use Alt + Tab if that happens. Administrator prompts and secure desktops are outside normal Drive access.
+
 ## Working with Kitewake
 
 - To use your ChatGPT plan, sign in to Codex from the Microsoft Store. In **Settings > Models**, choose `chatgpt:default` under **Planner**. Under **ChatGPT model**, leave **Codex default** selected or pick a model that accepts screenshots. Codex supplies the list for your account. If your plan refuses a model, choose another or return to the default.

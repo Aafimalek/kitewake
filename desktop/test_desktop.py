@@ -94,6 +94,19 @@ def test_only_planned_tasks_start_codex_and_the_first_turn_reuses_it(text, monke
     asyncio.run(check())
 
 
+def test_the_spoken_click_uses_the_release_point_on_the_selected_display(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(side_effect=OSError("no worker")))
+    desktop = Desktop(Request("click", model="ollama:test", point=(-500, 400)), lambda *_: None)
+    with pytest.raises(OSError, match="no worker"):
+        asyncio.run(desktop.run())
+    frame = SimpleNamespace(meta={"region": [-1000, 0, 1000, 800]}, width=500, height=400)
+    assert desktop.session.pointer_px(frame) == (250, 200)
+    frame.meta["region"][0] = 0
+    assert desktop.session.pointer_px(frame) is None
+
+
 def test_no_silent_approval():
     async def check():
         events = []

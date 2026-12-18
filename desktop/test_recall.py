@@ -115,6 +115,12 @@ def test_each_request_carries_the_earlier_tasks_and_is_remembered_after(panel):
     assert [e["text"] for e in again.recall["tasks"]] == ["open the weekly report", "I prefer the keyboard"]
 
 
+def test_literal_dictation_is_not_shared_with_the_next_planner_request(panel):
+    submit(panel, "Dictate. Meet me at the library, please.")
+    submit(panel, "type hello")
+    assert submit(panel, "summarize the page").memory == ""
+
+
 def test_memory_off_neither_keeps_nor_sends(panel):
     submit(panel, "open the weekly report")
     panel.prefs["recall"] = False
