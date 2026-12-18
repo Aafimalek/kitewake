@@ -20,6 +20,7 @@ class Voice(Tab):
 
     def __init__(self, prefs, library):
         super().__init__("Speech and playback")
+        self.form.setVerticalSpacing(8)
         self.prefs = prefs
         self.speech = PrefCombo(prefs, "speech", SPEECH)
         self.form.addRow("Hold to talk", self.speech)
@@ -69,9 +70,8 @@ class Voice(Tab):
         self.form.addRow(PrefCheck(prefs, "autorun", "Submit dictation as soon as I release the shortcut"))
         self.form.addRow(
             note(
-                "Downloaded models and Windows offline keep dictation on this PC. Windows offline is the fallback. "
-                "Cloud dictation and Live voice send audio to the chosen service. whisper-local uses port 8178. "
-                "Windows reads replies on this PC."
+                "Downloaded models and the Windows fallback keep audio on this PC.\n"
+                "Cloud dictation and Live voice send audio to the service you choose."
             )
         )
         self.form.addRow(
