@@ -458,7 +458,7 @@ class Desktop:
                     reason = (await p.stderr.read()).decode(errors="replace").strip()
                     if reason:
                         raise RuntimeError(reason[:400]) from None
-            if self.job and self.finished.is_set():
+            if self.job and self.finished.is_set() and not self.job.cancelled():
                 await self.job
             return self.result
         finally:

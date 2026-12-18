@@ -72,7 +72,17 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
     let mut buttons = 0usize;
     for e in events {
         match e {
-            PlannedEvent::MouseMove { x, y } => at = Some((*x, *y)),
+            PlannedEvent::MouseMove { x, y } => {
+                at = Some((*x, *y));
+                if buttons != 0 {
+                    out.push(Msg::Mouse {
+                        msg: crate::hooks::WM_MOUSEMOVE,
+                        x: *x,
+                        y: *y,
+                        wparam: buttons,
+                    });
+                }
+            }
             PlannedEvent::MouseDown { button } | PlannedEvent::MouseUp { button } => {
                 let (x, y) = at.ok_or("bad_command: no point for the click")?;
                 let (down, up, mk) = button_msgs(*button);
@@ -169,6 +179,28 @@ pub fn point_lparam(x: i32, y: i32) -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_posts_moves_with_the_button_held_until_release() {
+        let events = [
+            PlannedEvent::MouseMove { x: 1., y: 2. },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 5., y: 6. },
+            PlannedEvent::MouseMove { x: 7., y: 8. },
+            PlannedEvent::MouseUp { button: Button::Left },
+            PlannedEvent::MouseMove { x: 9., y: 10. },
+        ];
+        let mouse = |msg, x, y, wparam| Msg::Mouse { msg, x, y, wparam };
+        assert_eq!(
+            messages(&events).unwrap(),
+            [
+                mouse(WM_LBUTTONDOWN, 1., 2., MK_LBUTTON),
+                mouse(crate::hooks::WM_MOUSEMOVE, 5., 6., MK_LBUTTON),
+                mouse(crate::hooks::WM_MOUSEMOVE, 7., 8., MK_LBUTTON),
+                mouse(WM_LBUTTONUP, 7., 8., 0),
+            ]
+        );
+    }
 
     #[test]
     fn a_click_is_down_and_up_at_the_planned_point() {

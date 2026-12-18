@@ -117,6 +117,30 @@ def test_streaming_and_audio(monkeypatch):
     asyncio.run(run())
 
 
+def test_an_expired_click_replans_on_the_new_frame_instead_of_replaying_it(monkeypatch):
+    planner = FakeProvider(script=["click 4 6\n", "click 8 9\n", 'done "found"'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client() as (ws, _):
+            await send(ws, "input.text.append", text="choose the blue square")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            assert first["seq"] == 17 and first["line"] == "click 4 6"
+            await ws.send(frame(18, "red"))
+            await send(
+                ws,
+                "computer.command.results",
+                results=[dict(cmd_id=first["cmd_id"], at=1, ok=False, error="no_frame_mapping")],
+            )
+            second = (await until(ws, "computer.commands"))["cmds"][0]
+            assert second["seq"] == 18 and second["line"] == "click 8 9"
+            await ack(ws, second)
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+
+    asyncio.run(run())
+
+
 def test_nack_stops_pending_and_requires_fresh_frame():
     async def run():
         async with client() as (ws, s):

@@ -397,6 +397,31 @@ fn an_element_with_nothing_to_press_is_clicked_at_its_centre() {
 }
 
 #[test]
+fn the_brain_can_distinguish_a_changed_area_from_still_and_unsampled_frames() {
+    use freefall_client_core::frames::LumaGrid;
+    let (mut c, mut brain, h) = drive_session();
+    let mut capture = |grid| {
+        *h.luma.borrow_mut() = grid;
+        assert!(c.capture_once().unwrap());
+        brain.expect("media");
+        brain.expect("media.frame.meta")
+    };
+    let screen = |light| {
+        LumaGrid::sample(
+            1280,
+            800,
+            move |x, y| {
+                if light && x < 10 && y < 15 { [255; 3] } else { [0; 3] }
+            },
+        )
+    };
+    assert_eq!(capture(Some(screen(false)))["changed_rect"], json!([0, 0, 1280, 800]));
+    assert_eq!(capture(Some(screen(true)))["changed_rect"], json!([0, 0, 10, 15]));
+    assert_eq!(capture(Some(screen(true)))["changed_rect"], json!([]));
+    assert!(capture(None).get("changed_rect").is_none());
+}
+
+#[test]
 fn a_pixel_command_on_an_old_frame_is_dropped_when_its_point_changed() {
     use freefall_client_core::frames::LumaGrid;
     use std::cell::Cell;
@@ -1168,12 +1193,54 @@ fn only_a_consented_full_screen_drive_session_opens() {
 }
 
 #[test]
+fn windows_drive_reports_fresh_focus_before_each_frame_and_clears_lost_focus() {
+    for private in [false, true] {
+        let (mut c, mut brain, h) = session(Mode::Drive, private);
+        c.cfg.platform = Some("windows".into());
+        c.cfg.drive_consent = true;
+        *h.pointer.borrow_mut() = Some((123., 158.));
+        *h.focused_field.borrow_mut() = Some("Search".into());
+        let capture = |c: &mut Client<MemTransport>, brain: &mut Brain| {
+            assert!(c.capture_once().unwrap());
+            let state = brain.expect(ev::CLIENT_STATE);
+            brain.expect("media");
+            brain.expect(ev::FRAME_META);
+            if private {
+                brain.expect(ev::AX_ELEMENTS);
+            }
+            state
+        };
+        let state = capture(&mut c, &mut brain);
+        assert_eq!(state["ax_focus"], json!({"role":"field", "title":"Search"}));
+        assert_eq!(state["pointer"], json!({"x":123., "y":158.}));
+        let result = command(
+            &mut brain,
+            &mut c,
+            json!([{"cmd_id":"c_1", "line":"press tab", "frame_seq":1, "mode":"drive"}]),
+        );
+        assert_eq!(result[0]["ok"], true);
+        *h.focused_field.borrow_mut() = Some("Reply".into());
+        assert_eq!(
+            capture(&mut c, &mut brain)["ax_focus"],
+            json!({"role":"field", "title":"Reply", "after_cmd":"c_1"})
+        );
+        *h.focused_field.borrow_mut() = None;
+        assert!(capture(&mut c, &mut brain).get("ax_focus").is_none());
+        *h.focused_field.borrow_mut() = Some("Reply".into());
+        assert!(capture(&mut c, &mut brain).get("ax_focus").is_some());
+        *h.pointer.borrow_mut() = None;
+        assert!(capture(&mut c, &mut brain).get("ax_focus").is_none());
+    }
+}
+
+#[test]
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);
     let other = TargetBinding { pid: 7, start_time: 7 };
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(other)).unwrap();
+    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(other), None)
+        .unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], Value::Null);
-    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
+    c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP), None).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
 

@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::backend::{AxAction, Backends, NO_PRESS_ACTION};
-use crate::frames::{ChangeGate, FrameHistory, SentFrame};
+use crate::frames::{ChangeGate, Changed, FrameHistory, SentFrame};
 use crate::lines::{self, Button, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
@@ -204,6 +204,7 @@ pub struct Client<T: Transport> {
     frames: FrameHistory,
     gate: ChangeGate,
     guard: FrameGuard,
+    last_pointer: Option<Point>,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
@@ -247,6 +248,7 @@ impl<T: Transport> Client<T> {
             frames: FrameHistory::default(),
             gate: ChangeGate::default(),
             guard,
+            last_pointer: None,
             tables: VecDeque::new(),
             last_table: None,
             table_serial: 0,
@@ -405,25 +407,40 @@ impl<T: Transport> Client<T> {
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
         }
+        // The desktop can start an Insert as soon as the first frame arrives.
+        // Send even an unknown focus so a previous field never sticks.
+        if self.cfg.mode == Mode::Drive && self.cfg.drive_consent && self.cfg.platform.as_deref() == Some("windows") {
+            let pointer = self.b.input.pointer().map(|(x, y)| Point { x, y });
+            if let Some(point) = pointer.or(self.last_pointer) {
+                let field = pointer.and_then(|_| self.b.ax.focused_field(self.binding(), plan.region));
+                let frontmost = field.as_ref().and(self.binding());
+                self.send_state(self.b.input.held(), point, frontmost, field)?;
+                self.last_pointer = pointer;
+            }
+        }
         self.seq += 1;
         let seq = self.seq;
         let size = [frame.width, frame.height];
         self.t
             .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
         let private = plan.keep.is_some();
+        let changed = self.gate.feed(frame.luma, plan.region);
         let meta = FrameMeta {
             seq,
             width: frame.width,
             height: frame.height,
             display,
             scale: frame.width as f64 / plan.region[2],
-            changed_rect: None,
+            changed_rect: match changed {
+                Changed::Unknown => None,
+                Changed::Nothing => Some(Vec::new()),
+                Changed::Area(rect) => Some(rect.to_vec()),
+            },
             region: private.then_some(plan.region),
             windows: plan.windows,
             captured: Some(captured),
         };
         self.send(ev::FRAME_META, &meta)?;
-        let changed = self.gate.feed(frame.luma, plan.region);
         self.frames.push(SentFrame {
             seq,
             map: Mapping {
@@ -945,12 +962,19 @@ impl<T: Transport> Client<T> {
         held: Vec<String>,
         pointer: Point,
         frontmost: Option<TargetBinding>,
+        field: Option<String>,
     ) -> Result<(), String> {
         let state = ClientState {
             held,
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: field.map(|title| brain::AxFocus {
+                role: "field".into(),
+                title,
+                context: None,
+                after_cmd: self.results.last().map(|r| r.cmd_id.clone()),
+            }),
         };
         self.send(ev::CLIENT_STATE, &state)
     }
