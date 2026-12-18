@@ -18,6 +18,9 @@ PREFS = {
     "drive": False,
     "speak": False,
     "autorun": False,
+    "speed": "Normal",
+    "pointer": "Standard",
+    "countdown": 59,
 }
 
 # Kept by the app and never shown in Settings. model_picked: Kitewake chose the planner, not the user.

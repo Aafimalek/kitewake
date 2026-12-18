@@ -374,7 +374,8 @@ def test_an_instant_command_needs_no_planner_key(launched):
     desktop = Desktop(Request("scroll down", "openai:gpt-6-luna", memory="Prefer the keyboard"), lambda *a: None)
     with pytest.raises(OSError, match="no worker"):
         asyncio.run(desktop.run())
-    [(mode, target, recipients, screen)] = launched
+    [(*flags, mode, target, recipients, screen)] = launched
+    assert flags == ["--speed", "normal", "--pointer", "standard", "--"]
     assert mode == "dry-run"
     assert "openai" not in recipients and recipients != DEMO
     assert "notes" not in recipients  # notes go only to the planner
