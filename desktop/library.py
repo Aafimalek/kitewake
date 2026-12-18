@@ -7,6 +7,7 @@ from pathlib import Path
 
 import recall
 import win32crypt
+from tasks import Task
 
 from freefall.server.routines import catalog
 
@@ -29,7 +30,7 @@ class Library:
             catalog(data)
             self.notes, self.routines = data["notes"], data["routines"]
             self.remember = data["remember"]
-            self.history = data["history"] if self.remember else []
+            self.history = [Task.loaded(row) for row in data["history"]] if self.remember else []
             self.recall = recall.valid(data.get("recall", {}))  # absent before this version
         except FileNotFoundError:
             return
@@ -43,7 +44,7 @@ class Library:
             notes=self.notes,
             routines=self.routines,
             remember=self.remember,
-            history=self.history[:50] if self.remember else [],
+            history=[task.saved() for task in self.history[:50]] if self.remember else [],
             recall=self.recall,
         )
         catalog(data)

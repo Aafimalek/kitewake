@@ -18,11 +18,14 @@ from pathlib import Path
 
 DESKTOP = Path(__file__).resolve().parents[1]
 SCENARIOS = [(theme, model) for theme in ("Light", "Dark") for model in ("", "ollama:test")]
+NOW = 1_766_000_000.0  # the wall clock every render reads, so stamps, ages and day headings never drift
 
 
 def isolate(scratch):
     """Replace every outside source the panel reads with a fixed one."""
     import accounts
+    import time
+
     import choice
     import onboarding
     import pywintypes
@@ -33,6 +36,8 @@ def isolate(scratch):
     from PySide6 import QtCore
 
     from freefall.config import DEFAULT_KEY_ENVS
+
+    time.time = lambda: NOW
 
     def no_credential(*args):
         raise pywintypes.error(1168, "CredRead", "Element not found.")
@@ -62,6 +67,31 @@ def isolate(scratch):
     return Prefs
 
 
+def seed():
+    """Two saved tasks: one with its actions and clocks, one saved before this app recorded them."""
+    from datetime import datetime
+
+    from tasks import Step, Task
+
+    started = NOW - 600
+    return [
+        Task(
+            at=datetime.fromtimestamp(started).strftime("%d %b %H:%M"),
+            result="Done",
+            log="›  open notepad\n›  type text\nOpened Notepad.",
+            request="open notepad",
+            mode="dry-run",
+            started=started,
+            seconds=2.4,
+            steps=[
+                Step(line="open notepad", ms=[64.8, 0.5, 820.0, 7.6, 140.0, None]),
+                Step(line="type text", ms=[61.2, 0.4, 410.0, 1210.0, None, None], waited=900.0),
+            ],
+        ),
+        Task(at="16 Dec 09:12", result="Failed", log="Could not reach the model.", request="summarize this page"),
+    ]
+
+
 def render(out):
     from PySide6.QtCore import QEvent, QTimer
     from PySide6.QtGui import QFont
@@ -87,7 +117,8 @@ def render(out):
         store.sync()
         name = f"{theme.lower()}-{'model' if model else 'demo'}"
         panel = Panel()
-        panel.history.append(["17 Dec 18:00", "Done", "Opened Notepad.", "open notepad"])
+        panel.history.extend(seed())
+        panel.refresh_recent()
         panel.show()
         app.processEvents()
         panel.grab().save(str(out / f"panel-{name}.png"))

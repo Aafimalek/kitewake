@@ -28,7 +28,7 @@ import logs
 from prefs import saved, scratch
 import recall
 from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QTextCursor
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (
     QApplication,
@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 )
 from settings import Settings
 import startup
+from tasks import CLOCKS, Step, Task, age, duration, pace, safe_line
 from tray import Tray
 import updates
 import voices
@@ -87,6 +88,11 @@ class Panel(QWidget):
         if not testing:
             self.library.load()
         self.history = self.library.history
+        self.activity = []  # what the activity area shows: messages, and a Step per command
+        self.steps = {}  # the running task's steps, by command id
+        self.waiting = None  # the step whose confirmation is open, while it counts down
+        self.left = 0  # seconds left on that countdown
+        self.started_at = 0.0
         self.candidate = None
         self.ink = Ink(self.erase)  # the user cleared or dismissed the drawings
         self.speaker = None
@@ -190,7 +196,7 @@ class Panel(QWidget):
         self.model = note("")
         layout.addWidget(self.model)
         activity = row()
-        self.title = note("Recent", "heading")
+        self.title = note("Activity", "heading")
         self.elapsed = note("", "small")
         self.timer = QTimer(self)
         self.last_answer = ""
@@ -220,6 +226,13 @@ class Panel(QWidget):
         self.log.setOpenLinks(False)
         self.log.setMinimumHeight(104)
         layout.addWidget(self.log, 1)
+        recent = row()
+        recent.addWidget(note("Recent", "heading"))
+        recent.addStretch()
+        recent.addWidget(button("See all", lambda: show_history(self)))
+        self.recent = QVBoxLayout()
+        self.recent.setSpacing(1)
+        layout.addLayout(self.recent)
         footer = row()
         footer.addWidget(button("History", lambda: show_history(self)))
         footer.addWidget(button("Routines", lambda: show_history(self, True)))
@@ -337,13 +350,13 @@ class Panel(QWidget):
         )
         self.run.setText("Try demo" if demo else "Run")
         self.ask.setPlaceholderText("Try the sample task" if demo else "Ask Kitewake to do something")
-        self.log.setPlainText(
+        self.show_activity(
             "Try demo runs a fixed sequence on a sample screen. Pick a real model for your own tasks."
             if demo
             else "Pick a visible app for Private, or share the selected display. You’ll confirm before capture starts."
         )
         if self.library.unavailable:
-            self.log.setPlainText("Could not unlock your saved data. The file is preserved.")
+            self.show_activity("Could not unlock your saved data. The file is preserved.")
         self.update_mode()
         self.busy(False)
         self.companion.configure(
@@ -624,7 +637,8 @@ class Panel(QWidget):
         self.target.setEnabled(not value)
         self.display.setEnabled(not value)
         self.welcome.setEnabled(not value)
-        self.title.setText("Now" if value else "Recent")
+        self.title.setText("Now" if value else "Activity")
+        self.refresh_recent()
         self.tray.set_busy(value, listening=bool(value and self.job and self.job.speech))
         self.log.setAccessibleName("Task activity")
         self.display.setAccessibleName("Display to share")
@@ -674,7 +688,7 @@ class Panel(QWidget):
                 raise ValueError("Enable Drive in Personalize first.")
             req.validate()
         except ValueError as exc:
-            self.log.setPlainText(str(exc))
+            self.show_activity(str(exc))
             return
         if self.mode == "drive" and not self.testing:
             self.restore_after_drive = True
@@ -702,14 +716,16 @@ class Panel(QWidget):
         self.insert_answer.hide()
         self.save_plan.hide()
         self.transcribed = False
+        self.steps = {}
         self.began = time.monotonic()
+        self.started_at = time.time()
         self.timer.start(500)
         self.update_elapsed()
         self.job = job
         self.busy(True)
         self.status.setStyleSheet("")
         self.status.setText("●  " + status)
-        self.log.setPlainText(
+        self.show_activity(
             "Listening…" if job.speech else ("Live voice" if job.engine.req.live else job.engine.req.text)
         )
         job.event.connect(self.event_received)
@@ -717,9 +733,64 @@ class Panel(QWidget):
         job.start()
 
     def append(self, text):
-        self.log.moveCursor(QTextCursor.End)
-        self.log.insertPlainText("\n" + text)
-        self.log.ensureCursorVisible()
+        self.activity.append(text)
+        self.draw_activity()
+
+    def show_activity(self, *entries):
+        """Replace what the activity area shows: plain messages, and the steps of the running task."""
+        self.activity = list(entries)
+        self.draw_activity()
+
+    def step_text(self, step):
+        if step is self.waiting:
+            return f"›  Waiting for you   ·   in {self.left} s"
+        if not step.line:
+            # The brain times a command it never sent, so a line that never arrived was refused or withdrawn.
+            return "›  Not done" if step.total else "›  Waiting for you"
+        return "›  " + step.line + (f"   ·   {pace(step.total)}" if step.total else "")
+
+    def draw_activity(self):
+        """Draw the whole activity area. A step is drawn again when its clocks or its countdown arrive."""
+        bar = self.log.verticalScrollBar()
+        at_end = bar.value() >= bar.maximum() - 2
+        self.log.setPlainText(
+            "\n".join(entry if isinstance(entry, str) else self.step_text(entry) for entry in self.activity)
+        )
+        if at_end:
+            bar.setValue(bar.maximum())
+
+    def refresh_recent(self):
+        """The last three tasks under the activity area: result, how long each took, and how long ago."""
+
+        def drop(item):
+            """Off the panel now, not when the event loop next runs: a kept widget draws over the one below."""
+            if widget := item.widget():
+                widget.setParent(None)
+                widget.deleteLater()
+            elif line := item.layout():
+                while (cell := line.takeAt(0)) is not None:
+                    drop(cell)
+                line.deleteLater()
+
+        while (old := self.recent.takeAt(0)) is not None:
+            drop(old)
+        if not self.history:
+            self.recent.addWidget(note("Nothing yet. Ask for something above.", "small"))
+            return
+        now = time.time()
+        for task in self.history[:3]:
+            line = QHBoxLayout()
+            line.setSpacing(7)
+            for text, kind, stretch in (
+                (task.result, "small", 0),
+                ((task.request or "Live voice")[:48], "muted", 1),
+                (duration(task.seconds) if task.seconds else "", "small", 0),
+                (age(task.started, now), "small", 0),
+            ):
+                label = note(text, kind)
+                label.setWordWrap(False)
+                line.addWidget(label, stretch)
+            self.recent.addLayout(line)
 
     def event_received(self, kind, data):
         job = self.job
@@ -736,7 +807,7 @@ class Panel(QWidget):
     def review_transcript(self, job, text):
         self.transcribed = True
         self.ask.setText(text)
-        self.log.setPlainText("Review your transcript and press Enter to run.")
+        self.show_activity("Review your transcript and press Enter to run.")
 
     def say(self, job, data):
         self.append(data["text"])
@@ -817,12 +888,16 @@ class Panel(QWidget):
         box.setDefaultButton(QMessageBox.No)
         box.setWindowFlag(Qt.WindowStaysOnTopHint)
         self.questions.append(box)
-        left = [self.prefs["countdown"]]  # seconds; not choosing Yes in time refuses (Settings > Safety)
+        step = self.step_for(data["cmd_id"])
+        since = time.monotonic()
+        self.waiting = step
+        self.left = self.prefs["countdown"]  # seconds; not choosing Yes in time refuses (Settings > Safety)
 
         def tick():
-            box.setInformativeText(f"Kitewake does not do it unless you choose Yes within {left[0]} s.")
-            left[0] -= 1
-            if left[0] < 0:
+            box.setInformativeText(f"Kitewake does not do it unless you choose Yes within {self.left} s.")
+            self.draw_activity()
+            self.left -= 1
+            if self.left < 0:
                 box.reject()
 
         timer = QTimer(box)
@@ -830,18 +905,32 @@ class Panel(QWidget):
         tick()
         timer.start(1000)
         approved = box.exec() == QMessageBox.Yes
+        step.waited = (time.monotonic() - since) * 1000
+        self.waiting = None
+        self.draw_activity()
         self.questions.remove(box)
         if self.job is job and not job.cancelled.is_set():
             job.post(job.engine.session.resolve, data["confirm_id"], approved)
 
+    def step_for(self, cmd_id):
+        """The timeline row for one command. A confirmation opens the row before the command line arrives."""
+        step = self.steps.get(cmd_id)
+        if step is None:
+            step = self.steps[cmd_id] = Step()
+            self.activity.append(step)
+        return step
+
     def show_commands(self, job, data):
         for cmd in data["cmds"]:
-            line = cmd["line"]
-            verb = line.split(" ", 1)[0]
-            if verb not in ("say", "done"):
-                self.append("›  " + ("Type text" if verb == "type" else line[:180]))
+            self.step_for(cmd["cmd_id"]).line = safe_line(cmd["line"])
             if self.planner != DEMO:  # the Demo's targets are on its sample screen
                 self.companion.fly(region_point(data.get("desktop_region"), cmd.get("target")))
+        self.draw_activity()
+
+    def show_clocks(self, job, data):
+        """The six clocks for one command. The brain sends them again when the app response or feedback lands."""
+        self.step_for(data["cmd_id"]).ms = [data.get(field) for _, field in CLOCKS]
+        self.draw_activity()
 
     def update_task(self, job, data):
         if data.get("routine"):
@@ -870,6 +959,7 @@ class Panel(QWidget):
         "notice": show_notice,
         "confirm.request": confirm,
         "computer.commands": show_commands,
+        "clock.report": show_clocks,
         "task.updated": update_task,
         "live.transcript": live_transcript,
         "live.state": live_state,
@@ -912,14 +1002,19 @@ class Panel(QWidget):
         elif not job.speech:
             self.history.insert(
                 0,
-                (
-                    datetime.now().strftime("%d %b %H:%M"),
-                    job.result,
-                    self.log.toPlainText()[:20000],
-                    job.engine.req.text,
+                Task(
+                    at=datetime.fromtimestamp(self.started_at).strftime("%d %b %H:%M"),
+                    result=job.result,
+                    log=self.log.toPlainText()[:20000],
+                    request=job.engine.req.text,
+                    mode=job.engine.req.mode,
+                    started=self.started_at,
+                    seconds=time.monotonic() - self.began,
+                    steps=list(self.steps.values()),
                 ),
             )
             del self.history[50:]
+            self.refresh_recent()
             if self.library.remember:
                 self.persist()
             self.save_plan.setVisible(bool(self.candidate and job.result == "Done"))
@@ -1025,7 +1120,7 @@ def main():
             ok = (
                 panel.windowTitle() == panel.tray.toolTip() == "Kitewake"
                 and panel.history
-                and panel.history[0][1] == "Done"
+                and panel.history[0].result == "Done"
                 and "click 640" in panel.log.toPlainText()
             )
             app.exit(0 if ok else 1)

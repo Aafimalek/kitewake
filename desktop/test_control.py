@@ -112,7 +112,7 @@ def test_a_confirmation_counts_down_and_refuses_when_time_runs_out(app, panel):
     panel.prefs["countdown"] = 1
     shown = []
     QTimer.singleShot(50, lambda: shown.append(app.activeModalWidget().informativeText()))
-    panel.confirm(job, {"summary": "send it", "confirm_id": "k1"})
+    panel.confirm(job, {"summary": "send it", "confirm_id": "k1", "cmd_id": "c_1"})
     panel.job = None
     assert shown == ["Kitewake does not do it unless you choose Yes within 1 s."]
     assert posted == [("k1", False)]

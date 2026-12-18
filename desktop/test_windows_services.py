@@ -73,7 +73,7 @@ def test_panel_completes_demo_and_recovers():
         panel.cancel()
         panel.job.wait(25000)
         pytest.fail("demo did not finish")
-    assert panel.history[0][1] == "Done"
+    assert panel.history[0].result == "Done"
     assert panel.run.isEnabled()
     assert "click 640" in panel.log.toPlainText()
     panel.deleteLater()
