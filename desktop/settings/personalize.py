@@ -1,9 +1,8 @@
-"""Appearance, the push-to-talk shortcut, Drive, saved history and sign-in."""
+"""Appearance, the global shortcuts, Drive, saved history and sign-in."""
 
 import startup
-from hotkeys import BINDINGS
 from PySide6.QtWidgets import QCheckBox, QMessageBox
-from settings.form import PrefCheck, PrefCombo, Tab
+from settings.form import PrefCheck, PrefCombo, ShortcutField, Tab
 from widgets import note
 
 
@@ -15,7 +14,20 @@ class Personalize(Tab):
         self.library = library
         self.form.addRow("Appearance", PrefCombo(prefs, "theme", ["System", "Light", "Dark"]))
         self.form.addRow(PrefCheck(prefs, "hotkey", "Enable global push to talk"))
-        self.form.addRow("Shortcut", PrefCombo(prefs, "binding", list(BINDINGS)))
+        talk = ShortcutField(prefs, "binding")
+        show = ShortcutField(prefs, "open_binding", clearable=True)
+        stop = ShortcutField(prefs, "stop_binding", clearable=True)
+        for field in (talk, show, stop):
+            field.others = lambda field=field: [f.shortcut for f in (talk, show, stop) if f is not field and f.shortcut]
+        self.form.addRow("Push to talk (hold)", talk)
+        self.form.addRow("Open Kitewake", show)
+        self.form.addRow("Also stop with", stop)
+        self.form.addRow(
+            note(
+                "Esc twice always stops everything and cannot be changed. Shortcuts Windows already uses, such as "
+                "Alt + Tab or Ctrl + C, are refused."
+            )
+        )
         self.form.addRow(PrefCheck(prefs, "drive", "Allow Drive after confirming each task"))
         self.keep = QCheckBox("Remember my last 50 tasks on this PC")
         self.keep.setChecked(library.remember)

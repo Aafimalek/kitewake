@@ -16,6 +16,7 @@ import win32file
 from engine import DEMO, SPEECH, Config, Request
 from history import show_history
 from hotkeys import Hotkeys
+from shortcuts import Shortcut
 from identity import VERSION
 from companion import Companion, State, region_point
 from ink import Ink
@@ -53,7 +54,7 @@ MODES = {
     "background": "Works inside one app. Your pointer stays put.",
     "drive": "Controls your mouse and keyboard after you approve.",
 }
-TALK = 1
+TALK, OPEN, STOP = 1, 2, 3  # global hotkey ids
 MODELS_TAB = 0  # settings.TABS
 # Requests the brain runs with no model (freefall.instant), as the command box names them.
 INSTANT = ("scroll down", "next tab", "zoom in", "open Notepad", "page down")
@@ -300,19 +301,7 @@ class Panel(QWidget):
         self.planner = self.prefs["model"]
         self.speech = SPEECH[0] if self.planner == DEMO else self.prefs["speech"]
         self.decision = self.prefs["decision"]
-        self.hotkeys.unregister(TALK)
-        msg = "Hold the mic"
-        talk = None
-        if not self.testing and self.prefs["hotkey"]:
-            binding = self.prefs["binding"]
-            if self.hotkeys.register(TALK, binding, self.push_to_talk):
-                msg = "Hold " + binding
-                talk = binding
-            else:
-                msg = "Shortcut busy • Hold the mic"
-        self.tray.set_talk(talk)
-        self.voice.setText(msg + "  ·  " + self.speech)
-        self.mic.setToolTip(self.voice.text())
+        self.register_shortcuts()
         demo = self.planner == DEMO
         self.show_offer()
         if demo or self.group.checkedButton().property("mode") == "drive" and not self.prefs["drive"]:
@@ -338,6 +327,40 @@ class Panel(QWidget):
             if window.isVisible():
                 self.cloak(window)
 
+    def register_shortcuts(self):
+        """Take the global shortcuts from Windows. A shortcut another app holds is named busy."""
+        for id in (TALK, OPEN, STOP):
+            self.hotkeys.unregister(id)
+        msg, talk = "Hold the mic", None
+        if not self.testing:
+            if self.prefs["hotkey"] and (shortcut := Shortcut.parse(self.prefs["binding"])):
+                if self.hotkeys.register(TALK, shortcut, self.push_to_talk):
+                    msg, talk = "Hold " + shortcut.text, shortcut.text
+                else:
+                    msg = "Shortcut busy • Hold the mic"
+            for id, key, act in (
+                (OPEN, "open_binding", self.open_shortcut),
+                (STOP, "stop_binding", self.stop_shortcut),
+            ):
+                if shortcut := Shortcut.parse(self.prefs[key]):
+                    self.hotkeys.register(id, shortcut, act)
+        self.tray.set_talk(talk)
+        self.voice.setText(msg + "  ·  " + self.speech)
+        self.mic.setToolTip(self.voice.text())
+
+    def open_shortcut(self):
+        """Bring Kitewake forward, but never in the middle of Drive: it would take the focus from the target."""
+        if self.job and self.job.engine.req.mode == "drive":
+            return False
+        self.reveal()
+        return True
+
+    def stop_shortcut(self):
+        if not self.job:
+            return False
+        self.cancel()
+        return True
+
     def nativeEvent(self, kind, address):
         if self.hotkeys.handle(wintypes.MSG.from_address(int(address))):
             return True, 0
@@ -355,6 +378,8 @@ class Panel(QWidget):
     def configure(self, tab=None):
         if self.job or self.wizard:
             return
+        for id in (TALK, OPEN, STOP):
+            self.hotkeys.unregister(id)  # so Settings can record them
         dialog = Settings(self, self.prefs, self.library)
         if tab is not None:
             dialog.tabs.setCurrentIndex(tab)
@@ -362,6 +387,7 @@ class Panel(QWidget):
             self.load()
         else:
             self.show_offer()  # Check and save stores a key before Settings closes
+            self.register_shortcuts()
         dialog.deleteLater()
         if dialog.onboard:
             self.onboard(again=True)

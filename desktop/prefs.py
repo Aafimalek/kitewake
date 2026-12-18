@@ -12,7 +12,9 @@ PREFS = {
     "language": "",
     "theme": "System",
     "hotkey": False,
-    "binding": "Ctrl + Space",
+    "binding": "Ctrl + Space",  # push to talk, a shortcuts.Shortcut text
+    "open_binding": "Ctrl + Alt + Space",  # "" for none
+    "stop_binding": "",
     "draw": True,
     "buddy": True,
     "drive": False,

@@ -4,12 +4,6 @@ import ctypes
 
 from PySide6.QtCore import QTimer
 
-BINDINGS = {
-    "Ctrl + Space": (2, (17, 32)),
-    "Ctrl + Shift + Space": (6, (17, 16, 32)),
-    "Alt + Space": (1, (18, 32)),
-    "Ctrl + Alt + F": (3, (17, 18, 70)),
-}
 WM_HOTKEY = 0x312
 MOD_NOREPEAT = 0x4000
 user32 = ctypes.windll.user32
@@ -22,13 +16,13 @@ class Hotkeys:
         self.window = window  # its native window is created on the first register()
         self.bound = {}  # id -> (virtual keys, on_press)
 
-    def register(self, id, binding, on_press):
-        """Bind a BINDINGS name to id. False when another app holds that shortcut."""
+    def register(self, id, shortcut, on_press):
+        """Bind a shortcuts.Shortcut to id. False when another app holds it."""
         self.unregister(id)
-        modifiers, keys = BINDINGS.get(binding, BINDINGS["Ctrl + Space"])
-        if not user32.RegisterHotKey(ctypes.c_void_p(self.window.winId()), id, MOD_NOREPEAT | modifiers, keys[-1]):
+        window = ctypes.c_void_p(self.window.winId())
+        if not user32.RegisterHotKey(window, id, MOD_NOREPEAT | shortcut.bits, shortcut.vk):
             return False
-        self.bound[id] = keys, on_press
+        self.bound[id] = shortcut.keys, on_press
         return True
 
     def unregister(self, id):

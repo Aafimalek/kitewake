@@ -130,9 +130,9 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | --- | --- | --- | --- | --- |
 | Settings window with panes | `FreefallApp/SettingsView.swift:7` | `desktop/widgets.py:271` | ported | `desktop/test_features.py::test_setup_scope_and_theme` |
 | Keyboard shortcut for Settings | `FreefallApp/main.swift:385` | `desktop/main.py:314` | ported | none |
-| Record any talk shortcut, with clash checks and refusal of system shortcuts | `FreefallApp/SettingsView.swift:322`, `FreefallApp/ShortcutRecorder.swift:6` | none, four fixed choices at `desktop/widgets.py:175` | planned | none |
-| Global shortcut that opens the command box | `FreefallApp/SettingsView.swift:328`, `FreefallApp/main.swift:305` | none | planned | none |
-| Extra global stop shortcut | `FreefallApp/SettingsView.swift:336` | none, Ctrl+Shift+X works only in the panel at `desktop/main.py:316` | planned | none |
+| Record any talk shortcut, with clash checks and refusal of system shortcuts | `FreefallApp/SettingsView.swift:322`, `FreefallApp/ShortcutRecorder.swift:6` | `desktop/shortcuts.py:52`, `desktop/shortcuts.py:136`, `desktop/settings/form.py:58`, `desktop/main.py:382` | ported | `desktop/test_shortcuts.py::test_a_shortcut_reads_and_writes_the_saved_text`, `desktop/test_shortcuts.py::test_windows_shortcuts_are_refused_or_warned`, `desktop/test_shortcuts.py::test_recording_takes_the_keys_refuses_windows_ones_and_esc_cancels`, `desktop/test_shortcuts.py::test_a_soft_conflict_is_kept_with_a_warning`, `desktop/test_shortcuts.py::test_settings_lets_go_of_the_shortcuts_while_it_records` |
+| Global shortcut that opens the command box | `FreefallApp/SettingsView.swift:328`, `FreefallApp/main.swift:305` | `desktop/main.py:330`, `desktop/main.py:351`, `desktop/settings/personalize.py:18` | ported | `desktop/test_shortcuts.py::test_the_panel_takes_each_saved_shortcut_from_windows`, `desktop/test_shortcuts.py::test_open_comes_forward_except_during_drive_and_stop_ends_a_task` |
+| Extra global stop shortcut | `FreefallApp/SettingsView.swift:336` | `desktop/main.py:358`, `desktop/settings/personalize.py:19` | ported | `desktop/test_shortcuts.py::test_the_panel_takes_each_saved_shortcut_from_windows`, `desktop/test_shortcuts.py::test_open_comes_forward_except_during_drive_and_stop_ends_a_task` |
 | Speed setting, Careful or Fast | `FreefallApp/SettingsView.swift:81` | `desktop/settings/safety.py:22`, `desktop/engine.py:382`, `clients/core/src/plan.rs:237` | windows-equivalent: Careful makes Drive glide the real pointer to each target; the client's Fast moves like Normal, so Settings offers Careful and Normal | `desktop/test_control.py::test_the_safety_tab_reaches_the_worker`, `desktop/test_prefs.py::test_every_pref_survives_settings_and_load` |
 | Light, dark or system theme | none | `desktop/widgets.py:75`, `desktop/widgets.py:366` | windows-only | `desktop/test_features.py::test_setup_scope_and_theme` |
 | Panel shortcuts Ctrl+L and Ctrl+H | none | `desktop/main.py:313`, `desktop/main.py:315` | windows-only | none |
@@ -168,21 +168,17 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 52 |
+| ported | 55 |
 | windows-equivalent | 15 |
-| planned | 18 |
+| planned | 15 |
 | macos-only | 1 |
 | divergent | 4 |
 | windows-only | 11 |
 
-The planned rows ship in five pull requests, in this order.
+The planned rows ship in four pull requests, in this order.
 
 1. Onboarding and first model
    - Detect Codex, Claude and Antigravity accounts signed in on this computer
-2. Shortcuts
-   - Record any talk shortcut, with clash checks and refusal of system shortcuts
-   - Global shortcut that opens the command box
-   - Extra global stop shortcut
 3. History, answer actions, report and logs
    - Step timeline with per-step durations and the confirmation countdown
    - Recent tasks with result, duration and age, and See all
