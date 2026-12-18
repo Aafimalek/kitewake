@@ -279,8 +279,8 @@ def disclosure(r):
         )
     lines.append(
         "Your recent tasks and stated preferences, and notes you save in Memory, are sent with your tasks. "
-        "Kitewake asks before every task and names who "
-        "receives it. Private shares one app instead of the screen. Press Esc twice to stop at any time."
+        "By default, Kitewake asks before each task. Change task access in Settings > Safety. "
+        "Private shares one app instead of the screen. Press Esc twice to stop at any time."
     )
     return lines
 

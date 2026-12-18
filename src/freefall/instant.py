@@ -187,6 +187,23 @@ def _quoted(s: str) -> str | None:
     return None
 
 
+def _brave_address(rest: str) -> str | None:
+    site = re.fullmatch(
+        r"brave(?:\s+browser)?[.,]?\s+(?:(?:and(?:\s+then)?|then)\s+)?"
+        r"(?:open|go\s+to|visit|navigate\s+to)\s+(.+)",
+        rest,
+        re.I,
+    ) or re.fullmatch(r"(.*\S)\s+in\s+brave(?:\s+browser)?[.!]?", rest, re.I)
+    if not site:
+        return None
+    address = site[1]
+    if address.lower().removesuffix(".") == "youtube":
+        return "youtube.com"
+    if re.fullmatch(r"[a-z0-9-]+(?:\s+dot\s+[a-z0-9-]+)+\.?", address, re.I | re.ASCII):
+        return re.sub(r"\s+dot\s+", ".", address, flags=re.I)
+    return address
+
+
 def match(
     text: str,
     *,
@@ -213,6 +230,9 @@ def match(
         request = request[: please.start()].rstrip().removesuffix(",")
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
         rest = match_open[1]
+        brave = _brave_address(rest) if resolve_platform(platform) == "windows" else None
+        if brave:
+            rest = brave
         quoted = _quoted(rest)
         if quoted is not None or not any(c.isspace() for c in rest):
             link = instant_link(quoted or rest)
@@ -234,7 +254,9 @@ def match(
                 if retry is not None and retry.startswith("https://"):
                     link = retry
             if link:
-                return Intent("open", text=link)
+                return Intent("open", text="Brave " + link if brave else link)
+        if brave:
+            return None
     s = request.replace("’", "'").rstrip(" .!").strip()
     if not s:
         return None

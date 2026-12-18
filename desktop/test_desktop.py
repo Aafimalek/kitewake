@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import struct
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from engine import Desktop, Request, keys, packet, worker_path
@@ -48,6 +48,48 @@ def test_protocol():
         stream.feed_data(struct.pack("<cI", b"B", 2**31))
         with pytest.raises(ValueError):
             await packet(stream)
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("text", ["open Brave open youtube.com", "describe this screen"])
+def test_only_planned_tasks_start_codex_and_the_first_turn_reuses_it(text, monkeypatch):
+    from freefall.providers import _store, chatgpt
+
+    warmed = []
+    reading = asyncio.Event()
+
+    async def warm(provider):
+        warmed.append(provider)
+
+    monkeypatch.setattr(chatgpt.ChatGPTProvider, "warm", warm)
+    monkeypatch.setattr(_store, "store_codex", lambda: "fixture")
+
+    async def check():
+        class Pipe(asyncio.StreamReader):
+            async def readexactly(self, n):
+                reading.set()
+                return await super().readexactly(n)
+
+        worker = Mock(stdin=Mock(drain=AsyncMock()), stdout=Pipe(), communicate=AsyncMock())
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=worker))
+        desktop = Desktop(Request(text, model="chatgpt:default"), lambda *_: None)
+        run = asyncio.create_task(desktop.run())
+        try:
+            await asyncio.wait_for(reading.wait(), 2)
+            before_capture = warmed.copy()
+            event = json.dumps({"type": "session.create", "data": {"mode": "dry-run"}}).encode()
+            worker.stdout.feed_data(struct.pack("<cI", b"J", len(event)) + event)
+            await asyncio.wait_for(desktop.approved.wait(), 2)
+            if desktop.session.warming:
+                await desktop.session.warming
+            if text.startswith("open"):
+                assert not warmed
+            else:
+                assert before_capture == [desktop.session.brain().provider]
+        finally:
+            desktop.finished.set()
+            await run
 
     asyncio.run(check())
 

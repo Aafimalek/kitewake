@@ -72,6 +72,51 @@ def test_malformed_link_is_rejected(address):
     assert isinstance(parse_line("open " + quote(address)), Rejected)
 
 
+def test_windows_opens_a_site_in_brave_in_one_gated_step(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    for text, url in [
+        ("open brave open youtube.com", "https://youtube.com"),
+        ("Open Brave, open YouTube.com.", "https://YouTube.com"),
+        ("Open Brave. Then go to YouTube dot com.", "https://YouTube.com"),
+        ("please open Brave browser and open YouTube", "https://youtube.com"),
+        ("open Brave and go to https://example.org/A?q=X&b=2", "https://example.org/A?q=X&b=2"),
+        ("open example.com in Brave", "https://example.com"),
+    ]:
+        intent = instant.match(text, platform="windows")
+        assert intent, text
+        lines = instant.plan(intent, 640, 400)
+        assert lines == ["open " + quote("Brave " + url)]
+        assert SafetyGate(platform="windows").needs_risk_check(parse_line(lines[0]))
+    assert instant.match("open Brave", platform="windows").text == "Brave"
+    assert instant.match("open brave and open youtube.com and play music", platform="windows") is None
+    assert instant.match("open Brave and open youtube.com", platform="macos") is None
+
+
+def test_brave_refuses_other_schemes_and_malformed_web_links_before_planning():
+    for url in ("file:///example", "mailto:a@example.com", "https://a@example.com", "https://example.org/%00"):
+        intent = instant.match("open Brave and open " + url, platform="windows")
+        assert intent, url
+        with pytest.raises(instant.InstantError, match="open_(scheme_refused|invalid_url)"):
+            instant.plan(intent, 640, 400)
+        assert isinstance(parse_line("open " + quote("Brave " + url)), Rejected)
+
+
+def test_drive_opens_the_site_in_brave_without_a_planner_or_keyboard_input(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    async def run():
+        async with client("drive", decider="local") as (ws, session):
+            await send(ws, "input.text.append", text="open Brave open youtube.com")
+            command = (await until(ws, "computer.commands"))["cmds"][0]
+            assert command["line"] == 'open "Brave https://youtube.com"'
+            await ack(ws, command)
+            await asyncio.wait_for(session.job, 2)
+            assert not session.stopped
+
+    asyncio.run(asyncio.wait_for(run(), 6))
+
+
 def test_app_folder_and_longer_tasks_keep_their_meaning():
     for name in ["Safari.app", "com.apple.Safari", "README.md", "Downloads", "~/example.com", "/tmp/example.org"]:
         assert instant.match("open " + name).text == name

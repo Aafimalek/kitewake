@@ -41,6 +41,37 @@ impl Transport for Pipe {
     }
 }
 
+#[cfg(any(windows, test))]
+fn granted(requested: Option<&str>, saved: Option<&str>) -> bool {
+    matches!(requested, Some("Open commands only" | "All tasks")) && saved == requested
+}
+
+#[cfg(windows)]
+fn saved_access() -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::w;
+
+    // Read the same per-user QSettings value as Settings > Safety. A worker
+    // launch alone cannot grant access, and a missing or invalid value asks.
+    let mut value = [0u16; 32];
+    let mut bytes = size_of_val(&value) as u32;
+    // SAFETY: bytes is the writable size of value. RegGetValueW includes the terminator.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\FreefallWindows\Desktop"),
+            w!("task_access"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(value.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+        .ok()
+        .ok()?;
+    }
+    String::from_utf16(value[..bytes as usize / 2].strip_suffix(&[0])?).ok()
+}
+
 #[cfg(windows)]
 fn desktop(
     cfg: &mut ClientConfig,
@@ -69,20 +100,23 @@ fn desktop(
     } else {
         format!("the visible windows and accessibility information of {name}")
     };
-    let message = HSTRING::from(format!(
-        "Share {scope} with {model} for this task?\n\n{effect}\n\nHide sensitive information first. Press Esc twice to stop. Esc may not work in administrator windows."
-    ));
-    // SAFETY: constant caption and owned UTF-16 text live through this modal call.
-    let answer = unsafe {
-        MessageBoxW(
-            None,
-            &message,
-            w!("Kitewake • Allow this task?"),
-            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
-        )
-    };
-    if answer != IDYES {
-        return Err("Permission declined.".into());
+    let access = std::env::var("KITEWAKE_TASK_ACCESS").ok();
+    if !granted(access.as_deref(), saved_access().as_deref()) {
+        let message = HSTRING::from(format!(
+            "Share {scope} with {model} for this task?\n\n{effect}\n\nHide sensitive information first. Press Esc twice to stop. Esc may not work in administrator windows.\n\nChange task access in Settings > Safety."
+        ));
+        // SAFETY: constant caption and owned UTF-16 text live through this modal call.
+        let answer = unsafe {
+            MessageBoxW(
+                None,
+                &message,
+                w!("Kitewake • Allow this task?"),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+            )
+        };
+        if answer != IDYES {
+            return Err("Permission declined.".into());
+        }
     }
     cfg.drive_consent = cfg.mode == Mode::Drive;
     let target = if name.is_empty() {
@@ -218,6 +252,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_saved_grant_can_replace_the_task_dialog() {
+        for access in ["Open commands only", "All tasks"] {
+            assert!(granted(Some(access), Some(access)));
+            assert!(!granted(Some(access), None));
+            assert!(!granted(None, Some(access)));
+            assert!(!granted(Some(access), Some("Ask every time")));
+        }
+        assert!(!granted(Some("All tasks"), Some("Open commands only")));
+        assert!(!granted(Some("unknown"), Some("unknown")));
+        assert!(!granted(None, None));
+    }
 
     fn parse(args: &[&str]) -> Result<(Vec<String>, PointerTolerance, Speed), String> {
         options(args.iter().map(|a| a.to_string()).collect())

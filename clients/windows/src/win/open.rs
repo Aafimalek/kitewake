@@ -6,6 +6,7 @@
 //! chosen, and a link as written.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -14,12 +15,13 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
-    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN,
-    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW,
+    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Videos,
+    IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::core::{GUID, HSTRING, PCWSTR, PWSTR};
 
 use crate::open::{KnownFolder, OpenEnv, OpenTarget, resolve};
 
@@ -52,9 +54,7 @@ impl OpenEnv for Shell {
             KnownFolder::Music => &FOLDERID_Music,
             KnownFolder::Videos => &FOLDERID_Videos,
         };
-        // SAFETY: a plain query; the returned string is copied, then freed.
-        let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
-        taken(path).map(PathBuf::from)
+        known_path(id)
     }
 
     fn is_dir(&self, path: &Path) -> bool {
@@ -64,6 +64,12 @@ impl OpenEnv for Shell {
     fn apps(&self) -> Vec<(String, String)> {
         apps().unwrap_or_default()
     }
+}
+
+fn known_path(id: &GUID) -> Option<PathBuf> {
+    // SAFETY: a plain query; the returned string is copied, then freed.
+    let path = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }.ok()?;
+    taken(path).map(PathBuf::from)
 }
 
 /// Copies a string Windows allocated with CoTaskMemAlloc, then frees it.
@@ -105,8 +111,27 @@ fn apps() -> windows::core::Result<Vec<(String, String)>> {
     Ok(out)
 }
 
+fn launch_brave(url: &str) -> Result<(), String> {
+    // Never search PATH or the working directory for a browser.
+    let exe = [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX86]
+        .into_iter()
+        .filter_map(known_path)
+        .map(|root| root.join("BraveSoftware/Brave-Browser/Application/brave.exe"))
+        .find(|path| path.is_file())
+        .ok_or("open_not_found: Brave is not installed in Program Files")?;
+    Command::new(exe)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("open_failed: {e}"))
+}
+
 fn launch(target: &OpenTarget) -> Result<(), String> {
     let file = HSTRING::from(match target {
+        OpenTarget::Brave(url) => return launch_brave(url),
         OpenTarget::Link(url) => url.clone(),
         OpenTarget::Folder(path) => format!("{}\\", path.to_string_lossy().trim_end_matches('\\')),
         OpenTarget::App { id, .. } => format!("shell:AppsFolder\\{id}"),

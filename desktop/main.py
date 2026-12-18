@@ -86,7 +86,7 @@ MODES = {
     "dry-run": "Plans actions without moving your mouse or typing.",
     "guide": "Points out what to do. You make the clicks.",
     "background": "Works inside one app. Your pointer stays put.",
-    "drive": "Controls your mouse and keyboard after you approve.",
+    "drive": "Controls your mouse and keyboard. Move the mouse or press Esc twice to stop.",
 }
 TALK, OPEN, STOP = 1, 2, 3  # global hotkey ids
 MODELS_TAB = 0  # settings.TABS
@@ -380,7 +380,7 @@ class Panel(QWidget):
         self.show_activity(
             "Try demo runs a fixed sequence on a sample screen. Pick a real model for your own tasks."
             if demo
-            else "Pick a visible app for Private, or share the selected display. You’ll confirm before capture starts."
+            else f"Pick a visible app for Private, or share the selected display. Task access: {self.prefs['task_access']}."
         )
         if self.library.unavailable:
             self.show_activity("Could not unlock your saved data. The file is preserved.")
@@ -613,6 +613,7 @@ class Panel(QWidget):
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
             confirmations=self.prefs["confirmations"],
+            task_access=self.prefs["task_access"],
             insert=True,
         )
         try:
@@ -709,6 +710,7 @@ class Panel(QWidget):
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
             confirmations=self.prefs["confirmations"],
+            task_access=self.prefs["task_access"],
         )
         try:
             if req.screen is None:

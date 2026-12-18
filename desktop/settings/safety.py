@@ -1,5 +1,6 @@
 """How Drive moves, when your own pointer takes over, and how long a confirmation waits."""
 
+from engine import ALLOW_ALL, ALLOW_OPEN, ASK_EACH
 from PySide6.QtWidgets import QComboBox
 from settings.form import PrefCheck, PrefCombo, Tab
 from widgets import note
@@ -25,6 +26,15 @@ class Safety(Tab):
     def __init__(self, prefs, library):
         super().__init__("Control and safety")
         self.prefs = prefs
+        access = PrefCombo(prefs, "task_access", [ASK_EACH, ALLOW_OPEN, ALLOW_ALL])
+        self.form.addRow("Task access", access)
+        self.form.addRow(
+            note(
+                "Skip “Allow this task?” for local Open commands or for all tasks. All tasks can share the selected "
+                "screen or app and notes with your providers and use the selected mode without asking again. "
+                "Live voice always asks."
+            )
+        )
         self.speed = PrefCombo(prefs, "speed", list(SPEEDS))
         self.speed_note = note("")
         self.speed.currentTextChanged.connect(lambda name: self.speed_note.setText(SPEEDS.get(name, "")))
@@ -42,8 +52,8 @@ class Safety(Tab):
         )
         self.form.addRow(
             note(
-                "When off, Kitewake can do these without asking. You still approve each task and "
-                "shortcuts that quit an app or close a window or tab."
+                "When off, Kitewake can do these without asking. Shortcuts that quit an app or close a window "
+                "or tab still ask."
             )
         )
         self.countdown = QComboBox()

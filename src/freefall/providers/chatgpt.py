@@ -786,6 +786,7 @@ class ChatGPTProvider:
         self.workdir = workdir
         self.effort = effort
         self._argv = argv
+        self._launch_lock = asyncio.Lock()
         self._factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
         self.timing = StreamTiming()
@@ -798,7 +799,9 @@ class ChatGPTProvider:
         return self._argv
 
     async def _client(self, *, shared: bool = True) -> CodexClient:
-        argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
+        # The first turn can arrive while warm() is checking the local installation.
+        async with self._launch_lock:
+            argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
         connect = shared_client if shared else _start_client

@@ -1,6 +1,6 @@
 """Every preference Kitewake keeps, with its default. Each value has its default's type."""
 
-from engine import DEMO, LIVE, SPEECH
+from engine import ASK_EACH, DEMO, LIVE, SPEECH
 from PySide6.QtCore import QSettings
 
 from freefall.audio import local_speech
@@ -29,6 +29,7 @@ PREFS = {
     "pointer": "Standard",
     "countdown": 59,
     "confirmations": True,
+    "task_access": ASK_EACH,
     "follow": True,
     "companion_speed": "Normal",
     "ink_seen": False,

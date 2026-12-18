@@ -30,7 +30,7 @@ CONTROL = (
     "Kitewake clicks and types in the apps you run. Windows keeps apps run as administrator out of reach "
     "unless Kitewake runs as administrator too."
 )
-SCREEN = "Windows has no switch for this. Kitewake asks before every task and names who receives your screen."
+SCREEN = "Kitewake asks before each task by default. You can change task access in Settings > Safety."
 
 
 class Wizard(QWidget):

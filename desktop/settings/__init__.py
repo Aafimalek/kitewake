@@ -41,7 +41,10 @@ class Settings(QDialog):
                 QMessageBox.warning(self, "Kitewake", error)
                 return
         library = self.library.notes, self.library.remember
+        safety = self.findChild(Safety)
         for page in pages:
+            if page is safety:
+                continue
             if not page.save():
                 self.tabs.setCurrentWidget(page)  # the page that says why
                 return
@@ -52,4 +55,6 @@ class Settings(QDialog):
                 self.library.notes, self.library.remember = library
                 QMessageBox.warning(self, "Kitewake", "Could not update the encrypted library.")
                 return
+        # A failed save must never grant task access.
+        safety.save()
         self.accept()
