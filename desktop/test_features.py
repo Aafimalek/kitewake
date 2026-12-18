@@ -145,9 +145,9 @@ def test_store_discovery_ignores_path(monkeypatch, tmp_path):
 
 
 def test_disconnected_mic_refused(monkeypatch):
-    from main import Job
+    from job import Job
 
-    monkeypatch.setattr("main.input_devices", lambda _: {})
+    monkeypatch.setattr("job.input_devices", lambda _: {})
     with pytest.raises(ValueError, match="disconnected"):
         asyncio.run(Job(Request("Speech", microphone="missing"), "Windows offline").record())
 

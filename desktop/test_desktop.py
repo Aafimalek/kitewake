@@ -95,7 +95,7 @@ def test_failed_task_reports_failed(monkeypatch):
 
 @pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")
 def test_esc_twice_reports_stopped(monkeypatch):
-    from main import Job
+    from job import Job
 
     from freefall.providers.fake import FakeProvider
     from freefall.server import session
