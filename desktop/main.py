@@ -12,6 +12,7 @@ import time
 from ctypes import wintypes
 from datetime import datetime
 
+import choice
 import pywintypes
 import win32con
 import win32file
@@ -42,7 +43,7 @@ from PySide6.QtWidgets import (
 )
 from settings import Settings
 from tray import Tray
-from widgets import STYLE, Buddy, Display, Target, button, icon, kite, note, theme
+from widgets import STYLE, Background, Buddy, Display, Target, button, icon, kite, note, theme
 
 from freefall.audio.stt import make_stt
 from freefall.providers._http import aclose_all
@@ -167,13 +168,19 @@ MODES = {
     "drive": "Controls your mouse and keyboard after you approve.",
 }
 TALK = 1
+MODELS_TAB = 0  # settings.TABS
+# Requests the brain runs with no model (freefall.instant), as the command box names them.
+INSTANT = ("scroll down", "next tab", "zoom in", "open Notepad", "page down")
 
 
 class Panel(QWidget):
+    first_model_done = Signal()  # pick_first_model's pick is final
+
     def __init__(self, testing=False):
         super().__init__()
         self.testing = testing
         self.job = None
+        self.chatgpt = False  # Codex signed in with ChatGPT, once pick_first_model has asked
         self.questions = []  # nested: a new request can arrive while an older box is open
         self.restore_after_drive = False
         self.quitting = False
@@ -223,20 +230,24 @@ class Panel(QWidget):
         header.addStretch()
         self.status = note("●  Ready", "status")
         header.addWidget(self.status)
-        self.settings = button("\ue713", self.configure)
+        self.settings = button("\ue713", lambda: self.configure())
         self.settings.setStyleSheet("font:17px 'Segoe MDL2 Assets'")
         self.settings.setToolTip("Settings")
         self.settings.setAccessibleName("Settings")
         header.addWidget(self.settings)
-        self.welcome = QFrame()
+        self.welcome = QFrame()  # the offer card, when the planner cannot work
         self.welcome.setObjectName("welcome")
-        welcome = QHBoxLayout(self.welcome)
-        welcome.setContentsMargins(14, 10, 12, 10)
-        intro = QVBoxLayout()
-        intro.addWidget(note("Start with a sample task", "heading"))
-        intro.addWidget(note("No account, screen sharing or input.", "small"))
-        welcome.addLayout(intro, 1)
-        welcome.addWidget(button("Set up", lambda: self.configure(True), "normal"))
+        card = QVBoxLayout(self.welcome)
+        card.setContentsMargins(14, 10, 12, 10)
+        self.offer_note = note("", "offer")
+        card.addWidget(self.offer_note)
+        actions = QHBoxLayout()
+        self.offer_button = button("", self.accept_offer, "normal")
+        actions.addWidget(self.offer_button)
+        self.other_models = button("Other models", lambda: self.configure(MODELS_TAB))
+        actions.addWidget(self.other_models)
+        actions.addStretch()
+        card.addLayout(actions)
         layout.addWidget(self.welcome)
         ask = row(True, 9)
         ask.parentWidget().setObjectName("composer")
@@ -253,8 +264,14 @@ class Panel(QWidget):
         ask.addWidget(self.ask, 1)
         self.run = button("Run", self.submit, "run")
         ask.addWidget(self.run)
+        voice = QHBoxLayout()
         self.voice = note("")
-        layout.addWidget(self.voice)
+        voice.addWidget(self.voice, 1)
+        instant = note("Instant: “scroll down”", "small")
+        instant.setWordWrap(False)
+        instant.setToolTip("Instant commands need no model: " + ", ".join(f"“{text}”" for text in INSTANT))
+        voice.addWidget(instant)
+        layout.addLayout(voice)
         modes = row(True, 3)
         self.group = QButtonGroup(self)
         for mode, title in zip(MODES, ("Dry-run", "Guide", "Background", "Drive"), strict=True):
@@ -314,7 +331,7 @@ class Panel(QWidget):
         from PySide6.QtGui import QShortcut
 
         QShortcut("Ctrl+L", self, activated=self.ask.setFocus)
-        QShortcut("Ctrl+,", self, activated=self.configure)
+        QShortcut("Ctrl+,", self, activated=lambda: self.configure())
         QShortcut("Ctrl+H", self, activated=lambda: show_history(self))
         QShortcut("Ctrl+Shift+X", self, activated=self.cancel)
         QApplication.instance().installEventFilter(self)
@@ -382,7 +399,7 @@ class Panel(QWidget):
 
     def load(self):
         theme(self.prefs["theme"])
-        self.planner = DEMO if self.testing else self.prefs["model"]
+        self.planner = self.prefs["model"]
         self.speech = SPEECH[0] if self.planner == DEMO else self.prefs["speech"]
         self.decision = self.prefs["decision"]
         self.hotkeys.unregister(TALK)
@@ -396,7 +413,7 @@ class Panel(QWidget):
         self.voice.setText(msg + "  ·  " + self.speech)
         self.mic.setToolTip(self.voice.text())
         demo = self.planner == DEMO
-        self.welcome.setVisible(demo)
+        self.show_offer()
         if demo or self.group.checkedButton().property("mode") == "drive" and not self.prefs["drive"]:
             self.group.buttons()[0].setChecked(True)
         self.model.setText(
@@ -405,7 +422,7 @@ class Panel(QWidget):
         self.run.setText("Try demo" if demo else "Run")
         self.ask.setPlaceholderText("Try the sample task" if demo else "Ask Kitewake to do something")
         self.log.setPlainText(
-            "Try demo runs a fixed sequence on a sample screen. Choose Set up to connect a model for your own tasks."
+            "Try demo runs a fixed sequence on a sample screen. Pick a real model for your own tasks."
             if demo
             else "Pick a visible app for Private, or share the selected display. You’ll confirm before capture starts."
         )
@@ -428,15 +445,63 @@ class Panel(QWidget):
         self.hotkeys.hold(TALK, lambda: self.job is job and job.speech, self.release)
         return True
 
-    def configure(self, setup=False):
+    def configure(self, tab=None):
         if self.job:
             return
         dialog = Settings(self, self.prefs, self.library)
-        if setup:
-            dialog.tabs.setCurrentIndex(dialog.tabs.count() - 1)
+        if tab is not None:
+            dialog.tabs.setCurrentIndex(tab)
         if dialog.exec():
             self.load()
+        else:
+            self.show_offer()  # Check and save stores a key before Settings closes
         dialog.deleteLater()
+
+    def show_offer(self):
+        """The offer card, shown while the planner cannot work: the Demo model, or a missing key."""
+        self.offer = choice.offer(self.planner, self.chatgpt)
+        if self.offer:
+            self.offer_note.setText(self.offer.note)
+            self.offer_button.setText(self.offer.title)
+            self.other_models.setVisible(self.offer.spec is not None)
+        self.welcome.setVisible(self.offer is not None)
+
+    def accept_offer(self):
+        if self.offer.spec is None:
+            self.configure(MODELS_TAB)
+        else:
+            self.use_model(self.offer.spec, picked=False)
+
+    def use_model(self, spec, picked):
+        self.prefs["model"] = spec
+        self.prefs["model_picked"] = picked
+        if spec != self.planner:
+            self.load()
+
+    def pick_first_model(self):
+        """At launch, put a fresh install on the first planner that works on this PC. A planner the user chose stays.
+
+        The Codex sign-in and Ollama's list are slow, so they run off the GUI thread, and only when they could
+        improve the pick or the offer. Until they answer, a planner picked at an earlier launch stays.
+        first_model_done follows once the pick is final.
+        """
+        fresh = not self.prefs.stored("model")
+        picked = fresh or self.prefs["model_picked"]
+        spec = choice.first(False, [])
+        if fresh or (picked and not choice.may_improve(spec)):
+            self.use_model(spec, picked=True)
+        if (picked and choice.may_improve(spec)) or self.offer:
+            Background(lambda: (choice.chatgpt_signed_in(), choice.ollama_models()), self.checked_this_pc, self)
+        else:
+            self.first_model_done.emit()
+
+    def checked_this_pc(self, answers):
+        self.chatgpt, pulled = answers
+        idle = not self.job and not QApplication.activeModalWidget()
+        if idle and self.prefs["model_picked"]:
+            self.use_model(choice.first(self.chatgpt, pulled), picked=True)
+        self.show_offer()
+        self.first_model_done.emit()
 
     def update_elapsed(self):
         seconds = int(time.monotonic() - self.began)
@@ -861,6 +926,7 @@ def main():
         panel.job.finished.connect(check)
     else:
         panel.answer_launches(instance)
+        panel.pick_first_model()
         panel.show()
     return app.exec()
 

@@ -92,7 +92,7 @@ def test_every_pref_survives_settings_and_load(app, monkeypatch, tmp_path):
         panel.configure()
         assert {key: panel.prefs[key] for key in PREFS} == {key: value for key, (_, value) in CHANGES.items()}
         assert app.property("theme") == "Dark"
-        assert panel.voice.text() == "Hold the mic  ·  " + SPEECH[0]  # tests never take a global shortcut
+        assert panel.voice.text() == "Hold the mic  ·  " + SPEECH[2]  # tests never take a global shortcut
     finally:
         theme("Light")
         panel.deleteLater()

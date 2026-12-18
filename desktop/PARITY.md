@@ -21,14 +21,14 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
-| First-run wizard with Agent, What is sent, Permissions, Voice and Practice pages that resumes at the saved page | `FreefallCore/Onboarding.swift:18`, `FreefallApp/main.swift:429` | none, a welcome card at `desktop/main.py:219` and a Setup tab at `desktop/widgets.py:402` | planned | none |
+| First-run wizard with Agent, What is sent, Permissions, Voice and Practice pages that resumes at the saved page | `FreefallCore/Onboarding.swift:18`, `FreefallApp/main.swift:429` | none, an offer card at `desktop/main.py:238` and a Setup tab at `desktop/settings/setup.py:22` | planned | none |
 | Detect Codex, Claude and Antigravity accounts signed in on this computer | `FreefallCore/AgentAccounts.swift:14` | none | planned | none |
-| Check a key before saving it, with "Save without checking" as a fallback | `FreefallApp/OnboardingAgentStep.swift:266`, `FreefallApp/OnboardingAgentStep.swift:279` | none, Save key stores without a check at `desktop/widgets.py:465` | planned | none |
+| Check a key before saving it, with "Save without checking" as a fallback | `FreefallApp/OnboardingAgentStep.swift:266`, `FreefallApp/OnboardingAgentStep.swift:279` | `desktop/keycheck.py:83`, `desktop/settings/models.py:13`, `desktop/settings/models.py:98` | ported | `desktop/test_first_model.py::test_a_pasted_key_is_checked_with_the_provider_before_it_is_saved`, `desktop/test_first_model.py::test_save_with_a_refused_key_keeps_settings_open`, `desktop/test_first_model.py::test_a_custom_base_url_gets_the_key_only_when_the_brain_would_use_it`, `desktop/test_first_model.py::test_a_provider_with_no_check_saves_its_key_as_not_verified` |
 | Consent to what is sent, and to whom, before the first frame | `FreefallCore/Onboarding.swift:19`, `FreefallApp/ShareView.swift:56` | `desktop/engine.py:341`, `clients/windows/src/bin/freefall-worker.rs:78` | windows-equivalent: a native dialog before each real task names the mode, target and recipients | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
 | Permissions page with System Settings links | `FreefallCore/Onboarding.swift:19`, `FreefallApp/SettingsView.swift:276` | `desktop/widgets.py:362` opens microphone privacy only | macos-only: Screen Recording, Accessibility and Input Monitoring are macOS privacy grants | none |
 | Demo model that needs no key | `FreefallApp/OnboardingAgentStep.swift:102` | `desktop/engine.py:18`, `desktop/main.py:387` | ported | `desktop/test_desktop.py::test_demo` (needs the worker build) |
 | Practice run on a sample app before real tasks | `FreefallApp/OnboardingView.swift:481` | `desktop/main.py:521` | windows-equivalent: Try demo runs a fixed script on a sample image | `desktop/test_windows_services.py::test_panel_completes_demo_and_recovers` (needs the worker build) |
-| Run onboarding again from Settings | `FreefallApp/SettingsView.swift:117` | `desktop/main.py:227`, `desktop/main.py:433` | windows-equivalent: Set up opens the Setup tab | none |
+| Run onboarding again from Settings | `FreefallApp/SettingsView.swift:117` | `desktop/settings/setup.py:22` | windows-equivalent: the Setup tab in Settings walks through the first steps | none |
 
 ## Command box and task lifecycle
 
@@ -43,7 +43,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Insert the answer into the field you were in, through the safety checks | `FreefallApp/PopoverView.swift:270`, `FreefallApp/AppState.swift:1448` | none | planned | none |
 | Follow-up requests in the same session | `FreefallClient/ClientSession.swift:511` | none, see `README.md:55` | divergent: `README.md:55` says each request starts a new session | none |
 | Instant commands such as "scroll down" that skip the model | `FreefallCore/Protocol.swift:714` | `desktop/engine.py:252` reaches the same brain path | ported | none |
-| Instant commands work before a key is saved, and the command box names them | `FreefallApp/PopoverView.swift:199`, `FreefallApp/OnboardingAgentStep.swift:76` | none, `desktop/engine.py:337` requires a planner key and the panel has no hint | planned | none |
+| Instant commands work before a key is saved, and the command box names them | `FreefallApp/PopoverView.swift:199`, `FreefallApp/OnboardingAgentStep.swift:76` | `desktop/engine.py:162`, `desktop/engine.py:346`, `desktop/main.py:173`, `desktop/main.py:270` | ported | `desktop/test_first_model.py::test_an_instant_command_needs_no_planner_key`, `desktop/test_first_model.py::test_kitewake_skips_the_planner_only_where_the_brain_does_in_any_app`, `desktop/test_first_model.py::test_the_command_box_names_instant_commands_that_need_no_model`, `desktop/test_first_model.py::test_the_demo_runs_an_instant_command_in_dry_run` (needs the worker build), `tests/test_instant.py::test_instant_runs_through_gate_and_mode` |
 
 ## Modes and capture
 
@@ -73,8 +73,8 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Save and remove API keys | `FreefallApp/SettingsView.swift:213` | `desktop/widgets.py:322`, `desktop/widgets.py:465` | windows-equivalent: Windows Credential Manager instead of the login Keychain | `desktop/test_windows_services.py::test_credential_round_trip` (opt-in) |
 | Keys reach the brain only while it runs | `FreefallApp/SettingsView.swift:235` | `desktop/engine.py:77`, `desktop/engine.py:307` | ported | `desktop/test_desktop.py::test_keys_only_during_run` |
 | ChatGPT plan without an API key | `FreefallApp/ChatGPTPlanOption.swift:285` | `desktop/engine.py:327`, `desktop/widgets.py:319` | windows-equivalent: uses the Microsoft Store Codex package, never a CLI path | `desktop/test_features.py::test_store_discovery_ignores_path` |
-| Pick a working first model at launch | `FreefallApp/AppState+FirstModel.swift:21` | none, the planner defaults to the Demo model at `desktop/main.py:369` | planned | none |
-| Offer one click to a working model when the Demo model or a missing key is selected | `FreefallApp/PopoverView.swift:113`, `FreefallApp/ChatGPTPlanOption.swift:38` | none | planned | none |
+| Pick a working first model at launch | `FreefallApp/AppState+FirstModel.swift:21` | `desktop/main.py:481`, `desktop/choice.py:55` | ported | `desktop/test_first_model.py::test_a_fresh_install_starts_on_the_first_planner_that_works`, `desktop/test_first_model.py::test_a_planner_picked_at_an_earlier_launch_stays_until_the_checks_answer`, `desktop/test_first_model.py::test_a_planner_the_user_chose_is_never_replaced` |
+| Offer one click to a working model when the Demo model or a missing key is selected | `FreefallApp/PopoverView.swift:113`, `FreefallApp/ChatGPTPlanOption.swift:38` | `desktop/choice.py:75`, `desktop/main.py:460` | ported | `desktop/test_first_model.py::test_the_demo_model_offers_the_chatgpt_plan`, `desktop/test_first_model.py::test_a_missing_key_offers_a_provider_whose_key_is_saved`, `desktop/test_first_model.py::test_with_nothing_ready_the_offer_opens_settings_on_models` |
 | Brain URL, auto-start and remote brains | `FreefallApp/SettingsView.swift:156` | none | divergent: `README.md:56` says the build embeds the brain and does not connect to remote brains | none |
 | Choose the safety decision model | none | `desktop/widgets.py:316` | windows-only | none |
 
@@ -168,9 +168,9 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 37 |
+| ported | 41 |
 | windows-equivalent | 13 |
-| planned | 34 |
+| planned | 30 |
 | macos-only | 2 |
 | divergent | 4 |
 | windows-only | 11 |
@@ -180,10 +180,6 @@ The planned rows ship in six pull requests, in this order.
 1. Onboarding and first model
    - First-run wizard with Agent, What is sent, Permissions, Voice and Practice pages that resumes at the saved page
    - Detect Codex, Claude and Antigravity accounts signed in on this computer
-   - Check a key before saving it, with "Save without checking" as a fallback
-   - Pick a working first model at launch
-   - Offer one click to a working model when the Demo model or a missing key is selected
-   - Instant commands work before a key is saved, and the command box names them
 2. Shortcuts, start at login, tray state
    - Tray icon shows a dot while a task runs or the microphone is open, and its tooltip names the talk shortcut
    - Settings in the tray menu

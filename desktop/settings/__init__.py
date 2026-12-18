@@ -34,8 +34,10 @@ class Settings(QDialog):
                 QMessageBox.warning(self, "Kitewake", error)
                 return
         library = self.library.notes, self.library.remember
-        if not all(page.save() for page in pages):
-            return
+        for page in pages:
+            if not page.save():
+                self.tabs.setCurrentWidget(page)  # the page that says why
+                return
         if (self.library.notes, self.library.remember) != library:
             try:
                 self.library.save()

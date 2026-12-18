@@ -1,13 +1,15 @@
 """Windows shell integration and presentation for the Kitewake popover."""
 
+import contextlib
 import ctypes
 import os
+import threading
 from pathlib import Path
 
 import win32api
 import win32gui
 import win32process
-from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QObject, QPoint, QPropertyAnimation, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton
 
@@ -134,6 +136,27 @@ def button(text, fn, name="flat"):
     w.clicked.connect(fn)
     w.setCursor(Qt.PointingHandCursor)
     return w
+
+
+class Background(QObject):
+    """Runs fn on a Python thread, then then(result) on the GUI thread. Nothing runs once owner is deleted."""
+
+    answered = Signal(object)
+
+    def __init__(self, fn, then, owner):
+        super().__init__(owner)
+        self.then = then
+        self.answered.connect(self.deliver, Qt.QueuedConnection)
+        threading.Thread(target=self.work, args=(fn,), daemon=True).start()
+
+    def work(self, fn):
+        result = fn()
+        with contextlib.suppress(RuntimeError):  # the owner, and this object with it, is gone
+            self.answered.emit(result)
+
+    def deliver(self, result):
+        self.deleteLater()
+        self.then(result)
 
 
 def apps():

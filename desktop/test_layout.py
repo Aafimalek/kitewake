@@ -11,7 +11,16 @@ MODE_BUTTONS_FIT = """
 import sys
 
 sys.path.insert(0, sys.argv[1])
+import pywintypes
+import win32cred
 from PySide6.QtGui import QFontInfo
+
+
+def missing(*args):
+    raise pywintypes.error(1168, "CredRead", "Element not found.")
+
+
+win32cred.CredRead = missing  # no saved keys, and no read of the real Credential Manager
 from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionButton
 
 app = QApplication([])

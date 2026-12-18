@@ -20,21 +20,28 @@ PREFS = {
     "autorun": False,
 }
 
+# Kept by the app and never shown in Settings. model_picked: Kitewake chose the planner, not the user.
+STATE = {"model_picked": False}
+
 
 class Prefs:
-    """Typed preferences over a QSettings-like store. A key missing from PREFS raises KeyError."""
+    """Typed preferences over a QSettings-like store. A key missing from PREFS and STATE raises KeyError."""
 
     def __init__(self, store):
         self.store = store
 
     def __getitem__(self, key):
-        default = PREFS[key]
+        default = (PREFS | STATE)[key]
         return self.store.value(key, default, type=type(default))
 
     def __setitem__(self, key, value):
-        if key not in PREFS:
+        if key not in PREFS | STATE:
             raise KeyError(key)
         self.store.setValue(key, value)
+
+    def stored(self, key):
+        """True once a value was saved, even one equal to the default."""
+        return self.store.contains(key)
 
 
 class Unsaved(dict):
@@ -45,6 +52,9 @@ class Unsaved(dict):
 
     def setValue(self, key, value):
         self[key] = value
+
+    def contains(self, key):
+        return key in self
 
 
 def saved():
