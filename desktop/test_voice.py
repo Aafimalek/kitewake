@@ -114,6 +114,28 @@ def record(job):
     return events
 
 
+def test_push_to_talk_prepares_only_my_selected_local_model_before_recording(panel, monkeypatch):
+    prepared = []
+    monkeypatch.setattr(local_speech, "preload", prepared.append)
+    monkeypatch.setattr(panel, "register_shortcuts", lambda: None)
+    panel.prefs["buddy"] = False
+    panel.prefs["model"] = "ollama:test"
+    panel.prefs["speech"] = "whisper:small"
+    panel.prefs["hotkey"] = True
+    panel.load()  # The packaged self-test must not load a real model.
+    panel.testing = False
+    panel.prefs["hotkey"] = False
+    panel.load()
+    panel.prefs["hotkey"] = True
+    panel.load()
+    panel.prefs["speech"] = CLOUD
+    panel.load()
+    panel.prefs["speech"] = OFFLINE
+    panel.load()
+    assert prepared == ["whisper:small"]
+    assert panel.job is None
+
+
 def test_only_the_selected_local_model_starts_loading_while_i_speak(monkeypatch, tmp_path):
     transcribers(monkeypatch, tmp_path, "hello", "hello")
     started = []
@@ -135,6 +157,7 @@ def test_a_local_model_hears_the_original_audio_without_a_service(monkeypatch, s
         return "ouvrir le calendrier"
 
     monkeypatch.setattr(local_speech, "_run", recognize)
+    monkeypatch.setattr(local_speech, "preload", lambda spec: None)
     assert record(job)[-1] == ("transcript", "ouvrir le calendrier")
     assert onboarding.recipient(spec) is None
 
@@ -152,6 +175,7 @@ def test_a_missing_local_model_falls_back_to_windows_on_this_pc(monkeypatch, tmp
         return "open calculator"
 
     monkeypatch.setattr(local_speech, "_run", missing)
+    monkeypatch.setattr(local_speech, "preload", lambda spec: None)
     monkeypatch.setattr(job_module, "speech_path", lambda: tmp_path)
     monkeypatch.setattr(job, "offline", offline)
     assert record(job)[-2:] == [

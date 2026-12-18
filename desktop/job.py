@@ -1,6 +1,7 @@
 """One request on its own thread: a task run by the engine, or hold-to-talk recording and transcription."""
 
 import asyncio
+import concurrent.futures
 import subprocess
 import threading
 import time
@@ -23,6 +24,14 @@ SILENT_STOP = 8.0
 
 class Job(QThread):
     event = Signal(str, object)
+    planner = None
+    idle_seconds = 90
+
+    @classmethod
+    def shutdown(cls):
+        if cls.planner:
+            cls.planner.close()
+            cls.planner = None
 
     def __init__(self, req, speech=None, clock=time.monotonic):
         super().__init__()
@@ -41,8 +50,16 @@ class Job(QThread):
 
     def run(self):
         try:
-            asyncio.run(self.work())
-        except asyncio.CancelledError:
+            r = self.engine.req
+            if not self.speech and r.plans_with_chatgpt():
+                from planner import Planner
+
+                if Job.planner is None:
+                    Job.planner = Planner()
+                Job.planner.run(self)
+            else:
+                asyncio.run(self.work())
+        except (asyncio.CancelledError, concurrent.futures.CancelledError):
             return  # Stop cancelled the task: the result stays "Stopped"
         except Exception as exc:
             self.result = "Failed"
@@ -51,13 +68,18 @@ class Job(QThread):
         finally:
             log.info("%s %s", self.kind, self.result)
 
-    async def work(self):
+    async def work(self, *, keep_chatgpt=False):
         self.task = asyncio.current_task()
         self.loop = asyncio.get_running_loop()
         if self.cancelled.is_set():
             return
         if self.speech:
             await self.record()
+        elif keep_chatgpt:
+            from freefall.providers import chatgpt
+
+            await chatgpt.recheck()
+            self.result = await self.engine.run(keep_chatgpt=True)
         else:
             self.result = await self.engine.run()
 

@@ -189,6 +189,9 @@ class Request:
         if not self.text.strip() and not self.live:
             raise ValueError("Enter a task.")
 
+    def plans_with_chatgpt(self):
+        return self.model.startswith("chatgpt:") and not self.insert and self.instant_intent() is None
+
     def instant_intent(self):
         """The command the brain can run without the planner or its key.
 
@@ -369,14 +372,14 @@ class Desktop:
             self.result = "Failed"
             self.finished.set()
 
-    async def run(self):
+    async def run(self, *, keep_chatgpt=False):
         r = self.req
         r.validate()
         with keys(r.model, r.live, r.decision):
             try:
                 return await self.connect()
             finally:
-                if r.model.startswith("chatgpt:"):
+                if not keep_chatgpt and r.plans_with_chatgpt():
                     from freefall.providers.chatgpt import close_all
 
                     await close_all()
