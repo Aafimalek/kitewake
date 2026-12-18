@@ -25,6 +25,10 @@ class Settings(QDialog):
         layout.addWidget(self.tabs)
         for tab in TABS:
             self.tabs.addTab(tab(prefs, library), tab.title)
+        self.ensurePolished()  # the stylesheet's tab padding counts
+        margins = layout.contentsMargins()
+        bar = self.tabs.tabBar().sizeHint().width() + margins.left() + margins.right() + 2
+        self.setMinimumWidth(max(self.minimumWidth(), bar))  # every tab in view, none behind scroll arrows
         actions = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         actions.accepted.connect(self.save)
         actions.rejected.connect(self.reject)

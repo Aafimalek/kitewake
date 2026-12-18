@@ -85,6 +85,39 @@ for step in onboarding.Step:
 """
 
 
+SETTINGS_TABS_FIT = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import pywintypes
+import win32cred
+
+
+def missing(*args):
+    raise pywintypes.error(1168, "CredRead", "Element not found.")
+
+
+win32cred.CredRead = missing
+from PySide6.QtWidgets import QApplication
+
+app = QApplication([])
+from main import Panel
+from settings import Settings
+from widgets import STYLE
+
+app.setStyle("Fusion")
+app.setStyleSheet(STYLE)
+panel = Panel(testing=True)
+dialog = Settings(panel, panel.prefs, panel.library)
+dialog.resize(dialog.minimumWidth(), 500)
+dialog.show()
+app.processEvents()
+bar = dialog.tabs.tabBar()
+assert bar.sizeHint().width() <= dialog.tabs.width(), (bar.sizeHint().width(), dialog.tabs.width())
+assert all(bar.tabRect(i).right() <= bar.width() for i in range(bar.count()))
+"""
+
+
 def run_at(script, scale):
     env = dict(
         os.environ,
@@ -102,6 +135,11 @@ def run_at(script, scale):
 @pytest.mark.parametrize("scale", ["1", "1.5", "2"])
 def test_every_first_run_page_fits_at_every_scale(scale):
     run_at(WIZARD_FITS, scale)
+
+
+@pytest.mark.parametrize("scale", ["1", "1.5", "2"])
+def test_every_settings_tab_is_in_view_at_every_scale(scale):
+    run_at(SETTINGS_TABS_FIT, scale)
 
 
 @pytest.mark.parametrize("scale", ["1", "1.5", "2"])
