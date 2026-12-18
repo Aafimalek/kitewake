@@ -39,6 +39,7 @@ class Job(QThread):
         self.speech = speech
         self.clock = clock
         self.release = threading.Event()
+        self._recording_released = None
         self.cancelled = threading.Event()
         self.result = "Stopped"
         self.loop = None
@@ -111,12 +112,20 @@ class Job(QThread):
                 if any(bytes(data)):
                     heard[0] = self.clock()
 
+        released = self._recording_released = asyncio.Event()
         warned = False
         with sd.RawInputStream(
             **options, samplerate=rate, channels=1, dtype="int16", blocksize=rate // 20, callback=record
         ):
             while not self.release.is_set() and len(pcm) < limit:
-                await asyncio.sleep(0.04)
+                # Keep checking mic silence, but do not wait for the next poll on key-up.
+                try:
+                    async with asyncio.timeout(0.04):
+                        await released.wait()
+                except TimeoutError:
+                    pass
+                if self.release.is_set():
+                    break
                 silent = self.clock() - (began if heard[0] is None else heard[0])
                 if silent >= SILENT_WARNING and not warned:
                     warned = True
@@ -194,6 +203,14 @@ class Job(QThread):
                 self.loop.call_soon_threadsafe(fn, *args)
             except RuntimeError:
                 pass  # loop closed between the check and delivery
+
+    def finish_recording(self):
+        self.release.set()  # The microphone callback must stop accepting chunks immediately.
+        self.post(self._wake_recording)
+
+    def _wake_recording(self):
+        if self._recording_released is not None:
+            self._recording_released.set()
 
     def stop(self):
         if not self.cancelled.is_set():
