@@ -3,6 +3,8 @@
 from engine import DEMO, LIVE, SPEECH
 from PySide6.QtCore import QSettings
 
+from freefall.audio import local_speech
+
 PREFS = {
     "model": DEMO,
     "decision": "local",
@@ -46,13 +48,16 @@ class Prefs:
 
     def __init__(self, store):
         self.store = store
+        self.defaults = PREFS | STATE
+        if not self.stored("speech"):
+            self.defaults["speech"] = local_speech.downloaded() or SPEECH[0]
 
     def __getitem__(self, key):
-        default = (PREFS | STATE)[key]
+        default = self.defaults[key]
         return self.store.value(key, default, type=type(default))
 
     def __setitem__(self, key, value):
-        if key not in PREFS | STATE:
+        if key not in self.defaults:
             raise KeyError(key)
         self.store.setValue(key, value)
 

@@ -5,6 +5,7 @@ No test here opens a microphone or plays a sound: every stream is a fake and con
 
 import asyncio
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -13,7 +14,12 @@ import pytest
 import voices
 from conftest import VOICES
 from engine import SPEECH, Request
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QProgressBar
+from test_first_model import wait_until
+from test_onboarding import click, words
+from test_prefs import field
+
+from freefall.audio import local_speech
 
 CLOUD = SPEECH[3]
 OFFLINE = SPEECH[0]
@@ -49,12 +55,12 @@ class Clock:
         return self.now
 
 
-def recorder(monkeypatch, blocks, devices=(), release=True, mic="", clock=None, speech=CLOUD):
+def recorder(monkeypatch, blocks, devices=(), release=True, mic="", clock=None, speech=CLOUD, language=""):
     """A Job recording from a stream that delivers `blocks` and then, unless the test is about silence, releases
     the button. Returns the job and what the stream was opened with, so a test can see which device it asked for."""
     import sounddevice
 
-    job = job_module.Job(Request("Speech", microphone=mic), speech, clock or time.monotonic)
+    job = job_module.Job(Request("Speech", microphone=mic, language=language), speech, clock or time.monotonic)
     opened = {}
 
     class Stream:
@@ -106,6 +112,182 @@ def record(job):
     job.event.connect(lambda kind, data: events.append((kind, data)))
     asyncio.run(job.record())
     return events
+
+
+@pytest.mark.parametrize("spec", local_speech.MODELS)
+def test_a_local_model_hears_the_original_audio_without_a_service(monkeypatch, spec):
+    import onboarding
+
+    job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech=spec, language="fr")
+
+    def recognize(model, pcm, rate, language):
+        assert (model, pcm, rate, language) == (spec, SPEECH_SOUND, RATE, "fr")
+        return "ouvrir le calendrier"
+
+    monkeypatch.setattr(local_speech, "_run", recognize)
+    assert record(job)[-1] == ("transcript", "ouvrir le calendrier")
+    assert onboarding.recipient(spec) is None
+
+
+def test_a_missing_local_model_falls_back_to_windows_on_this_pc(monkeypatch, tmp_path):
+    job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech="whisper:small")
+    calls = []
+
+    def missing(model, *args):
+        calls.append(model)
+        raise local_speech.LocalSpeechError("Missing model")
+
+    async def offline(pcm, rate):
+        calls.append(OFFLINE)
+        return "open calculator"
+
+    monkeypatch.setattr(local_speech, "_run", missing)
+    monkeypatch.setattr(job_module, "speech_path", lambda: tmp_path)
+    monkeypatch.setattr(job, "offline", offline)
+    assert record(job)[-2:] == [
+        ("transcript", "open calculator"),
+        ("notice", "whisper:small could not transcribe this. Windows offline did."),
+    ]
+    assert calls == ["whisper:small", OFFLINE]
+
+
+def test_a_downloaded_model_is_the_default_even_in_demo_but_a_saved_choice_wins(monkeypatch, app):
+    from main import Panel
+
+    monkeypatch.setattr(local_speech, "downloaded", lambda: "whisper:turbo")
+    panel = Panel(testing=True)
+    try:
+        assert panel.prefs["speech"] == "whisper:turbo"
+        assert "whisper:turbo" in panel.voice.text()
+        panel.prefs["speech"] = OFFLINE
+        panel.load()
+        assert OFFLINE in panel.voice.text()
+        panel.prefs["speech"] = CLOUD
+        panel.load()
+        assert CLOUD not in panel.voice.text()
+    finally:
+        panel.deleteLater()
+
+
+@pytest.fixture
+def models(monkeypatch):
+    installed = set()
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    monkeypatch.setattr(local_speech, "installed", installed.__contains__)
+    return installed
+
+
+def test_first_run_downloads_parakeet_with_progress_before_using_it(app, models, panel, monkeypatch):
+    import onboarding
+
+    finish = threading.Event()
+
+    def install(spec, progress):
+        progress(0.42)
+        assert finish.wait(5)
+        models.add(spec)
+
+    monkeypatch.setattr(local_speech, "install", install)
+    monkeypatch.setattr(onboarding, "microphone_allowed", lambda: True)
+    panel.onboard()
+    w = panel.wizard
+    try:
+        click(w, "Continue")
+        click(w, "I understand")
+        assert "parakeet:v3" in words(w) and "Hugging Face" in words(w)
+        click(w, "Download")
+        bar = w.findChild(QProgressBar)
+        wait_until(app, lambda: bar.isVisibleTo(w) and bar.value() == 42)
+        assert panel.prefs["speech"] == OFFLINE
+        finish.set()
+        wait_until(app, lambda: "Ready" in words(w))
+        assert field(w, "Hold to talk").currentText() == "parakeet:v3"
+        click(w, "Continue")
+        assert "parakeet:v3" in panel.voice.text()
+        assert "Practice, optional" in words(w)
+    finally:
+        finish.set()
+        w.close()
+
+
+def test_voice_can_retry_a_failed_download_and_save_the_chosen_model(app, models, panel, monkeypatch):
+    from settings.voice import Voice
+
+    def install(spec, progress):
+        raise local_speech.LocalSpeechError("Download failed. Try again.")
+
+    monkeypatch.setattr(local_speech, "install", install)
+    tab = Voice(panel.prefs, panel.library)
+    tab.setParent(panel)
+    combo = field(tab, "Hold to talk")
+    assert set(local_speech.MODELS) <= {combo.itemText(i) for i in range(combo.count())}
+    combo.setCurrentText("whisper:small")
+    click(tab, "Download")
+    wait_until(app, lambda: "Download failed" in words(tab))
+    assert tab.validate() and panel.prefs["speech"] == OFFLINE
+    monkeypatch.setattr(local_speech, "install", lambda spec, progress: models.add(spec))
+    click(tab, "Download")
+    wait_until(app, lambda: "Ready" in words(tab))
+    assert not tab.validate() and tab.save()
+    assert panel.prefs["speech"] == "whisper:small"
+
+
+def test_cancelling_during_the_last_file_check_keeps_the_current_recognizer(app, models, panel, monkeypatch):
+    from settings.voice import Voice
+
+    finish = threading.Event()
+
+    def install(spec, progress):
+        progress(1)
+        assert finish.wait(10)
+        models.add(spec)
+
+    monkeypatch.setattr(local_speech, "install", install)
+    tab = Voice(panel.prefs, panel.library)
+    tab.setParent(panel)
+    combo = field(tab, "Hold to talk")
+    click(tab, "Download")
+    try:
+        wait_until(app, lambda: tab.findChild(QProgressBar).value() == 100)
+        click(tab, "Cancel download")
+    finally:
+        finish.set()
+    wait_until(app, combo.isEnabled)
+    assert combo.currentText() == OFFLINE
+    assert "Download cancelled" in words(tab)
+
+
+def test_leaving_voice_stops_a_download_before_the_next_chunk(app, models, panel, monkeypatch):
+    import onboarding
+
+    resume = threading.Event()
+    stopped = threading.Event()
+
+    def install(spec, progress):
+        progress(0.25)
+        assert resume.wait(10)
+        try:
+            progress(0.5)
+        except local_speech.LocalSpeechError:
+            stopped.set()
+            raise
+
+    monkeypatch.setattr(local_speech, "install", install)
+    monkeypatch.setattr(onboarding, "microphone_allowed", lambda: True)
+    panel.onboard()
+    w = panel.wizard
+    try:
+        click(w, "Continue")
+        click(w, "I understand")
+        click(w, "Download")
+        wait_until(app, lambda: w.findChild(QProgressBar).value() == 25)
+        click(w, "Back")
+        resume.set()
+        assert stopped.wait(2)
+        assert panel.prefs["speech"] == OFFLINE
+    finally:
+        resume.set()
+        w.close()
 
 
 def test_an_unplugged_microphone_records_on_the_system_default(monkeypatch, tmp_path):

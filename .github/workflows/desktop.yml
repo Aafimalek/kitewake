@@ -40,7 +40,7 @@ jobs:
         run: |
           rustup toolchain install "$env:RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           python -m venv .venv
-          .venv/Scripts/python -m pip install -r desktop/requirements.txt -e ".[voice,dev]"
+          .venv/Scripts/python -m pip install -r desktop/requirements.txt -e ".[voice,dev,local-stt]"
       - name: Package and run the offline demo
         run: ./desktop/build.ps1
       - name: Build isolated test window

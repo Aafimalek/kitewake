@@ -19,6 +19,7 @@ Invoke-BuildStep $python -c "import sys;sys.path.insert(0,'desktop');from widget
 Invoke-BuildStep $python -m PyInstaller --noconfirm --windowed --onedir --distpath "$PWD\dist\$Version" --name Kitewake --version-file "$PWD\build\version.txt" --specpath build `
     --icon "$PWD\build\Kitewake.ico" --collect-submodules freefall.providers --collect-submodules freefall.live `
     --collect-submodules freefall.decide --collect-data freefall --collect-data _sounddevice_data `
+    --collect-data onnx_asr --copy-metadata onnx-asr --copy-metadata onnxruntime --copy-metadata numpy `
     --add-binary "$PWD\build\KitewakeWorker.exe;." `
     --add-binary "$PWD\clients\target\release\KitewakeSpeech.exe;." desktop/main.py
 $stage = "$PWD\dist\$Version\Kitewake"

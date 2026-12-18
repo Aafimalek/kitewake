@@ -10,6 +10,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from freefall.audio import local_speech
 from freefall.config import DEFAULT_KEY_ENVS, Config
 from freefall.providers._http import aclose_all
 from freefall.redact import redact
@@ -33,6 +34,7 @@ SPEECH = [
     "whisper-local:whisper-1",
     "openai:gpt-4o-mini-transcribe",
     "gemini:gemini-3.1-flash-lite",
+    *local_speech.MODELS,
 ]
 LIVE = ["gemini-live:gemini-live-1", "openai-realtime:gpt-realtime"]
 VENDORS = {"chatgpt", "openai", "openrouter", "anthropic", "gemini", "ollama", "lmstudio", "vllm", "deepseek", "vercel"}
