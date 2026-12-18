@@ -245,7 +245,8 @@ class Ink(QWidget):
                 font.setPixelSize(16)
                 painter.setFont(font)
                 text = "Kitewake  ·  " + text
-                box = painter.boundingRect(QRectF(0, 0, min(345, fw - 26), fh), Qt.TextWordWrap, text)
+                wrap = Qt.TextWordWrap | Qt.TextWrapAnywhere
+                box = painter.boundingRect(QRectF(0, 0, min(345, fw - 26), fh), wrap, text)
                 box = QRectF(0, 0, min(fw, box.width() + 26), min(fh, box.height() + 18))
                 box.moveTo(max(0, min(fw - box.width(), rect.x())), max(0, min(fh - box.height(), rect.bottom() + 9)))
                 painter.setPen(QPen(color, 2))
@@ -253,6 +254,6 @@ class Ink(QWidget):
                 painter.drawRoundedRect(box, 12, 12)
                 self.boxes[id(mark)] = QRectF(box)
                 painter.setPen(Qt.white)
-                painter.drawText(box.adjusted(12, 8, -12, -8), Qt.TextWordWrap, text)
+                painter.drawText(box.adjusted(12, 8, -12, -8), wrap, text)
             painter.restore()
         painter.end()
