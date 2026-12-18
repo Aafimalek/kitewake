@@ -284,3 +284,14 @@ def test_the_companion_flies_to_the_planners_target(app, tmp_path):
         panel.job = None
         c.configure(False, False, "Normal")
         panel.deleteLater()
+
+
+def test_narrow_card_renders_the_end_of_a_long_filename(ink):
+    region = (0, 0, 260, 300, 260, 300)
+
+    def render(extension):
+        filename = "project_config_backup_2026_final." + extension
+        assert ink.draw(region, "card", dict(x=10, y=12, text=filename, keep=True, id="file"))
+        return ink.grab().toImage()
+
+    assert render("json") != render("yaml")
