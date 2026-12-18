@@ -76,6 +76,44 @@ def settings(panel):
     return Settings(panel, panel.prefs, panel.library)
 
 
+def test_only_chatgpt_offers_the_models_from_codex_and_saves_the_selected_planner(app, panel, monkeypatch):
+    monkeypatch.setattr(choice, "chatgpt_models", lambda: {"large": "Heavy", "fast": "Fast"})
+    dialog = settings(panel)
+    dialog.show()
+    try:
+        planner = field(dialog, "Planner")
+        models = field(dialog, "ChatGPT model")
+        assert not models.isVisible()
+        planner.setCurrentText("chatgpt:default")
+        wait_until(app, lambda: models.isVisible() and models.count() == 3)
+        assert models.currentText() == "Codex default"
+        models.setCurrentText("Heavy")
+        assert planner.currentText() == "chatgpt:large"
+        dialog.save()
+        assert panel.prefs["model"] == "chatgpt:large"
+        assert not panel.prefs["model_picked"]
+    finally:
+        dialog.deleteLater()
+
+
+def test_a_saved_chatgpt_model_survives_an_unavailable_list_and_can_return_to_default(app, panel):
+    panel.prefs["model"] = "chatgpt:large"
+    dialog = settings(panel)
+    dialog.show()
+    try:
+        planner = field(dialog, "Planner")
+        models = field(dialog, "ChatGPT model")
+        wait_until(app, lambda: "could not list" in words(dialog))
+        assert "large" in models.currentText()
+        assert planner.currentText() == "chatgpt:large"
+        models.setCurrentText("Codex default")
+        assert planner.currentText() == "chatgpt:default"
+        planner.setCurrentText("ollama:test")
+        assert not models.isVisible()
+    finally:
+        dialog.deleteLater()
+
+
 def paste_key(app, dialog, vendor, key=KEY):
     """Choose the provider, paste the key, press Check and save and wait for the answer."""
     field(dialog, "Provider").setCurrentText(vendor)

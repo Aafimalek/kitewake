@@ -694,27 +694,30 @@ async def shared_client(
         client = _CLIENTS.get(key)
         if client is not None and not client.closed and client.loop is loop:
             return client
-        if transport_factory is not None:
-            transport = transport_factory(argv, cwd)
-        else:
-            transport = ProcessTransport(argv, cwd)
-        if hasattr(transport, "start"):
-            await transport.start()
-        client = CodexClient(transport)
-        try:
-            await client.start()
-            await verify_no_mcp(client, disabled_mcp_servers(argv))
-        except BaseException:
-            await client.close()
-            raise
+        client = await _start_client(argv, cwd, transport_factory)
+        _CLIENTS[key] = client
+        return client
+
+
+async def _start_client(
+    argv: list[str], cwd: str | None, transport_factory: Callable[[list[str], str | None], Transport] | None
+) -> CodexClient:
+    transport = (transport_factory or ProcessTransport)(argv, cwd)
+    if hasattr(transport, "start"):
+        await transport.start()
+    client = CodexClient(transport)
+    try:
+        await client.start()
+        await verify_no_mcp(client, disabled_mcp_servers(argv))
         if not client.account:
             # A signed-out app-server is never kept: it read the login once at
             # start, so after `codex login` the next request must start a new
             # one to see it (public #1533).
-            await client.close()
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
-        _CLIENTS[key] = client
         return client
+    except BaseException:
+        await client.close()
+        raise
 
 
 async def close_all() -> None:
@@ -794,14 +797,40 @@ class ChatGPTProvider:
             self._argv = launch_argv(self.codex_bin)
         return self._argv
 
-    async def _client(self) -> CodexClient:
+    async def _client(self, *, shared: bool = True) -> CodexClient:
         argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
-        client = await shared_client(argv, self.workdir, self._factory)
-        if not client.account:
-            raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
-        return client
+        connect = shared_client if shared else _start_client
+        return await connect(argv, self.workdir, self._factory)
+
+    async def list_models(self) -> dict[str, str]:
+        """Visible screenshot planners, keyed by the model to send to thread/start.
+
+        Settings runs on another event loop and may close while a task starts.
+        Its short-lived app-server never owns the task's connection.
+        """
+        client = await self._client(shared=False)
+        try:
+            if not client.account or client.account.get("type") != "chatgpt":
+                return {}
+            models = {}
+            params: dict[str, Any] = {"includeHidden": False}
+            for _ in range(50):
+                page = await client.request("model/list", params, timeout=10)
+                for row in page["data"]:
+                    if row.get("hidden") or "image" not in row.get("inputModalities", []):
+                        continue
+                    model = row.get("model")
+                    if isinstance(model, str) and model and model != "default":
+                        name = row.get("displayName")
+                        models[model] = name if isinstance(name, str) and name else model
+                if not page.get("nextCursor"):
+                    return models
+                params["cursor"] = page["nextCursor"]
+            raise ProviderError("Codex returned too many model pages")
+        finally:
+            await client.close()
 
     async def warm(self) -> None:
         """Start the shared app-server now (no thread, no turn, nothing sent

@@ -9,6 +9,7 @@ from engine import MIC_FALLBACK, SPEECH, Config, Desktop, input_devices, keys, s
 from logs import log
 from PySide6.QtCore import QThread, Signal
 
+from freefall.audio import local_speech
 from freefall.audio.sources import resample
 from freefall.audio.stt import make_stt
 from freefall.providers._http import aclose_all
@@ -121,7 +122,7 @@ class Job(QThread):
         if self.speech == OFFLINE:
             return await self.offline(pcm, rate), OFFLINE
         try:
-            return await self.transcribe(resample(pcm, rate, 24000)), self.speech
+            return await self.transcribe(pcm, rate), self.speech
         except Exception as failed:
             if not speech_path().exists():
                 raise
@@ -150,14 +151,16 @@ class Job(QThread):
             raise ValueError(error.decode(errors="replace"))
         return output.decode("utf8")
 
-    async def transcribe(self, pcm):
+    async def transcribe(self, pcm, rate):
         if self.speech not in SPEECH:
             raise ValueError("Choose a speech provider in Settings.")
+        config = Config(stt_language=self.engine.req.language)
+        if local_speech.is_local(self.speech):
+            # The on-device recognizer resamples directly to 16 kHz.
+            return await make_stt(self.speech, config).transcribe(pcm, rate)
         with keys(self.speech):
             try:
-                return await make_stt(self.speech, Config(stt_language=self.engine.req.language)).transcribe(
-                    bytes(pcm), 24000
-                )
+                return await make_stt(self.speech, config).transcribe(bytes(resample(pcm, rate, 24000)), 24000)
             finally:
                 await aclose_all()
 

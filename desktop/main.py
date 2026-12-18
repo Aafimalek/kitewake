@@ -54,6 +54,8 @@ import voices
 from widgets import STYLE, Background, Display, Target, button, icon, kite, note, theme
 from wizard import Wizard
 
+from freefall.audio import local_speech
+
 
 APPROVE_SETTLE = 0.5  # seconds after a confirmation opens in which Yes does not count, as the Mac's approveSettle
 APPROVING = {
@@ -361,7 +363,9 @@ class Panel(QWidget):
         theme(self.prefs["theme"])
         self.speaker = None  # Settings may have changed the reply voice, so the next reply makes one
         self.planner = self.prefs["model"]
-        self.speech = SPEECH[0] if self.planner == DEMO else self.prefs["speech"]
+        self.speech = self.prefs["speech"]
+        if self.planner == DEMO and not local_speech.is_local(self.speech):
+            self.speech = SPEECH[0]
         self.decision = self.prefs["decision"]
         self.register_shortcuts()
         demo = self.planner == DEMO
@@ -608,6 +612,7 @@ class Panel(QWidget):
             screen="" if target else self.display.currentData(),
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
+            confirmations=self.prefs["confirmations"],
             insert=True,
         )
         try:
@@ -703,6 +708,7 @@ class Panel(QWidget):
             routine_only=routine,
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
+            confirmations=self.prefs["confirmations"],
         )
         try:
             if req.screen is None:
@@ -1142,6 +1148,11 @@ def main():
 
         from freefall.providers import get_provider
 
+        if getattr(sys, "frozen", False):
+            import onnx_asr  # noqa: F401
+
+            if not local_speech.runtime_available():
+                return 1
         for spec in MODELS:
             get_provider(spec, Config())
         panel.submit()

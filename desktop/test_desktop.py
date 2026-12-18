@@ -94,7 +94,8 @@ def test_failed_task_reports_failed(monkeypatch):
 
 
 @pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")
-def test_esc_twice_reports_stopped(monkeypatch):
+@pytest.mark.parametrize("through_job", [True, False])
+def test_esc_twice_reports_stopped(monkeypatch, through_job):
     from job import Job
 
     from freefall.providers.fake import FakeProvider
@@ -112,8 +113,11 @@ def test_esc_twice_reports_stopped(monkeypatch):
             asyncio.get_running_loop().create_task(job.engine.session.receive(escape))
 
     job.event.connect(received)
-    job.run()  # on this thread, so the model is still thinking when Esc arrives
-    assert job.result == "Stopped"
+    if through_job:
+        job.run()  # on this thread, so the model is still thinking when Esc arrives
+        assert job.result == "Stopped"
+    else:
+        assert asyncio.run(asyncio.wait_for(job.engine.run(), 15)) == "Stopped"
     assert "error" not in events
 
 

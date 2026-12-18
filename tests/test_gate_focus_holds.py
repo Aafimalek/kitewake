@@ -176,7 +176,7 @@ def test_holding_a_modifier_alone_runs():
 
 # ----------------------------------------------- N3: unknown focus asks
 def test_return_with_no_focus_report_and_no_table_asks(monkeypatch):
-    # Clients that send no ax_focus (the Rust ones) fail closed.
+    # Clients that send no ax_focus fail closed.
     ran, asked, _ = run(monkeypatch, [], 'press return\ndone "ok"\n')
     assert asked == ["press return (the focused element is unknown)"] and "press return" not in ran
 

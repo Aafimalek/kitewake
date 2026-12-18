@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from engine import DEMO, SPEECH, Config
 
+from freefall.audio import local_speech
 from freefall.config import _is_loopback
 
 
@@ -214,7 +215,7 @@ def recipient(spec):
     """
     vendor, _, model = spec.strip().partition(":")
     vendor = vendor.strip().lower()
-    if not vendor or vendor in OFFLINE or spec == SPEECH[0]:
+    if not vendor or vendor in OFFLINE or spec == SPEECH[0] or local_speech.is_local(spec):
         return None
     if label := SELF_HOSTED.get(vendor):
         url = Config().base_url_unchecked(vendor)

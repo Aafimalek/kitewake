@@ -83,6 +83,7 @@ impl Capture for FakeCapture {
 
 #[derive(Default)]
 pub struct FakeAccessibility {
+    pub focused_field: Rc<RefCell<Option<String>>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -91,6 +92,9 @@ pub struct FakeAccessibility {
 }
 
 impl Accessibility for FakeAccessibility {
+    fn focused_field(&self, _target: Option<TargetBinding>, _region: [f64; 4]) -> Option<String> {
+        self.focused_field.borrow().clone()
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
@@ -209,6 +213,7 @@ impl ProcessProbe for FakeProbe {
 
 /// Handles to inspect the fakes after they are boxed into `Backends`.
 pub struct FakeHandles {
+    pub focused_field: Rc<RefCell<Option<String>>>,
     pub grabs: Rc<RefCell<u32>>,
     pub luma: Rc<RefCell<Option<LumaGrid>>>,
     pub no_press: Rc<RefCell<Vec<String>>>,
@@ -244,6 +249,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     }
     let ax = FakeAccessibility::default();
     let handles = FakeHandles {
+        focused_field: ax.focused_field.clone(),
         grabs: capture.grabs.clone(),
         luma: capture.luma.clone(),
         no_press: ax.no_press.clone(),

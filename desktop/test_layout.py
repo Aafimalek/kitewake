@@ -115,6 +115,13 @@ app.processEvents()
 bar = dialog.tabs.tabBar()
 assert bar.sizeHint().width() <= dialog.tabs.width(), (bar.sizeHint().width(), dialog.tabs.width())
 assert all(bar.tabRect(i).right() <= bar.width() for i in range(bar.count()))
+
+from PySide6.QtWidgets import QLabel
+dialog.tabs.setCurrentIndex(next(i for i in range(bar.count()) if bar.tabText(i) == "Voice"))
+app.processEvents()
+privacy = next(w for w in dialog.tabs.currentWidget().findChildren(QLabel) if "Cloud dictation" in w.text())
+needed = privacy.heightForWidth(privacy.width())
+assert privacy.height() >= needed, (privacy.height(), needed)
 """
 
 

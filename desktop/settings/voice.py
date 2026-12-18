@@ -2,21 +2,41 @@
 
 import os
 import re
+import threading
 
 import voices
 from engine import LIVE, SPEECH, input_devices
-from PySide6.QtWidgets import QComboBox, QLineEdit
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QProgressBar
 from settings.form import PrefCheck, PrefCombo, Tab
-from widgets import button, note
+from widgets import Background, button, note
+
+from freefall.audio import local_speech
 
 
 class Voice(Tab):
     title = "Voice"
+    progress = Signal(int)
 
     def __init__(self, prefs, library):
         super().__init__("Speech and playback")
+        self.form.setVerticalSpacing(8)
         self.prefs = prefs
-        self.form.addRow("Hold to talk", PrefCombo(prefs, "speech", SPEECH))
+        self.speech = PrefCombo(prefs, "speech", SPEECH)
+        self.form.addRow("Hold to talk", self.speech)
+        self.description = note("")
+        self.download = button("Download", self.install, "normal")
+        self.bar = QProgressBar()
+        self.bar.hide()
+        self.progress.connect(self.bar.setValue)
+        self.cancel = None
+        row = QHBoxLayout()
+        row.addWidget(self.description, 1)
+        row.addWidget(self.bar)
+        row.addWidget(self.download)
+        self.form.addRow(row)
+        self.speech.currentTextChanged.connect(self.show_model)
+        self.show_model()
         self.form.addRow("Live voice", PrefCombo(prefs, "live", LIVE))
         devices = ["System default"]
         try:
@@ -50,12 +70,81 @@ class Voice(Tab):
         self.form.addRow(PrefCheck(prefs, "autorun", "Submit dictation as soon as I release the shortcut"))
         self.form.addRow(
             note(
-                "Windows offline uses an installed speech language. Cloud dictation sends audio to the chosen service. Local Whisper uses port 8178. Live voice detects language automatically. A cloud service that fails falls back to Windows offline. Replies are read by Windows on this PC, and nothing is sent to read them."
+                "Downloaded models and the Windows fallback keep audio on this PC.\n"
+                "Cloud dictation and Live voice send audio to the service you choose."
             )
         )
         self.form.addRow(
             button("Microphone privacy settings", lambda: os.startfile("ms-settings:privacy-microphone"), "normal")
         )
+
+    def show_model(self):
+        spec = self.speech.currentText()
+        self.download.hide()
+        if spec == SPEECH[0]:
+            spec = local_speech.DEFAULT
+        elif not local_speech.is_local(spec):
+            self.description.hide()
+            return
+        self.description.show()
+        if not local_speech.python_supported() or not local_speech.runtime_available():
+            text = "On-device models need Python 3.12 or 3.13 and the local-stt extra."
+        elif local_speech.installed(spec):
+            text = f"Ready on this PC • {spec}" if spec == self.speech.currentText() else f"Also installed • {spec}"
+        else:
+            size = sum(size for _, size, _ in local_speech.MODELS[spec].files.values())
+            text = f"{spec} • {size / 1_000_000:.0f} MB from Hugging Face"
+            self.download.show()
+        self.description.setText(text)
+
+    def install(self):
+        if self.cancel:
+            self.cancel.set()
+            self.download.setEnabled(False)
+            return
+        spec = self.speech.currentText()
+        if spec == SPEECH[0]:
+            spec = local_speech.DEFAULT
+        self.speech.setEnabled(False)
+        self.description.hide()
+        self.bar.setValue(0)
+        self.bar.show()
+        self.download.setText("Cancel download")
+        self.cancel = cancel = threading.Event()
+
+        def progress(fraction):
+            if cancel.is_set():
+                raise local_speech.LocalSpeechError("Download cancelled.")
+            try:
+                self.progress.emit(int(fraction * 100))
+            except RuntimeError as exc:  # Closing Settings or going Back deleted this page.
+                raise local_speech.LocalSpeechError("Download cancelled.") from exc
+
+        def fetch():
+            try:
+                local_speech.install(spec, progress)
+            except local_speech.LocalSpeechError as exc:
+                return str(exc)
+            except Exception:
+                return "Download failed. Try again."
+            return None
+
+        def finished(error):
+            self.cancel = None
+            self.download.setText("Download")
+            self.download.setEnabled(True)
+            self.bar.hide()
+            self.speech.setEnabled(True)
+            self.description.show()
+            if cancel.is_set():
+                self.description.setText("Download cancelled.")
+            elif error:
+                self.description.setText(error)
+            else:
+                self.speech.setCurrentText(spec)
+                self.show_model()
+
+        Background(fetch, finished, self)
 
     def play(self):
         """Read one sample line in the voice and speed chosen here, saved or not. No microphone, no network."""
@@ -68,6 +157,11 @@ class Voice(Tab):
             self.played.setText("Windows speech playback unavailable.")
 
     def validate(self):
+        if self.cancel:
+            return "Wait for the download or cancel it."
+        spec = self.speech.currentText()
+        if local_speech.is_local(spec) and local_speech.problem(spec):
+            return f"Download {spec} in Voice or choose another recognizer."
         if not re.fullmatch("[a-zA-Z]{2}|", self.language.text().strip()):
             return "Enter a two-letter language code, or leave it blank."
         return None

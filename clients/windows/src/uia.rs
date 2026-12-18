@@ -158,6 +158,30 @@ fn non_empty(s: &str) -> Option<String> {
     (!s.trim().is_empty()).then(|| s.to_string())
 }
 
+/// From the focused control through its foreground window. A dialog needs
+/// its full text for the safety gate, so leave focus unknown there.
+pub fn focused_field(path: &[UiaElement], pid: u32, region: [f64; 4]) -> Option<String> {
+    let field = path.first()?;
+    let [x, y, w, h] = field.rect.map(|n| n as f64);
+    if field.control_type != control::EDIT
+        || !field.is_enabled
+        || w <= 0.
+        || h <= 0.
+        || x < region[0]
+        || y < region[1]
+        || x + w > region[0] + region[2]
+        || y + h > region[1] + region[3]
+        || path
+            .iter()
+            .any(|e| e.process_id != pid || e.is_password || is_dialog(e))
+    {
+        return None;
+    }
+    non_empty(&field.name)
+        .or_else(|| non_empty(&field.help_text))
+        .filter(|s| s.chars().count() <= MAX_VALUE_CHARS)
+}
+
 /// `start_time` answers the start time of a pid (GetProcessTimes), so each
 /// node carries the app instance it belongs to and the core can drop nodes
 /// of any other process.
@@ -433,6 +457,47 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, field: Option<&Field>, backgr
 mod tests {
     use super::*;
     use freefall_client_core::privacy::element_table;
+
+    #[test]
+    fn focus_names_only_an_edit_inside_the_shared_display_and_a_safe_window() {
+        let field = UiaElement {
+            control_type: control::EDIT,
+            process_id: 10,
+            rect: [10, 20, 120, 30],
+            name: "Search".into(),
+            value: Some("private text".into()),
+            is_enabled: true,
+            ..Default::default()
+        };
+        let window = UiaElement {
+            control_type: control::WINDOW,
+            process_id: 10,
+            ..Default::default()
+        };
+        let region = [0., 0., 640., 480.];
+        let mut path = [field, window];
+        assert_eq!(focused_field(&path, 10, region).as_deref(), Some("Search"));
+        assert_eq!(focused_field(&path, 10, [640., 0., 640., 480.]), None);
+        assert_eq!(focused_field(&path, 11, region), None);
+        for i in 0..2 {
+            path[i].is_password = true;
+            assert_eq!(focused_field(&path, 10, region), None);
+            path[i].is_password = false;
+        }
+        path[1].is_modal = true;
+        assert_eq!(focused_field(&path, 10, region), None);
+        path[1].is_modal = false;
+        path[1].process_id = 12;
+        assert_eq!(focused_field(&path, 10, region), None);
+        path[1].process_id = 10;
+        path[0].control_type = control::BUTTON;
+        assert_eq!(focused_field(&path, 10, region), None);
+        path[0].control_type = control::EDIT;
+        path[0].name.clear();
+        assert_eq!(focused_field(&path, 10, region), None);
+        path[0].help_text = "Notes".into();
+        assert_eq!(focused_field(&path, 10, region).as_deref(), Some("Notes"));
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {

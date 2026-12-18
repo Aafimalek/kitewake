@@ -72,7 +72,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Choose a provider and model | `FreefallApp/SettingsView.swift:174` | `desktop/widgets.py:315` | ported | `desktop/test_features.py::test_setup_scope_and_theme` |
 | Save and remove API keys | `FreefallApp/SettingsView.swift:213` | `desktop/widgets.py:322`, `desktop/widgets.py:465` | windows-equivalent: Windows Credential Manager instead of the login Keychain | `desktop/test_windows_services.py::test_credential_round_trip` (opt-in) |
 | Keys reach the brain only while it runs | `FreefallApp/SettingsView.swift:235` | `desktop/engine.py:77`, `desktop/engine.py:307` | ported | `desktop/test_desktop.py::test_keys_only_during_run` |
-| ChatGPT plan without an API key | `FreefallApp/ChatGPTPlanOption.swift:285` | `desktop/engine.py:327`, `desktop/widgets.py:319` | windows-equivalent: uses the Microsoft Store Codex package, never a CLI path | `desktop/test_features.py::test_store_discovery_ignores_path` |
+| ChatGPT plan without an API key | `FreefallApp/ChatGPTPlanOption.swift:285` | `desktop/settings/models.py:156`, `desktop/choice.py:41` | windows-equivalent: Microsoft Store Codex lists the signed-in account's vision models and offers its default | `desktop/test_features.py::test_store_discovery_ignores_path`, `desktop/test_first_model.py::test_only_chatgpt_offers_the_models_from_codex_and_saves_the_selected_planner` |
 | Pick a working first model at launch | `FreefallApp/AppState+FirstModel.swift:21` | `desktop/main.py:481`, `desktop/choice.py:55` | ported | `desktop/test_first_model.py::test_a_fresh_install_starts_on_the_first_planner_that_works`, `desktop/test_first_model.py::test_a_planner_picked_at_an_earlier_launch_stays_until_the_checks_answer`, `desktop/test_first_model.py::test_a_planner_the_user_chose_is_never_replaced` |
 | Offer one click to a working model when the Demo model or a missing key is selected | `FreefallApp/PopoverView.swift:113`, `FreefallApp/ChatGPTPlanOption.swift:38` | `desktop/choice.py:75`, `desktop/main.py:460` | ported | `desktop/test_first_model.py::test_the_demo_model_offers_the_chatgpt_plan`, `desktop/test_first_model.py::test_a_missing_key_offers_a_provider_whose_key_is_saved`, `desktop/test_first_model.py::test_with_nothing_ready_the_offer_opens_settings_on_models` |
 | Brain URL, auto-start and remote brains | `FreefallApp/SettingsView.swift:156` | none | divergent: `README.md:56` says the build embeds the brain and does not connect to remote brains | none |
@@ -90,7 +90,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Choose the spoken language | `FreefallApp/SettingsView.swift:383` | `desktop/widgets.py:351` | ported | none |
 | Cloud speech to text | `FreefallApp/SpeechModel.swift:123` | `desktop/engine.py:30` | ported | `desktop/test_windows_services.py::test_dictation_uses_default_device_rate` |
 | Speech to text on a local Whisper server | `FreefallApp/SettingsView.swift:371` | `desktop/engine.py:33` | ported | none |
-| On-device speech models downloaded in the app | `FreefallCore/Protocol.swift:161`, `FreefallApp/OnboardingVoiceStep.swift:128` | `desktop/main.py:104` | windows-equivalent: Windows offline dictation uses an installed Windows speech recognizer | `desktop/test_windows_services.py::test_windows_dictation_from_memory` (opt-in) |
+| On-device speech models downloaded in the app | `FreefallCore/Protocol.swift:161`, `FreefallApp/OnboardingVoiceStep.swift:128` | `desktop/settings/voice.py:100`, `desktop/wizard.py:195`, `desktop/job.py:154` | ported | `desktop/test_voice.py::test_first_run_downloads_parakeet_with_progress_before_using_it`, `desktop/test_voice.py::test_a_local_model_hears_the_original_audio_without_a_service` |
 | Fall back to the system recognizer when speech to text fails | `FreefallClient/OnDeviceSpeech.swift:5` | `desktop/job.py:109`, `desktop/job.py:124`, `desktop/engine.py:110` | windows-equivalent: a speech service that fails is retried once with Windows' own recognizer when its helper is installed, the activity log names which produced the text, and the chosen service's error stands when the retry fails too | `desktop/test_voice.py::test_a_speech_service_that_fails_falls_back_to_windows_offline`, `desktop/test_voice.py::test_the_chosen_services_problem_stands_when_windows_offline_cannot_help`, `desktop/test_voice.py::test_nothing_falls_back_when_windows_offline_is_not_installed` |
 | Warn when no microphone audio arrives, then stop | `FreefallApp/AppState.swift:438`, `FreefallApp/AppState.swift:1262` | `desktop/job.py:18`, `desktop/job.py:87` | windows-equivalent: hold to talk warns in the activity log after `SILENT_WARNING` seconds of zero frames and stops after `SILENT_STOP` instead of waiting for the release, keeping what it heard before the silence. Live is not watched | `desktop/test_voice.py::test_no_audio_warns_and_then_stops_the_recording`, `desktop/test_voice.py::test_a_microphone_that_goes_quiet_keeps_what_it_heard` |
 | Speak replies with an on-device voice | `FreefallApp/SettingsView.swift:394` | `desktop/main.py:460`, `desktop/widgets.py:354` | windows-equivalent: Windows SAPI reads replies aloud | none |
@@ -154,7 +154,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Esc twice stops everything | `FreefallCore/Safety.swift:24` | `clients/windows/src/hooks.rs:4` | ported | none |
 | Your own mouse or keyboard input takes over from Drive | `FreefallClient/InputTap.swift:6` | `clients/windows/src/hooks.rs:5` | ported | none |
 | Ask before sending, deleting, paying or entering a password | `FreefallClient/UI/BuddyViews.swift:197` | `desktop/main.py:726` | windows-equivalent: a modal Yes or No dialog that defaults to No and refuses after 59 s | `desktop/test_desktop.py::test_no_silent_approval` |
-| Turn those confirmations off | `FreefallApp/SettingsView.swift:126` | none | divergent: `CONTRIBUTING.md:47` rules out bypassing the safety gate | none |
+| Turn those confirmations off | `FreefallApp/SettingsView.swift:126` | `desktop/settings/safety.py:36`, `desktop/engine.py:278`, `src/freefall/safety/gate.py:2035` | ported: the owner sets the gate's confirmation policy. Denials still apply and quit and close shortcuts still ask | `desktop/test_control.py::test_safety_can_skip_risky_prompts_but_still_asks_before_closing`, `desktop/test_confirm.py::test_input_the_worker_posted_never_approves` |
 | Confirmation countdown length and pointer tolerance | `FreefallApp/SettingsView.swift:132`, `FreefallApp/SettingsView.swift:146` | `desktop/settings/safety.py:19`, `desktop/main.py:723`, `clients/windows/src/bin/freefall-worker.rs:153` | ported | `desktop/test_control.py::test_a_confirmation_counts_down_and_refuses_when_time_runs_out`, `desktop/test_control.py::test_the_safety_tab_reaches_the_worker`, `desktop/test_control.py::test_a_target_named_like_a_flag_stays_a_target` |
 | Keep password fields out of frames | `FreefallClient/SecureFieldMask.swift:7` | `clients/windows/src/win/capture.rs:344`, `clients/windows/src/uia.rs:106` | ported | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
 
@@ -168,11 +168,11 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 61 |
-| windows-equivalent | 23 |
+| ported | 63 |
+| windows-equivalent | 22 |
 | planned | 0 |
 | macos-only | 1 |
-| divergent | 5 |
+| divergent | 4 |
 | windows-only | 11 |
 
 No row is planned. Every Mac feature is ported, has a Windows equivalent, or is recorded as macOS-only or divergent with the reason.

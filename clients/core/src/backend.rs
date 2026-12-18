@@ -51,6 +51,11 @@ pub enum AxAction {
 pub const NO_PRESS_ACTION: &str = "bad_command: element has no press action";
 
 pub trait Accessibility {
+    /// Name of the focused edit field inside the shared region. Never its value.
+    fn focused_field(&self, _target: Option<TargetBinding>, _region: [f64; 4]) -> Option<String> {
+        None
+    }
+
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
     /// Windows: UI Automation. Linux: AT-SPI.

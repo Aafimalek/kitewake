@@ -10,6 +10,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from freefall.audio import local_speech
 from freefall.config import DEFAULT_KEY_ENVS, Config
 from freefall.providers._http import aclose_all
 from freefall.redact import redact
@@ -33,6 +34,7 @@ SPEECH = [
     "whisper-local:whisper-1",
     "openai:gpt-4o-mini-transcribe",
     "gemini:gemini-3.1-flash-lite",
+    *local_speech.MODELS,
 ]
 LIVE = ["gemini-live:gemini-live-1", "openai-realtime:gpt-realtime"]
 VENDORS = {"chatgpt", "openai", "openrouter", "anthropic", "gemini", "ollama", "lmstudio", "vllm", "deepseek", "vercel"}
@@ -136,6 +138,7 @@ class Request:
     speed: str = "normal"  # the worker's --speed
     pointer: str = "standard"  # the worker's --pointer
     insert: bool = False  # type text, a reply Kitewake gave, into the focused field (Session.insert_answer)
+    confirmations: bool = True
 
     def validate(self):
         if len(self.memory) > 2000 or self.screen and self.target:
@@ -272,6 +275,7 @@ class Desktop:
                 if self.req.drawing:
                     data["capabilities"].extend(["draw", "desktop.draw"])
                 self.approved.set()
+                data["confirmations"] = self.req.confirmations
                 await self.session.create(data)
                 self.session.memory = self.req.memory.strip()
                 self.session.routines = routines.catalog({"routines": list(self.req.routines)})
@@ -458,7 +462,7 @@ class Desktop:
                     reason = (await p.stderr.read()).decode(errors="replace").strip()
                     if reason:
                         raise RuntimeError(reason[:400]) from None
-            if self.job and self.finished.is_set():
+            if self.job and self.finished.is_set() and not self.job.cancelled():
                 await self.job
             return self.result
         finally:

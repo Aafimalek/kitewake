@@ -103,6 +103,7 @@ def credentials(request, monkeypatch):
         if name.startswith("FREEFALL_") and (name.endswith("_BASE_URL") or name.startswith("FREEFALL_ALLOW_CLEAR")):
             monkeypatch.delenv(name)
     monkeypatch.setattr(choice, "chatgpt_signed_in", lambda: False)
+    monkeypatch.setattr(choice, "chatgpt_models", lambda: {})
     monkeypatch.setattr(choice, "ollama_models", lambda: [])
     monkeypatch.setattr(accounts, "installed", lambda env=None: [])  # no Claude Code or Antigravity CLI
     monkeypatch.setattr(keycheck, "status_of", lambda url, headers: None)
