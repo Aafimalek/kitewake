@@ -114,6 +114,16 @@ def record(job):
     return events
 
 
+def test_only_the_selected_local_model_starts_loading_while_i_speak(monkeypatch, tmp_path):
+    transcribers(monkeypatch, tmp_path, "hello", "hello")
+    started = []
+    monkeypatch.setattr(local_speech, "preload", lambda spec: started.append((spec, job.release.is_set())))
+    for spec in (CLOUD, OFFLINE, "parakeet:v3"):
+        job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech=spec)
+        record(job)
+    assert started == [("parakeet:v3", False)]
+
+
 @pytest.mark.parametrize("spec", local_speech.MODELS)
 def test_a_local_model_hears_the_original_audio_without_a_service(monkeypatch, spec):
     import onboarding

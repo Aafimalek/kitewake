@@ -1,6 +1,7 @@
 """Instant commands: a small English grammar matched before any model call.
 
     open <app or folder>       -> open "<name>"
+    switch to <app> | focus <app> -> open "@switch <name>" (Windows only)
     scroll up|down [N]         -> scroll X Y 0 DY   (N notches of 3 lines, default 3)
     scroll down a [full] page | page down | scroll up 2 pages | half a page
                                -> scroll X Y 0 DY   (a page is 85% of the frame height)
@@ -190,7 +191,7 @@ def _quoted(s: str) -> str | None:
 def _brave_address(rest: str) -> str | None:
     site = re.fullmatch(
         r"brave(?:\s+browser)?[.,]?\s+(?:(?:and(?:\s+then)?|then)\s+)?"
-        r"(?:open|go\s+to|visit|navigate\s+to)\s+(.+)",
+        r"(?:open(?=youtube\b)|(?:open|go\s+to|visit|navigate\s+to)\s+)(.+)",
         rest,
         re.I,
     ) or re.fullmatch(r"(.*\S)\s+in\s+brave(?:\s+browser)?[.!]?", rest, re.I)
@@ -226,6 +227,15 @@ def match(
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
     request = _POLITE.sub("", text.strip())
+    if resolve_platform(platform) == "windows":
+        request = re.sub(r"^(?:hey\s+)?kitewake[,\s]+", "", request, flags=re.I)
+        if dictated := re.fullmatch(r"dictate[.,:]?\s+(.+)", request, re.I):
+            body = dictated[1]
+            if body.isprintable() and len(body) <= MAX_TYPE_CHARS:
+                return Intent("type", text=body)
+            return None
+        # Local recognizers can join both commands in “OpenBrave. OpenYoutube.com”.
+        request = re.sub(r"^open(?=brave\b)", "open ", request, flags=re.I)
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
     if match_open := re.fullmatch(r"open\s+(.+)", request, re.I):
@@ -297,10 +307,17 @@ def match(
             return None
         return Intent("type", text=body)
 
-    if verb == "open" and rest:
+    switch = verb in {"switch", "focus"} and resolve_platform(platform) == "windows"
+    if switch and verb == "switch":
+        to = re.fullmatch(r"to\s+(.+)", rest, re.I)
+        if not to:
+            return None
+        rest = to[1]
+    if (verb == "open" or switch) and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
-        name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
+        if not switch:
+            name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
         if (
             not name
             or len(name) > MAX_OPEN_CHARS
@@ -311,6 +328,15 @@ def match(
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
+        if switch:
+            if (
+                not name[0].isalnum()
+                or "/" in name
+                or instant_link(name)
+                or re.search(r"\b(tab|window|mode|field|bar|button|folder|desktop|next|previous)\b", name, re.I)
+            ):
+                return None
+            return Intent("open", text="@switch " + name)
         return Intent("open", text=name)
 
     m = _SCROLL.match(low)

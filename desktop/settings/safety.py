@@ -30,7 +30,7 @@ class Safety(Tab):
         self.form.addRow("Task access", access)
         self.form.addRow(
             note(
-                "Skip “Allow this task?” for local Open commands or for all tasks. All tasks can share the selected "
+                "Skip “Allow this task?” for local Open and Switch commands or for all tasks. All tasks can share the selected "
                 "screen or app and notes with your providers and use the selected mode without asking again. "
                 "Live voice always asks."
             )

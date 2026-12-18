@@ -7,6 +7,8 @@ the brain fences it as untrusted data (freefall.server.session.memory_hint).
 
 import time
 
+from freefall import instant
+
 MAX_TASKS = 12
 MAX_PREFERENCES = 12
 MAX_ENTRY_CHARS = 200
@@ -58,6 +60,8 @@ def add(entries, text, now, limit):
 
 def record(contents, task, now=None):
     """Remember a task the user asked for, and the preference it states, if any."""
+    if (intent := instant.match(task, platform="windows")) and intent.kind == "type":
+        return  # Literal text belongs in the focused field, not a later planner request.
     now = time.time() if now is None else now
     if not (text := clean(task)):
         return

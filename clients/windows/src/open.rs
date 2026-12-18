@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use freefall_client_core::backend::Opened;
 
+use crate::winlist::{self, RawWindow};
+
 /// The brain's wording (`freefall/open_links.py`).
 pub const REFUSED: &str = "open_scheme_refused: use an HTTP or HTTPS link or a mailto draft";
 pub const INVALID: &str = "open_invalid_url: check the address and encode spaces as %20";
@@ -26,6 +28,8 @@ pub enum OpenTarget {
     Link(String),
     /// A checked web link to open in Brave instead of the default browser.
     Brave(String),
+    /// Activate a running app only. Never fall back to launching a program.
+    Switch(String),
     /// An existing folder.
     Folder(PathBuf),
     /// A Start menu app: its display name and its AppsFolder parsing name.
@@ -36,7 +40,7 @@ impl OpenTarget {
     /// What the session reports: the kind, and an app's display name.
     pub fn opened(self) -> Opened {
         match self {
-            OpenTarget::App { display, .. } => Opened::App(display),
+            OpenTarget::App { display, .. } | OpenTarget::Switch(display) => Opened::App(display),
             OpenTarget::Folder(_) => Opened::Folder,
             OpenTarget::Link(url) if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) => Opened::Draft,
             OpenTarget::Link(_) | OpenTarget::Brave(_) => Opened::Url,
@@ -119,6 +123,18 @@ pub trait OpenEnv {
 
 pub fn resolve(name: &str, env: &impl OpenEnv) -> Result<OpenTarget, String> {
     let name = name.trim();
+    if let Some((prefix, app)) = name.split_at_checked("@switch".len())
+        && prefix.eq_ignore_ascii_case("@switch")
+    {
+        let Some(app) = app.strip_prefix(' ').map(str::trim) else {
+            return Err("switch_invalid: name a running app".into());
+        };
+        if !app.starts_with(char::is_alphanumeric) || !app.chars().all(|c| c.is_alphanumeric() || " ._+-&'".contains(c))
+        {
+            return Err("switch_invalid: name a running app".into());
+        }
+        return Ok(OpenTarget::Switch(app.into()));
+    }
     if is_path(name) {
         return folder_path(name, env)
             .filter(|p| env.is_dir(p))
@@ -359,6 +375,52 @@ fn app(name: &str, apps: Vec<(String, String)>) -> Result<OpenTarget, String> {
     tier(&|w| w.starts_with(&want))?.ok_or_else(|| NOT_FOUND.into())
 }
 
+/// Match an executable, never arbitrary text in a document or browser title.
+pub fn switch_window(
+    name: &str,
+    windows: &[RawWindow],
+    image: &dyn Fn(u32) -> Option<String>,
+) -> Result<(isize, u32), String> {
+    let name = words(name).join(" ");
+    let exe = match name.as_str() {
+        "word" | "microsoft word" => "winword",
+        "microsoft excel" => "excel",
+        "powerpoint" | "power point" | "microsoft powerpoint" => "powerpnt",
+        "microsoft outlook" => "outlook",
+        "teams" | "microsoft teams" => "ms-teams",
+        "edge" | "microsoft edge" => "msedge",
+        "google chrome" => "chrome",
+        "brave browser" => "brave",
+        "mozilla firefox" => "firefox",
+        "visual studio code" | "vs code" => "code",
+        "file explorer" => "explorer",
+        "calculator" | "calc" => "calculatorapp",
+        "paint" => "mspaint",
+        "windows terminal" => "windowsterminal",
+        _ => &name,
+    };
+    let mut found = None;
+    for w in windows {
+        if !w.visible || w.cloaked || w.tool || (!w.iconic && !w.on_screen()) || winlist::is_shell_window(&w.class) {
+            continue;
+        }
+        let pid = winlist::owner(w).0;
+        let Some(path) = image(pid) else { continue };
+        if !winlist::exe_matches(&path, exe)
+            || winlist::is_frame_host_image(&path)
+            || winlist::exe_matches(&path, "Kitewake")
+            || winlist::exe_matches(&path, "KitewakeWorker")
+        {
+            continue;
+        }
+        if found.is_some() {
+            return Err("switch_ambiguous: multiple windows match. Choose one with Alt+Tab.".into());
+        }
+        found = Some((w.hwnd, pid));
+    }
+    found.ok_or_else(|| "switch_not_found: no matching window. Open the app first.".into())
+}
+
 fn words(name: &str) -> Vec<String> {
     name.to_lowercase().split_whitespace().map(str::to_owned).collect()
 }
@@ -466,6 +528,75 @@ mod tests {
         "mailto:a@example.com?subject=Hi%20there&body=x",
         "mailto:a@example.com?Subject=",
     ];
+
+    #[test]
+    fn switching_never_launches_a_link_folder_or_start_menu_app() {
+        assert_eq!(open("@switch Notepad"), Ok(OpenTarget::Switch("Notepad".into())));
+        assert_eq!(open("@SWITCH Notepad"), Ok(OpenTarget::Switch("Notepad".into())));
+        for name in [
+            "@switch",
+            "@switch https://example.com",
+            "@switch --extra",
+            "@switch C:/music",
+        ] {
+            let listed = [(name, "ignored")];
+            assert!(resolve(name, &Fake::new(&listed)).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn switching_matches_only_one_normal_window_of_the_named_process() {
+        let window = RawWindow {
+            hwnd: 42,
+            pid: 7,
+            visible: true,
+            bounds: [1, 2, 300, 400],
+            ..Default::default()
+        };
+        let hidden = RawWindow {
+            visible: false,
+            ..window.clone()
+        };
+        let tool = RawWindow {
+            tool: true,
+            ..window.clone()
+        };
+        let cloaked = RawWindow {
+            cloaked: true,
+            ..window.clone()
+        };
+        let other = RawWindow {
+            hwnd: 43,
+            iconic: true,
+            ..window.clone()
+        };
+        let image = |_| Some("C:/App/WINWORD.EXE".to_string());
+        assert_eq!(
+            switch_window("Microsoft Word", &[hidden, tool, cloaked, other.clone()], &image),
+            Ok((43, 7))
+        );
+        assert!(
+            switch_window("Word", &[window.clone(), other], &image)
+                .unwrap_err()
+                .contains("multiple")
+        );
+        let one = &[window];
+        for (name, exe) in [
+            ("Edge", "msedge"),
+            ("Brave", "brave"),
+            ("PowerPoint", "powerpnt"),
+            ("Microsoft Teams", "ms-teams"),
+            ("VS Code", "Code"),
+            ("My App", "My App"),
+        ] {
+            assert_eq!(
+                switch_window(name, one, &|_| Some(format!("C:/App/{exe}.exe"))),
+                Ok((42, 7))
+            );
+        }
+        assert!(switch_window("Word", one, &|_| Some("C:/App/WordPad.exe".into())).is_err());
+        assert!(switch_window("Kitewake.exe", one, &|_| Some("C:/App/Kitewake.exe".into())).is_err());
+    }
 
     #[test]
     fn brave_keeps_one_web_address_and_refuses_options_or_other_schemes() {

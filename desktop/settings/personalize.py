@@ -24,8 +24,8 @@ class Personalize(Tab):
         self.form.addRow("Also stop with", stop)
         self.form.addRow(
             note(
-                "Esc twice always stops everything and cannot be changed. Shortcuts Windows already uses, such as "
-                "Alt + Tab or Ctrl + C, are refused."
+                "To stay in your app, turn on automatic submission in Voice. Esc twice stops a task. "
+                "Windows keeps shortcuts such as Alt + Tab and Ctrl + C."
             )
         )
         self.form.addRow(PrefCheck(prefs, "drive", "Allow Drive"))
