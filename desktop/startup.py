@@ -3,6 +3,7 @@
 Only the installed or portable app can do this. A development run has no single command to start it.
 """
 
+import contextlib
 import sys
 import winreg
 
@@ -39,7 +40,5 @@ def enable(on):
 def refresh():
     """Point an existing entry at this copy, so a moved portable folder still opens at sign-in."""
     if enabled() and command():
-        try:
+        with contextlib.suppress(OSError):  # a refused write keeps the old entry, which Settings still shows
             enable(True)
-        except OSError:
-            pass

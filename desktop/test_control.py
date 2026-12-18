@@ -159,11 +159,11 @@ def test_sign_in_needs_the_installed_app(sign_in):
 
 def test_the_installed_app_opens_at_sign_in_in_the_tray(app, panel, monkeypatch, sign_in):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", r"C:\Users\me\AppData\Local\Kitewake\Kitewake.exe")
+    monkeypatch.setattr(sys, "executable", r"D:\Apps\Kitewake\Kitewake.exe")
     settings(app, panel, lambda dialog: field(dialog, "Open Kitewake in the tray when I sign in to Windows").click())
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sign_in) as key:
         value = winreg.QueryValueEx(key, "Kitewake")[0]
-    assert value == r'"C:\Users\me\AppData\Local\Kitewake\Kitewake.exe" --tray'
+    assert value == r'"D:\Apps\Kitewake\Kitewake.exe" --tray'
     monkeypatch.setattr(sys, "executable", r"D:\Portable\Kitewake\Kitewake.exe")
     startup.refresh()  # a moved portable copy, launched once, opens at sign-in from where it is now
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sign_in) as key:
