@@ -367,6 +367,8 @@ class Model:
 
 
 _model: Model | None = None
+_loader: threading.Thread | None = None
+_loader_lock = threading.Lock()  # never wait on inference when scheduling a warm-up
 _lock = threading.Lock()  # one load, and one utterance at a time
 
 
@@ -383,8 +385,21 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
 
 def preload(spec: str) -> None:
     """Load the model in the background, so the first request does not wait."""
-    if problem(spec) is None:
-        threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
+    global _loader
+
+    def load():
+        try:
+            _run(spec, None)
+        except Exception:
+            # Recording retries through the usual error reporting and Windows fallback.
+            pass
+
+    with _loader_lock:
+        current = _model
+        if (current is not None and current.spec == spec) or (_loader and _loader.is_alive()):
+            return
+        _loader = threading.Thread(target=load, name="speech-model", daemon=True)
+        _loader.start()
 
 
 class LocalTranscription:

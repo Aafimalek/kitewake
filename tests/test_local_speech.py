@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import subprocess
+import threading
 import tomllib
 from pathlib import Path
 
@@ -18,6 +19,50 @@ from freefall.cli import main
 from freefall.config import Config
 
 SPEC = "whisper:small"
+
+
+def test_loading_a_voice_checks_its_files_off_the_caller_and_reuses_the_model(monkeypatch):
+    checked, loaded = [], []
+
+    class Model:
+        def __init__(self, spec):
+            self.spec = spec
+            loaded.append(spec)
+
+        def transcribe(self, pcm, rate, language):
+            return "open calculator"
+
+    monkeypatch.setattr(local_speech, "Model", Model)
+    monkeypatch.setattr(local_speech, "_model", None)
+    monkeypatch.setattr(local_speech, "problem", lambda spec: checked.append(threading.current_thread()))
+    local_speech.preload(SPEC)
+    local_speech._loader.join(5)
+    local_speech.preload(SPEC)
+    assert local_speech._run(SPEC, b"sample") == "open calculator"
+    assert loaded == [SPEC]
+    assert len(checked) == 1 and checked[0] is not threading.current_thread()
+
+
+def test_a_failed_background_load_is_retried_when_speech_arrives(monkeypatch):
+    attempts = []
+
+    class Model:
+        def __init__(self, spec):
+            attempts.append(spec)
+            if len(attempts) == 1:
+                raise RuntimeError("model could not load")
+            self.spec = spec
+
+        def transcribe(self, pcm, rate, language):
+            return "open calculator"
+
+    monkeypatch.setattr(local_speech, "Model", Model)
+    monkeypatch.setattr(local_speech, "_model", None)
+    monkeypatch.setattr(local_speech, "problem", lambda spec: None)
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: thread.run())
+    local_speech.preload(SPEC)
+    assert local_speech._run(SPEC, b"sample") == "open calculator"
+    assert attempts == [SPEC, SPEC]
 
 
 @pytest.fixture

@@ -54,8 +54,8 @@ MAX_LINES_PER_CALL = 24
 MAX_LINE_CHARS = 2000
 
 TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's Mac. Each string is one command in the "
-    'Freefall grammar from your instructions (for example: press cmd+t, click 412 230, type "hello", '
+    "Hand Freefall the next command lines to run on the user's computer. Each string is one command in the "
+    'Freefall grammar from your instructions (for example: press return, click 412 230, type "hello", '
     'done "summary"). Freefall checks every line with its safety gate before anything happens.'
 )
 TOOL_SPEC: dict[str, Any] = {
@@ -639,15 +639,17 @@ class CodexClient:
         rid = self._next
         fut = asyncio.get_running_loop().create_future()
         self._pending[rid] = fut
-        await self.t.send({"method": method, "id": rid, "params": params})
         try:
             # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
             # cancel that lands as the reply arrives (see stream()).
             async with asyncio.timeout(timeout):
+                await self.t.send({"method": method, "id": rid, "params": params})
                 msg = await fut
         except TimeoutError as exc:
-            self._pending.pop(rid, None)
             raise ProviderError(f"the Codex CLI did not answer {method} in {timeout:.0f} s") from exc
+        finally:
+            if self._pending.pop(rid, None) is not None:
+                fut.cancel()
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
             raise ProviderError(codex_error(f"Codex {method} failed", err, None))
@@ -718,6 +720,23 @@ async def _start_client(
     except BaseException:
         await client.close()
         raise
+
+
+async def recheck() -> None:
+    """Revalidate a warm desktop process before a new task can send anything."""
+    for key, client in list(_CLIENTS.items()):
+        if client.loop is not asyncio.get_running_loop():
+            continue
+        try:
+            reply = await client.request("account/read", {}, timeout=3)
+            if isinstance(reply, dict) and client.account and reply.get("account") == client.account:
+                async with asyncio.timeout(3):
+                    await verify_no_mcp(client, disabled_mcp_servers(list(key)))
+                continue
+        except (ProviderError, TimeoutError):
+            pass  # A fresh start repeats all checks and reports any error.
+        del _CLIENTS[key]
+        await client.close()
 
 
 async def close_all() -> None:

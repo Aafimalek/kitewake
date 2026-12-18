@@ -384,6 +384,8 @@ class Panel(QWidget):
         self.speech = self.prefs["speech"]
         if self.planner == DEMO and not local_speech.is_local(self.speech):
             self.speech = SPEECH[0]
+        if not self.testing and self.prefs["hotkey"] and local_speech.is_local(self.speech):
+            local_speech.preload(self.speech)
         self.decision = self.prefs["decision"]
         self.register_shortcuts()
         demo = self.planner == DEMO
@@ -1183,6 +1185,7 @@ def main():
         return 0
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Kitewake.Desktop")
     app = QApplication(sys.argv[:1])
+    app.aboutToQuit.connect(Job.shutdown)
     app.setApplicationName("Kitewake")
     app.setApplicationVersion(VERSION)
     app.setQuitOnLastWindowClosed(False)

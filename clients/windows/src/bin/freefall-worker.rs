@@ -2,9 +2,10 @@
 //! Stdout carries a type byte, little-endian length and JSON or binary payload.
 //! Closing stdin stops the session even if the UI dies during a model call.
 use freefall_client_core::plan::Speed;
-use freefall_client_core::safety::PointerTolerance;
+use freefall_client_core::protocol::{CommandResult, Mode};
+use freefall_client_core::safety::{Decision, PointerTolerance};
 use freefall_client_core::transport::{Incoming, Transport};
-use freefall_client_core::{Client, ClientConfig, fakes, protocol::Mode, session::UserMonitor};
+use freefall_client_core::{Client, ClientConfig, fakes, session::UserMonitor};
 use std::io::{self, BufRead, Write};
 use std::sync::{
     Arc,
@@ -192,6 +193,49 @@ fn options(args: Vec<String>) -> Result<(Vec<String>, PointerTolerance, Speed), 
     Ok((positional, pointer.unwrap_or_default(), speed.unwrap_or_default()))
 }
 
+const POLL: Duration = Duration::from_millis(40);
+
+struct FrameSchedule {
+    regular: Instant,
+    next: Instant,
+    expedited: bool,
+}
+
+impl FrameSchedule {
+    fn new(now: Instant) -> Self {
+        Self {
+            regular: now,
+            next: now,
+            expedited: false,
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        now >= self.next
+    }
+
+    fn captured(&mut self, now: Instant) {
+        // Keep the regular deadline for apps that paint too late for the early frame.
+        if now >= self.regular {
+            self.regular = now + Duration::from_millis(350);
+            self.expedited = false;
+        }
+        self.next = self.regular;
+    }
+
+    fn after_pump(&mut self, at: Instant, results: &[CommandResult]) {
+        // Give the app one poll to paint. At most one extra frame per interval.
+        let acted = |r: &CommandResult| {
+            let via = r.observed.as_ref().and_then(|v| v["via"].as_str());
+            r.ok && !matches!(via, None | Some("noop" | "dry-run"))
+        };
+        if !self.expedited && at + POLL * 2 < self.regular && results.iter().any(acted) {
+            self.next = at + POLL;
+            self.expedited = true;
+        }
+    }
+}
+
 fn run() -> Result<(), String> {
     let (args, pointer, speed) = options(std::env::args().skip(1).collect())?;
     let [mode, target, model, screen @ ..] = args.as_slice() else {
@@ -225,19 +269,25 @@ fn run() -> Result<(), String> {
     let mut client = Client::new(cfg, Pipe(rx), backends);
     client.set_user_monitor(monitor);
     client.start(Duration::from_secs(10))?;
-    let mut frame = None;
+    let mut frames = FrameSchedule::new(Instant::now());
     while !closed.load(Ordering::Acquire) {
-        client.poll_user()?;
+        if client.poll_user()? != Decision::Ignore {
+            frames.next = frames.regular;
+        }
         if client.stopped() {
             break;
         }
-        if frame.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(350)) {
+        if frames.due(Instant::now()) {
             if !client.capture_once()? {
                 return Err("Capture stopped. Check that the selected app is still visible.".into());
             }
-            frame = Some(Instant::now());
+            frames.captured(Instant::now());
         }
-        client.pump(Duration::from_millis(40))?;
+        let before = client.results.len();
+        client.pump(POLL)?;
+        if client.results.len() > before {
+            frames.after_pump(Instant::now(), &client.results[before..]);
+        }
     }
     Ok(()) // Client::drop releases held keys and buttons on every exit.
 }
@@ -252,6 +302,58 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_posted_input_gets_one_extra_frame_before_the_regular_capture() {
+        use freefall_client_core::privacy::{CaptureScope, TargetBinding};
+        use freefall_client_core::transport::mem_pair;
+
+        for mode in [Mode::Drive, Mode::Background, Mode::DryRun, Mode::Guide] {
+            let (worker, mut brain) = mem_pair();
+            let binding = TargetBinding { pid: 42, start_time: 1 };
+            let (backends, fake) = fakes::backends(Some(binding));
+            let mut cfg = ClientConfig::new("test");
+            cfg.mode = mode;
+            cfg.drive_consent = mode == Mode::Drive;
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding,
+                name: "Fixture".into(),
+            };
+            let mut client = Client::new(cfg, worker, backends);
+            let start = Instant::now();
+            let mut frames = FrameSchedule::new(start);
+            assert!(frames.due(start));
+            assert!(client.capture_once().unwrap());
+            frames.captured(start);
+            brain
+                .send_text(
+                    r#"{"type":"computer.commands","data":{"cmds":[
+            {"cmd_id":"stale","line":"click 80 60","frame_seq":99},
+            {"cmd_id":"wait","line":"wait 0"},
+            {"cmd_id":"1","line":"click 80 60","frame_seq":1},
+            {"cmd_id":"2","line":"press tab","frame_seq":1}
+        ]}}"#
+                        .into(),
+                )
+                .unwrap();
+            client.pump(Duration::ZERO).unwrap();
+            assert_eq!(client.results.len(), 4);
+            assert!(!client.results[0].ok && client.results[1].ok);
+            frames.after_pump(start, &client.results[..2]);
+            let acted = start + Duration::from_millis(100);
+            frames.after_pump(acted, &client.results[2..3]);
+            assert!(!frames.due(acted));
+            assert_eq!(fake.posted.borrow().is_empty(), mode.posts_nothing());
+            assert_eq!(frames.due(acted + POLL), !mode.posts_nothing());
+            if !mode.posts_nothing() {
+                frames.captured(acted + POLL);
+            }
+            frames.after_pump(acted + POLL * 2, &client.results[3..]);
+            assert!(!frames.due(acted + POLL * 3));
+            assert!(frames.due(start + Duration::from_millis(350)));
+        }
+    }
 
     #[test]
     fn only_a_matching_saved_grant_can_replace_the_task_dialog() {
