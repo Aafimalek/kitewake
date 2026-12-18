@@ -28,7 +28,7 @@ class Job(QThread):
         try:
             asyncio.run(self.work())
         except asyncio.CancelledError:
-            pass
+            return  # Stop cancelled the task: the result stays "Stopped"
         except Exception as exc:
             self.result = "Failed"
             self.event.emit("error", {"message": error_text(exc)})

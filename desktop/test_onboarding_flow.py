@@ -1,12 +1,9 @@
 """The first-run flow, who receives data and the consent. Ported from app/Tests/FreefallCoreTests/OnboardingFlowTests.swift."""
 
 import dataclasses
-import itertools
-
 import pytest
 from engine import DEMO
 from onboarding import (
-    SWITCHES,
     TABS,
     Consent,
     Facts,
@@ -14,7 +11,6 @@ from onboarding import (
     Step,
     disclosure,
     listed,
-    microphone_allowed,
     new_line,
     recipient,
     recipients,
@@ -282,13 +278,3 @@ def test_the_consent_survives_a_relaunch(tmp_path):
     store.sync()
     again = Prefs(QSettings(str(tmp_path / "prefs.ini"), QSettings.IniFormat))
     assert Consent.load(again["consent"]).covers(["OpenRouter (Anthropic model)", "OpenAI"])
-
-
-@pytest.mark.parametrize("values", list(itertools.product([None, "Allow", "Deny"], repeat=len(SWITCHES))))
-def test_the_microphone_is_allowed_unless_a_switch_is_off(values):
-    switches = dict(zip(SWITCHES, values, strict=True))
-    assert microphone_allowed(lambda root, path: switches[(root, path)]) == ("Deny" not in values)
-
-
-def test_the_microphone_check_reads_this_pc():
-    assert microphone_allowed() in (True, False)

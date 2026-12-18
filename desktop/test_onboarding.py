@@ -3,6 +3,7 @@
 conftest.py gives each test a PC with no keys, no Codex sign-in and no Ollama. Nothing reaches a provider.
 """
 
+import itertools
 import sys
 
 import onboarding
@@ -284,3 +285,13 @@ def test_quitting_during_the_first_look_stops_it(panel, app, monkeypatch):
     assert job.isFinished()
     assert panel.wizard is None and not panel.isVisible()
     assert quit_calls == [True]
+
+
+@pytest.mark.parametrize("values", list(itertools.product([None, "Allow", "Deny"], repeat=len(onboarding.SWITCHES))))
+def test_the_microphone_is_allowed_unless_a_switch_is_off(values):
+    switches = dict(zip(onboarding.SWITCHES, values, strict=True))
+    assert onboarding.microphone_allowed(lambda root, path: switches[(root, path)]) == ("Deny" not in values)
+
+
+def test_the_microphone_check_reads_this_pc():
+    assert onboarding.microphone_allowed() in (True, False)
