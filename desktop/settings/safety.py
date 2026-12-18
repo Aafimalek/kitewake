@@ -1,7 +1,7 @@
 """How Drive moves, when your own pointer takes over, and how long a confirmation waits."""
 
 from PySide6.QtWidgets import QComboBox
-from settings.form import PrefCombo, Tab
+from settings.form import PrefCheck, PrefCombo, Tab
 from widgets import note
 
 # The worker's --speed values, as Settings names them (clients/core/src/plan.rs Speed). Its Fast moves
@@ -37,19 +37,22 @@ class Safety(Tab):
         )
         self.form.addRow("Pointer tolerance", self.pointer)
         self.form.addRow(self.pointer_note)
+        self.form.addRow(
+            PrefCheck(prefs, "confirmations", "Ask before sending, deleting, paying or entering a password")
+        )
+        self.form.addRow(
+            note(
+                "When off, Kitewake can do these without asking. You still approve each task and "
+                "shortcuts that quit an app or close a window or tab."
+            )
+        )
         self.countdown = QComboBox()
         for seconds in COUNTDOWNS:
             self.countdown.addItem(f"{seconds} s", seconds)
         saved = self.countdown.findData(prefs["countdown"])
         self.countdown.setCurrentIndex(saved if saved >= 0 else len(COUNTDOWNS) - 1)
         self.form.addRow("Confirmation waits", self.countdown)
-        self.form.addRow(
-            note(
-                "How long Kitewake waits when it asks before sending, deleting, paying or entering a password. "
-                "If you do not choose Yes in time, it does not do it."
-            )
-        )
-        self.form.addRow(note("Esc twice always stops a task, and cannot be changed."))
+        self.form.addRow(note("If time runs out, Kitewake refuses the action. Esc twice always stops a task."))
         for combo in (self.speed, self.pointer):
             combo.currentTextChanged.emit(combo.currentText())
 

@@ -70,6 +70,35 @@ def test_the_safety_tab_reaches_the_worker(app, panel, monkeypatch, launched):  
     assert args[5] == "dry-run"
 
 
+def test_safety_can_skip_risky_prompts_but_still_asks_before_closing(panel, monkeypatch):
+    import asyncio
+
+    from engine import worker_path
+    from settings.safety import Safety
+
+    from freefall.commands import parse_line
+    from freefall.decide.fake import FakeDecider
+    from freefall.server.dispatch import WireGate
+
+    if not worker_path().exists():
+        pytest.skip("build the Rust worker first")
+    tab = Safety(panel.prefs, panel.library)
+    ask = field(tab, "Ask before sending, deleting, paying or entering a password")
+    assert ask.isChecked()
+    ask.click()
+    tab.save()
+    tasks = []
+    monkeypatch.setattr(type(panel), "start", lambda self, job, status: tasks.append(job))
+    panel.submit()
+    [job] = tasks
+    demo = job.engine
+    assert asyncio.run(asyncio.wait_for(demo.run(), 15)) == "Done"
+    gate = WireGate(demo.session, FakeDecider({"risk": 1}))
+    for line, expected in [("press ctrl+enter", "allow"), ("press alt+f4", "confirm")]:
+        cmd = parse_line(line)
+        assert gate.ordered_verdict(cmd, asyncio.run(gate.assess(cmd))).action == expected
+
+
 def test_a_target_named_like_a_flag_stays_a_target(launched):  # noqa: F811
     import asyncio
 

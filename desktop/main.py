@@ -608,6 +608,7 @@ class Panel(QWidget):
             screen="" if target else self.display.currentData(),
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
+            confirmations=self.prefs["confirmations"],
             insert=True,
         )
         try:
@@ -703,6 +704,7 @@ class Panel(QWidget):
             routine_only=routine,
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
+            confirmations=self.prefs["confirmations"],
         )
         try:
             if req.screen is None:

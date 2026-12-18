@@ -26,6 +26,7 @@ PREFS = {
     "speed": "Normal",
     "pointer": "Standard",
     "countdown": 59,
+    "confirmations": True,
     "follow": True,
     "companion_speed": "Normal",
     "ink_seen": False,

@@ -136,6 +136,7 @@ class Request:
     speed: str = "normal"  # the worker's --speed
     pointer: str = "standard"  # the worker's --pointer
     insert: bool = False  # type text, a reply Kitewake gave, into the focused field (Session.insert_answer)
+    confirmations: bool = True
 
     def validate(self):
         if len(self.memory) > 2000 or self.screen and self.target:
@@ -272,6 +273,7 @@ class Desktop:
                 if self.req.drawing:
                     data["capabilities"].extend(["draw", "desktop.draw"])
                 self.approved.set()
+                data["confirmations"] = self.req.confirmations
                 await self.session.create(data)
                 self.session.memory = self.req.memory.strip()
                 self.session.routines = routines.catalog({"routines": list(self.req.routines)})
