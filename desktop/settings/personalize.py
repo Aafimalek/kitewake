@@ -1,7 +1,8 @@
-"""Appearance, the push-to-talk shortcut, Guide ink, the companion, Drive and saved history."""
+"""Appearance, the push-to-talk shortcut, Guide ink, the companion, Drive, saved history and sign-in."""
 
+import startup
 from hotkeys import BINDINGS
-from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QCheckBox, QMessageBox
 from settings.form import PrefCheck, PrefCombo, Tab
 from widgets import note
 
@@ -26,7 +27,19 @@ class Personalize(Tab):
                 "Saved history includes prompts and activity. Turning this off removes the saved history on disk. Clear the current session from History."
             )
         )
+        self.login = QCheckBox("Open Kitewake in the tray when I sign in to Windows")
+        self.login.setChecked(startup.enabled())
+        if not startup.command():
+            self.login.setEnabled(self.login.isChecked())  # can still be turned off
+            self.login.setToolTip("Only the installed or portable Kitewake can open at sign-in.")
+        self.form.addRow(self.login)
 
     def save(self):
         self.library.remember = self.keep.isChecked()
+        if self.login.isChecked() != startup.enabled():
+            try:
+                startup.enable(self.login.isChecked())
+            except OSError:
+                QMessageBox.warning(self.window(), "Kitewake", "Windows could not change opening at sign-in.")
+                return False
         return super().save()

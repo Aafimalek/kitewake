@@ -118,6 +118,8 @@ class Request:
     language: str = ""
     microphone: str = ""
     routine_only: bool = False
+    speed: str = "normal"  # the worker's --speed
+    pointer: str = "standard"  # the worker's --pointer
 
     def validate(self):
         if len(self.memory) > 2000 or self.screen and self.target:
@@ -139,6 +141,8 @@ class Request:
                 raise ValueError("Enter a supported provider:model in Settings.")
         if self.mode not in ("dry-run", "guide", "background", "drive"):
             raise ValueError("Unknown mode.")
+        if self.speed not in ("careful", "normal") or self.pointer not in ("sensitive", "standard", "assistive"):
+            raise ValueError("Choose a speed and pointer tolerance in Safety.")
         if self.mode == "background" and not self.target:
             raise ValueError("Choose a target app for Background.")
         if self.target and (not self.target.isprintable() or len(self.target) > 256):
@@ -375,6 +379,11 @@ class Desktop:
         }
         p = await asyncio.create_subprocess_exec(
             str(worker_path()),
+            "--speed",
+            r.speed,
+            "--pointer",
+            r.pointer,
+            "--",  # a target app may be named like a flag
             r.mode,
             r.target,
             named,

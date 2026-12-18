@@ -4,10 +4,11 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QMessageBox, QTabWidget
 from settings.memory import Memory
 from settings.models import Models
 from settings.personalize import Personalize
+from settings.safety import Safety
 from settings.setup import Setup
 from settings.voice import Voice
 
-TABS = [Models, Voice, Personalize, Memory, Setup]
+TABS = [Models, Voice, Personalize, Safety, Memory, Setup]
 
 
 class Settings(QDialog):

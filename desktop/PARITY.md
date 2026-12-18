@@ -7,12 +7,12 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
 | Tray icon, click opens the command box | `FreefallApp/main.swift:352` | `desktop/main.py:297`, `desktop/main.py:357` | ported | none |
-| Tray icon shows a dot while a task runs or the microphone is open, and its tooltip names the talk shortcut | `FreefallApp/main.swift:331`, `FreefallApp/main.swift:467` | none, the tooltip is always "Kitewake" at `desktop/main.py:298` | planned | none |
-| Settings in the tray menu | `FreefallApp/main.swift:385` | none, the menu at `desktop/main.py:299` has no Settings item | planned | none |
+| Tray icon shows a dot while a task runs or the microphone is open, and its tooltip names the talk shortcut | `FreefallApp/main.swift:331`, `FreefallApp/main.swift:467` | `desktop/tray.py:10`, `desktop/tray.py:48`, `desktop/tray.py:58` | ported | `desktop/test_control.py::test_the_tray_shows_a_dot_and_names_what_runs` |
+| Settings in the tray menu | `FreefallApp/main.swift:385` | `desktop/tray.py:33`, `desktop/main.py:365` | ported | `desktop/test_control.py::test_settings_opens_from_the_tray_menu` |
 | Quit in the tray menu | `FreefallApp/main.swift:388` | `desktop/main.py:304` | ported | none |
 | Opening the app again focuses the running command box | `FreefallApp/main.swift:135` | `desktop/main.py:811`, `desktop/main.py:278` | ported | `desktop/test_features.py::test_second_launch_hands_off_to_the_running_copy`, `desktop/test_features.py::test_running_copy_comes_forward_when_launched_again` |
 | Floating command box when the menu-bar icon is hidden | `FreefallApp/main.swift:211` | none | macos-only: the notch and menu-bar overflow have no tray counterpart | none |
-| Open at login | `FreefallApp/SettingsView.swift:446`, `FreefallClient/Companion.swift:80` | none | planned | none |
+| Open at login | `FreefallApp/SettingsView.swift:446`, `FreefallClient/Companion.swift:80` | `desktop/startup.py:28`, `desktop/startup.py:39`, `desktop/settings/personalize.py:30`, `desktop/main.py:882` | windows-equivalent: a value under the user's Run key starts the installed or portable app in the tray; a development run cannot turn it on | `desktop/test_control.py::test_the_installed_app_opens_at_sign_in_in_the_tray`, `desktop/test_control.py::test_a_sign_in_launch_waits_in_the_tray`, `desktop/test_control.py::test_a_development_run_cannot_turn_sign_in_on` |
 | About window with version and credits | `FreefallApp/SettingsView.swift:552` | `desktop/main.py:320` | ported | `desktop/test_features.py::test_product_name_and_attribution` |
 | Stop and Clear annotations in the tray menu | none | `desktop/main.py:301` | windows-only | none |
 | Tray notification when a task ends while the panel is hidden | none | `desktop/main.py:744` | windows-only | none |
@@ -133,7 +133,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Record any talk shortcut, with clash checks and refusal of system shortcuts | `FreefallApp/SettingsView.swift:322`, `FreefallApp/ShortcutRecorder.swift:6` | none, four fixed choices at `desktop/widgets.py:175` | planned | none |
 | Global shortcut that opens the command box | `FreefallApp/SettingsView.swift:328`, `FreefallApp/main.swift:305` | none | planned | none |
 | Extra global stop shortcut | `FreefallApp/SettingsView.swift:336` | none, Ctrl+Shift+X works only in the panel at `desktop/main.py:316` | planned | none |
-| Speed setting, Careful or Fast | `FreefallApp/SettingsView.swift:81` | none | planned | none |
+| Speed setting, Careful or Fast | `FreefallApp/SettingsView.swift:81` | `desktop/settings/safety.py:22`, `desktop/engine.py:382`, `clients/core/src/plan.rs:237` | windows-equivalent: Careful makes Drive glide the real pointer to each target; the client's Fast moves like Normal, so Settings offers Careful and Normal | `desktop/test_control.py::test_the_safety_tab_reaches_the_worker`, `desktop/test_prefs.py::test_every_pref_survives_settings_and_load` |
 | Light, dark or system theme | none | `desktop/widgets.py:75`, `desktop/widgets.py:366` | windows-only | `desktop/test_features.py::test_setup_scope_and_theme` |
 | Panel shortcuts Ctrl+L and Ctrl+H | none | `desktop/main.py:313`, `desktop/main.py:315` | windows-only | none |
 
@@ -155,7 +155,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Your own mouse or keyboard input takes over from Drive | `FreefallClient/InputTap.swift:6` | `clients/windows/src/hooks.rs:5` | ported | none |
 | Ask before sending, deleting, paying or entering a password | `FreefallClient/UI/BuddyViews.swift:197` | `desktop/main.py:678` | windows-equivalent: a modal Yes or No dialog that defaults to No and refuses after 59 s | `desktop/test_desktop.py::test_no_silent_approval` |
 | Turn those confirmations off | `FreefallApp/SettingsView.swift:126` | none | divergent: `CONTRIBUTING.md:47` rules out bypassing the safety gate | none |
-| Confirmation countdown length and pointer tolerance | `FreefallApp/SettingsView.swift:132`, `FreefallApp/SettingsView.swift:146` | the client has Sensitive, Standard and Assistive (`clients/core/src/safety.rs`); no setting yet | planned | none |
+| Confirmation countdown length and pointer tolerance | `FreefallApp/SettingsView.swift:132`, `FreefallApp/SettingsView.swift:146` | `desktop/settings/safety.py:19`, `desktop/main.py:675`, `clients/windows/src/bin/freefall-worker.rs:153` | ported | `desktop/test_control.py::test_a_confirmation_counts_down_and_refuses_when_time_runs_out`, `desktop/test_control.py::test_the_safety_tab_reaches_the_worker`, `desktop/test_control.py::test_a_target_named_like_a_flag_stays_a_target` |
 | Keep password fields out of frames | `FreefallClient/SecureFieldMask.swift:7` | `clients/windows/src/win/capture.rs:344`, `clients/windows/src/uia.rs:106` | ported | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
 
 ## Status
@@ -168,9 +168,9 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 44 |
-| windows-equivalent | 13 |
-| planned | 28 |
+| ported | 47 |
+| windows-equivalent | 15 |
+| planned | 23 |
 | macos-only | 1 |
 | divergent | 4 |
 | windows-only | 11 |
@@ -179,15 +179,10 @@ The planned rows ship in six pull requests, in this order.
 
 1. Onboarding and first model
    - Detect Codex, Claude and Antigravity accounts signed in on this computer
-2. Shortcuts, start at login, tray state
-   - Tray icon shows a dot while a task runs or the microphone is open, and its tooltip names the talk shortcut
-   - Settings in the tray menu
-   - Open at login
+2. Shortcuts
    - Record any talk shortcut, with clash checks and refusal of system shortcuts
    - Global shortcut that opens the command box
    - Extra global stop shortcut
-   - Speed setting, Careful or Fast
-   - Confirmation countdown length and pointer tolerance
 3. History, answer actions, report and logs
    - Step timeline with per-step durations and the confirmation countdown
    - Recent tasks with result, duration and age, and See all

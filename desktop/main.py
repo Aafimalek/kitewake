@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from settings import Settings
+import startup
 from tray import Tray
 from widgets import STYLE, Background, Buddy, Display, Target, button, icon, kite, note, theme
 from wizard import Wizard
@@ -208,7 +209,7 @@ class Panel(QWidget):
         footer.addWidget(self.copy_answer)
         footer.addStretch()
         footer.addWidget(note("Esc twice to stop"))
-        self.tray = Tray(self, self.reveal, self.erase, self.cancel, self.show_about, self.quit)
+        self.tray = Tray(self, self.reveal, self.open_settings, self.erase, self.cancel, self.show_about, self.quit)
         if not testing:
             self.tray.show()
         self.load()
@@ -294,12 +295,15 @@ class Panel(QWidget):
         self.decision = self.prefs["decision"]
         self.hotkeys.unregister(TALK)
         msg = "Hold the mic"
+        talk = None
         if not self.testing and self.prefs["hotkey"]:
             binding = self.prefs["binding"]
             if self.hotkeys.register(TALK, binding, self.push_to_talk):
                 msg = "Hold " + binding
+                talk = binding
             else:
                 msg = "Shortcut busy • Hold the mic"
+        self.tray.set_talk(talk)
         self.voice.setText(msg + "  ·  " + self.speech)
         self.mic.setToolTip(self.voice.text())
         demo = self.planner == DEMO
@@ -349,14 +353,20 @@ class Panel(QWidget):
         if dialog.onboard:
             self.onboard(again=True)
 
-    def launch(self):
-        """What a launch shows: the first-run window until it is done, else the panel."""
+    def launch(self, show=True):
+        """What a launch shows: the first-run window until it is done, else the panel. show=False: the tray only."""
         first_run = self.onboarding_due()  # before pick_first_model, which saves a planner
         self.pick_first_model()
         if first_run:
             self.onboard()
-        else:
+        elif show:
             self.show()
+
+    def open_settings(self):
+        """Settings from the tray. The first-run window, while open, comes forward instead."""
+        self.reveal()
+        if not self.wizard:
+            self.configure()
 
     def onboarding_due(self):
         """True until the first run is done."""
@@ -487,7 +497,7 @@ class Panel(QWidget):
         self.display.setEnabled(not value)
         self.welcome.setEnabled(not value)
         self.title.setText("Now" if value else "Recent")
-        self.tray.set_busy(value)
+        self.tray.set_busy(value, listening=bool(value and self.job and self.job.speech))
         self.log.setAccessibleName("Task activity")
         self.display.setAccessibleName("Display to share")
         self.target.setAccessibleName("Private target app")
@@ -526,6 +536,8 @@ class Panel(QWidget):
             language=self.prefs["language"],
             microphone=self.prefs["microphone"],
             routine_only=routine,
+            speed=self.prefs["speed"].lower(),
+            pointer=self.prefs["pointer"].lower(),
         )
         try:
             if req.screen is None:
@@ -658,10 +670,18 @@ class Panel(QWidget):
         box.setDefaultButton(QMessageBox.No)
         box.setWindowFlag(Qt.WindowStaysOnTopHint)
         self.questions.append(box)
+        left = [self.prefs["countdown"]]  # seconds; not choosing Yes in time refuses (Settings > Safety)
+
+        def tick():
+            box.setInformativeText(f"Kitewake does not do it unless you choose Yes within {left[0]} s.")
+            left[0] -= 1
+            if left[0] < 0:
+                box.reject()
+
         timer = QTimer(box)
-        timer.setSingleShot(True)
-        timer.timeout.connect(box.reject)
-        timer.start(59000)
+        timer.timeout.connect(tick)
+        tick()
+        timer.start(1000)
         approved = box.exec() == QMessageBox.Yes
         self.questions.remove(box)
         if self.job is job and not job.cancelled.is_set():
@@ -859,7 +879,8 @@ def main():
         panel.job.finished.connect(check)
     else:
         panel.answer_launches(instance)
-        panel.launch()
+        startup.refresh()
+        panel.launch(show=startup.TRAY not in sys.argv)
     return app.exec()
 
 

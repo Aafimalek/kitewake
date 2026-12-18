@@ -95,7 +95,14 @@ def test_setup_scope_and_theme(app, tmp_path):
     panel = Panel(testing=True)
     panel.library.path = tmp_path / "library"
     dlg = Settings(panel, panel.prefs, panel.library)
-    assert dlg.tabs.count() == 5
+    assert [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())] == [
+        "Models",
+        "Voice",
+        "Personalize",
+        "Safety",
+        "Memory",
+        "Setup",
+    ]
     dlg.findChild(QPlainTextEdit).setPlainText("Hello")
     field(dlg, "Planner").setCurrentText("ollama:test")
     field(dlg, "Appearance").setCurrentText("Dark")

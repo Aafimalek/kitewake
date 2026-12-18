@@ -1,0 +1,58 @@
+"""How Drive moves, when your own pointer takes over, and how long a confirmation waits."""
+
+from PySide6.QtWidgets import QComboBox
+from settings.form import PrefCombo, Tab
+from widgets import note
+
+# The worker's --speed values, as Settings names them (clients/core/src/plan.rs Speed). Its Fast moves
+# like Normal, so it is not offered.
+SPEEDS = {
+    "Careful": "In Drive the pointer glides to each target, so you can follow it and take over before it clicks.",
+    "Normal": "In Drive the pointer moves straight to each target.",
+}
+# The worker's --pointer values (clients/core/src/safety.rs PointerTolerance), with the Mac's notes.
+POINTERS = {
+    "Sensitive": "The smallest pointer move stops a task.",
+    "Standard": "A short pointer move stops a task.",
+    "Assistive": "For gamepad, head and other assistive pointers: drift is ignored, a deliberate move still stops a task.",
+}
+COUNTDOWNS = (10, 20, 30, 59)  # seconds; the brain gives up on a confirmation after 60
+
+
+class Safety(Tab):
+    title = "Safety"
+
+    def __init__(self, prefs, library):
+        super().__init__("Control and safety")
+        self.prefs = prefs
+        self.speed = PrefCombo(prefs, "speed", list(SPEEDS))
+        self.speed_note = note("")
+        self.speed.currentTextChanged.connect(lambda name: self.speed_note.setText(SPEEDS.get(name, "")))
+        self.form.addRow("Speed", self.speed)
+        self.form.addRow(self.speed_note)
+        self.pointer = PrefCombo(prefs, "pointer", list(POINTERS))
+        self.pointer_note = note("")
+        self.pointer.currentTextChanged.connect(
+            lambda name: self.pointer_note.setText(POINTERS.get(name, "") + " Used in Drive and Dry-run.")
+        )
+        self.form.addRow("Pointer tolerance", self.pointer)
+        self.form.addRow(self.pointer_note)
+        self.countdown = QComboBox()
+        for seconds in COUNTDOWNS:
+            self.countdown.addItem(f"{seconds} s", seconds)
+        saved = self.countdown.findData(prefs["countdown"])
+        self.countdown.setCurrentIndex(saved if saved >= 0 else len(COUNTDOWNS) - 1)
+        self.form.addRow("Confirmation waits", self.countdown)
+        self.form.addRow(
+            note(
+                "How long Kitewake waits when it asks before sending, deleting, paying or entering a password. "
+                "If you do not choose Yes in time, it does not do it."
+            )
+        )
+        self.form.addRow(note("Esc twice always stops a task, and cannot be changed."))
+        for combo in (self.speed, self.pointer):
+            combo.currentTextChanged.emit(combo.currentText())
+
+    def save(self):
+        self.prefs["countdown"] = self.countdown.currentData()
+        return super().save()

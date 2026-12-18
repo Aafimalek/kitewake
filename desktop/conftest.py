@@ -1,4 +1,4 @@
-"""Every desktop test runs on a PC with no saved keys, no key variables, no Codex sign-in and no Ollama.
+"""Every desktop test runs on a PC with no saved keys, no key variables, no Codex sign-in, no Ollama and no sign-in entry.
 
 Keys live in a dict instead of Windows Credential Manager, and a key check never reaches the network.
 """
@@ -10,6 +10,24 @@ import pytest
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_credentials: uses the real Windows Credential Manager")
+
+
+@pytest.fixture(autouse=True)
+def sign_in(monkeypatch):
+    """The Run key that opens Kitewake at sign-in, moved to a key of its own so no test touches the real one."""
+    import uuid
+    import winreg
+
+    import startup
+
+    key = r"Software\KitewakeTests\Run-" + uuid.uuid4().hex
+    monkeypatch.setattr(startup, "RUN", key)
+    yield key
+    for path in (key, key.rpartition("\\")[0]):  # then the parent, once no other test holds a key in it
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+        except OSError:
+            pass  # never created, or still in use
 
 
 @pytest.fixture(autouse=True)

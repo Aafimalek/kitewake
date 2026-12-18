@@ -149,6 +149,8 @@ fn options(args: Vec<String>) -> Result<(Vec<String>, PointerTolerance, Speed), 
         match arg.as_str() {
             "--pointer" => set(&mut pointer, "--pointer", args.next(), PointerTolerance::parse)?,
             "--speed" => set(&mut speed, "--speed", args.next(), Speed::parse)?,
+            // Everything after `--` is positional: a target app may be named like a flag.
+            "--" => positional.extend(args.by_ref()),
             flag if flag.starts_with("--") => return Err(format!("Unknown option {flag}")),
             _ => positional.push(arg),
         }
@@ -246,6 +248,14 @@ mod tests {
         // A screen left of the primary display starts with one dash only.
         let (rest, ..) = parse(&["drive", "", "gpt", "-1920,0,1920,1080", "--speed", "fast"]).unwrap();
         assert_eq!(rest[3], "-1920,0,1920,1080");
+    }
+
+    #[test]
+    fn after_a_double_dash_every_argument_is_positional() {
+        let args = ["--speed", "fast", "--", "drive", "--pointer", "gpt", ""];
+        let (rest, pointer, speed) = parse(&args).unwrap();
+        assert_eq!(rest, ["drive", "--pointer", "gpt", ""]);
+        assert_eq!((pointer, speed), (PointerTolerance::Standard, Speed::Fast));
     }
 
     #[test]

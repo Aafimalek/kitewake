@@ -1,0 +1,191 @@
+"""Speed, pointer tolerance and the confirmation countdown reach the worker, the tray shows what runs, and
+Kitewake can open at sign-in. conftest.py moves the sign-in Run key to a key of its own for each test."""
+
+import sys
+import threading
+import winreg
+from types import SimpleNamespace
+
+import pytest
+import startup
+from engine import DEMO, Request
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QComboBox
+from test_first_model import launched  # noqa: F401  (fixture)
+from test_prefs import field
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication(sys.argv[:1])
+
+
+@pytest.fixture
+def panel(app, tmp_path):
+    from main import Panel
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    yield panel
+    panel.deleteLater()
+
+
+def settings(app, panel, change):
+    """Open Settings, let change(dialog) set fields, and save."""
+
+    def edit():
+        dialog = app.activeModalWidget()
+        change(dialog)
+        dialog.save()
+
+    QTimer.singleShot(0, edit)
+    panel.configure()
+
+
+def test_the_safety_tab_reaches_the_worker(app, panel, monkeypatch, launched):  # noqa: F811
+    import asyncio
+
+    from engine import Desktop
+
+    def change(dialog):
+        field(dialog, "Speed").setCurrentText("Careful")
+        field(dialog, "Pointer tolerance").setCurrentText("Assistive")
+        countdown = field(dialog, "Confirmation waits")
+        countdown.setCurrentIndex(countdown.findData(10))
+
+    settings(app, panel, change)
+    assert (panel.prefs["speed"], panel.prefs["pointer"], panel.prefs["countdown"]) == ("Careful", "Assistive", 10)
+    requests = []
+    monkeypatch.setattr(type(panel), "start", lambda self, job, status: requests.append(job.engine.req))
+    panel.prefs["model"] = "anthropic:claude-sonnet-4-6"
+    panel.load()
+    panel.ask.setText("scroll down")
+    panel.submit()
+    [req] = requests
+    assert (req.speed, req.pointer) == ("careful", "assistive")
+    with pytest.raises(OSError, match="no worker"):
+        asyncio.run(Desktop(req, lambda *a: None).run())
+    [args] = launched
+    assert args[:5] == ("--speed", "careful", "--pointer", "assistive", "--")
+    assert args[5] == "dry-run"
+
+
+def test_a_target_named_like_a_flag_stays_a_target(launched):  # noqa: F811
+    import asyncio
+
+    from engine import Desktop
+
+    req = Request("scroll down", "anthropic:claude-sonnet-4-6", target="--pointer")
+    with pytest.raises(OSError, match="no worker"):
+        asyncio.run(Desktop(req, lambda *a: None).run())
+    [args] = launched
+    assert args[4:7] == ("--", "dry-run", "--pointer")  # after "--", the worker reads it as the target
+
+
+@pytest.mark.parametrize(("speed", "pointer"), [("fast", "standard"), ("Careful", "standard"), ("normal", "loose")])
+def test_an_unknown_speed_or_tolerance_is_refused(speed, pointer):
+    with pytest.raises(ValueError, match="Safety"):
+        Request("scroll down", DEMO, speed=speed, pointer=pointer).validate()
+
+
+def test_the_safety_tab_explains_each_choice(app, panel):
+    from settings.safety import POINTERS, SPEEDS, Safety
+
+    tab = Safety(panel.prefs, panel.library)
+    assert [tab.speed.itemText(i) for i in range(tab.speed.count())] == ["Careful", "Normal"]
+    for name, words in POINTERS.items():
+        tab.pointer.setCurrentText(name)
+        assert tab.pointer_note.text() == words + " Used in Drive and Dry-run."
+    tab.speed.setCurrentText("Careful")
+    assert tab.speed_note.text() == SPEEDS["Careful"]
+    assert isinstance(tab.countdown, QComboBox) and tab.countdown.currentData() == 59  # the default
+
+
+def test_a_confirmation_counts_down_and_refuses_when_time_runs_out(app, panel):
+    posted = []
+    job = SimpleNamespace(
+        cancelled=threading.Event(),
+        post=lambda fn, *args: posted.append(args),
+        engine=SimpleNamespace(session=SimpleNamespace(resolve=None)),
+    )
+    panel.job = job
+    panel.prefs["countdown"] = 1
+    shown = []
+    QTimer.singleShot(50, lambda: shown.append(app.activeModalWidget().informativeText()))
+    panel.confirm(job, {"summary": "send it", "confirm_id": "k1"})
+    panel.job = None
+    assert shown == ["Kitewake does not do it unless you choose Yes within 1 s."]
+    assert posted == [("k1", False)]
+
+
+def test_the_tray_shows_a_dot_and_names_what_runs(app, panel):
+    tray = panel.tray
+    idle = tray.icon().cacheKey()
+    assert tray.toolTip() == "Kitewake"
+    tray.set_talk("Ctrl + Space")
+    assert tray.toolTip() == "Kitewake  ·  Hold Ctrl + Space to talk"
+    panel.busy(True)
+    assert tray.toolTip() == "Kitewake  ·  Working"
+    assert tray.icon().cacheKey() == tray.busy_icon.cacheKey() != idle
+    tray.set_busy(True, listening=True)
+    assert tray.toolTip() == "Kitewake  ·  Listening"
+    panel.busy(False)
+    assert tray.icon().cacheKey() == idle
+    assert tray.toolTip() == "Kitewake  ·  Hold Ctrl + Space to talk"
+
+
+def test_settings_opens_from_the_tray_menu(app, panel):
+    from settings import Settings
+
+    opened = []
+
+    def close():
+        opened.append(app.activeModalWidget())
+        opened[-1].reject()
+
+    QTimer.singleShot(0, close)
+    [action] = [a for a in panel.tray.contextMenu().actions() if a.text() == "Settings…"]
+    action.trigger()
+    assert len(opened) == 1 and isinstance(opened[0], Settings)
+
+
+def test_sign_in_needs_the_installed_app(sign_in):
+    assert startup.command() is None and not startup.enabled()
+    with pytest.raises(OSError, match="installed or portable"):
+        startup.enable(True)
+    startup.enable(False)  # nothing to remove is fine
+    assert not startup.enabled()
+
+
+def test_the_installed_app_opens_at_sign_in_in_the_tray(app, panel, monkeypatch, sign_in):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"D:\Apps\Kitewake\Kitewake.exe")
+    settings(app, panel, lambda dialog: field(dialog, "Open Kitewake in the tray when I sign in to Windows").click())
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sign_in) as key:
+        value = winreg.QueryValueEx(key, "Kitewake")[0]
+    assert value == r'"D:\Apps\Kitewake\Kitewake.exe" --tray'
+    monkeypatch.setattr(sys, "executable", r"D:\Portable\Kitewake\Kitewake.exe")
+    startup.refresh()  # a moved portable copy, launched once, opens at sign-in from where it is now
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sign_in) as key:
+        assert winreg.QueryValueEx(key, "Kitewake")[0] == r'"D:\Portable\Kitewake\Kitewake.exe" --tray'
+    settings(app, panel, lambda dialog: field(dialog, "Open Kitewake in the tray when I sign in to Windows").click())
+    assert not startup.enabled()
+
+
+def test_a_development_run_cannot_turn_sign_in_on(app, panel):
+    from settings.personalize import Personalize
+
+    tab = Personalize(panel.prefs, panel.library)
+    box = tab.login
+    assert not box.isChecked() and not box.isEnabled()
+    assert "installed or portable" in box.toolTip()
+
+
+def test_a_sign_in_launch_waits_in_the_tray(panel):
+    panel.prefs["onboarding"] = "done"
+    panel.launch(show=False)
+    assert not panel.isVisible() and panel.wizard is None
+    panel.prefs["onboarding"] = "share"
+    panel.launch(show=False)  # an unfinished first run still comes forward
+    assert panel.wizard and panel.wizard.isVisible()
+    panel.wizard.close()

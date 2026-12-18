@@ -23,6 +23,9 @@ CHANGES = {
     "drive": ("Allow Drive after confirming each task", True),
     "speak": ("Read planner replies aloud with Windows", True),
     "autorun": ("Submit dictation as soon as I release the shortcut", True),
+    "speed": ("Speed", "Careful"),
+    "pointer": ("Pointer tolerance", "Assistive"),
+    "countdown": ("Confirmation waits", 10),  # an item's data: the label reads "10 s"
 }
 
 
@@ -82,6 +85,8 @@ def test_every_pref_survives_settings_and_load(app, monkeypatch, tmp_path):
                 widget.setChecked(value)
             elif isinstance(widget, QLineEdit):
                 widget.setText(value)
+            elif widget.findData(value) >= 0:
+                widget.setCurrentIndex(widget.findData(value))
             else:
                 widget.setCurrentText(value)
                 assert widget.currentText() == value, label
