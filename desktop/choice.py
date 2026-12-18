@@ -1,9 +1,10 @@
 """Which planner can work on this PC, the first one to pick, and the offer when the selected one cannot work.
 
 The Windows counterpart of app/Sources/FreefallCore/ModelChoice.swift. The pick order is the brain's
-(freefall.first_model.pick). has_key, chatgpt_signed_in and ollama_models are the only checks of this PC.
+(freefall.first_model.pick). Only Settings and onboarding ask Codex which models it offers.
 """
 
+import asyncio
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -35,6 +36,17 @@ def chatgpt_signed_in():
         return bool(codex) and chatgpt.login_status(codex) == "chatgpt"
     except Exception:
         return False
+
+
+def chatgpt_models():
+    """Ask the same Store installation used by the planner. Discovery never starts a turn."""
+    from freefall.providers import chatgpt
+
+    try:
+        provider = chatgpt.create("default", Config(codex_bin="windows-store"))
+        return asyncio.run(provider.list_models())
+    except Exception:
+        return {}
 
 
 def ollama_models():

@@ -497,6 +497,38 @@ def note(method, **params):
     return {"method": method, "params": {"threadId": "T", "turnId": "U", **params}}
 
 
+def test_the_chatgpt_picker_lists_visible_vision_models_without_starting_a_turn():
+    class Catalog(MemoryTransport):
+        async def send(self, msg):
+            await super().send(msg)
+            if msg.get("method") != "model/list":
+                return
+            if msg["params"].get("cursor") == "more":
+                page = {"data": [{"model": "fast", "inputModalities": ["image", "text"]}]}
+            else:
+                page = {
+                    "data": [
+                        {"model": "heavy", "displayName": "Heavy", "inputModalities": ["text", "image"]},
+                        {"model": "hidden", "hidden": True, "inputModalities": ["image"]},
+                        {"model": "chat", "inputModalities": ["text"]},
+                    ],
+                    "nextCursor": "more",
+                }
+            await self.from_codex.put({"id": msg["id"], "result": page})
+
+    async def go():
+        catalog = Catalog()
+        peer = asyncio.create_task(fake_codex(catalog, None))
+        provider = chatgpt.ChatGPTProvider(argv=["codex", "app-server"], transport_factory=lambda *_: catalog)
+        try:
+            assert await provider.list_models() == {"heavy": "Heavy", "fast": "fast"}
+            assert not any(m.get("method") in ("thread/start", "turn/start") for m in catalog.sent)
+        finally:
+            peer.cancel()
+
+    asyncio.run(go())
+
+
 def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
     async def turn(t):
         await t.from_codex.put(note("item/started", item={"type": "reasoning", "id": "r"}))

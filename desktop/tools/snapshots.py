@@ -47,6 +47,7 @@ def isolate(scratch):
     for name in keys + [name for name in os.environ if name.startswith("FREEFALL_") and name.endswith("_BASE_URL")]:
         os.environ.pop(name, None)
     choice.chatgpt_signed_in = lambda: True
+    choice.chatgpt_models = lambda: {}
     choice.ollama_models = lambda: []
     accounts.installed = lambda env=None: []
     onboarding.microphone_allowed = lambda: False  # the permissions page with its button

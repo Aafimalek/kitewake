@@ -1,8 +1,9 @@
 """The planner, the safety decision model and provider keys in Windows Credential Manager."""
 
+import choice
 import keycheck
 from engine import DEFAULT_KEY_ENVS, DEMO, MODELS, VENDORS, Request, credential
-from PySide6.QtCore import QEventLoop, Qt, Signal
+from PySide6.QtCore import QEventLoop, QSignalBlocker, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QMessageBox, QVBoxLayout, QWidget
 from settings.form import PrefCombo, Tab
 from widgets import Background, button, note
@@ -126,12 +127,17 @@ class Models(Tab):
         self.prefs = prefs
         self.model = PrefCombo(prefs, "model", MODELS, editable=True)
         self.form.addRow("Planner", self.model)
+        self.chatgpt = QComboBox()
+        self.form.addRow("ChatGPT model", self.chatgpt)
         self.form.addRow("Safety decisions", PrefCombo(prefs, "decision", ["local", "openai:gpt-6-luna"]))
-        self.form.addRow(
-            note(
-                "Choose a preset or edit the model ID. For ChatGPT, install Codex from the Microsoft Store and sign in there. Local planners require a running vision model."
-            )
+        self.hint = note("")
+        self.form.addRow(self.hint)
+        self.catalog = None
+        self.chatgpt.currentIndexChanged.connect(
+            lambda: self.model.setCurrentText(f"chatgpt:{self.chatgpt.currentData()}")
         )
+        self.model.currentTextChanged.connect(self.show_models)
+        self.show_models(self.model.currentText())
         self.form.addRow(note("Windows Credential Manager", "brand"))
         self.vendor = QComboBox()
         self.vendor.addItems(sorted(VENDORS.intersection(DEFAULT_KEY_ENVS)))
@@ -146,6 +152,35 @@ class Models(Tab):
         row.addWidget(button("Remove key", self.remove))
         row.addStretch()
         self.form.addRow(row)
+
+    def show_models(self, spec):
+        vendor, _, model = spec.strip().partition(":")
+        self.form.setRowVisible(self.chatgpt, vendor == "chatgpt")
+        if vendor != "chatgpt":
+            self.hint.setText("Choose a preset or edit the model ID. Local planners require a running vision model.")
+            return
+        if self.catalog is None:
+            if not self.chatgpt.count():
+                Background(choice.chatgpt_models, self.models_loaded, self)
+            self.hint.setText("Looking for models in Codex…")
+        elif self.catalog:
+            self.hint.setText("These models can see screenshots. Choose Codex default to let Codex pick.")
+        else:
+            self.hint.setText(
+                "Codex could not list your models. Install Codex from the Microsoft Store, sign in with ChatGPT and reopen Settings."
+            )
+        with QSignalBlocker(self.chatgpt):
+            self.chatgpt.clear()
+            self.chatgpt.addItem("Codex default", "default")
+            for key, name in (self.catalog or {}).items():
+                self.chatgpt.addItem(name, key)
+            if model and self.chatgpt.findData(model) < 0:
+                self.chatgpt.addItem(f"{model} (not listed)", model)
+            self.chatgpt.setCurrentIndex(self.chatgpt.findData(model))
+
+    def models_loaded(self, models):
+        self.catalog = models
+        self.show_models(self.model.currentText())
 
     def validate(self):
         try:
