@@ -598,3 +598,250 @@ fn a_key_while_the_model_thinks_takes_over_through_the_hooks() {
         assert!(nack.contains(part), "{nack}");
     }
 }
+
+/// The focused element as UI Automation and its own window show it: its
+/// value, its selection (EM_GETSEL), and a line about both for failure
+/// messages.
+fn focused() -> (Option<String>, Option<(usize, usize)>, String) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_TextPatternId,
+        UIA_ValuePatternId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    };
+    // SAFETY: reads only; COM is initialized by win::init.
+    unsafe {
+        let mut front = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut front));
+        let uia: IUIAutomation = match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+            Ok(u) => u,
+            Err(e) => return (None, None, format!("foreground pid {front}; no UIA: {e}")),
+        };
+        let e = match uia.GetFocusedElement() {
+            Ok(e) => e,
+            Err(err) => return (None, None, format!("foreground pid {front}; nothing focused: {err}")),
+        };
+        let value = e
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .and_then(|p| p.CurrentValue())
+            .map(|v| v.to_string())
+            .ok();
+        let mut packed = 0;
+        let sel = e.CurrentNativeWindowHandle().ok().and_then(|hwnd| {
+            let sent = SendMessageTimeoutW(
+                hwnd,
+                0x00B0,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                500,
+                Some(&mut packed),
+            );
+            (sent.0 != 0).then_some((packed & 0xFFFF, (packed >> 16) & 0xFFFF))
+        });
+        let report = format!(
+            "foreground pid {front}; focus pid {:?} class {:?} keyboard {:?}; text pattern {}; value of {:?} characters; selection {sel:?}",
+            e.CurrentProcessId(),
+            e.CurrentClassName().map(|s| s.to_string()),
+            e.CurrentHasKeyboardFocus().map(|b| b.as_bool()),
+            e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .is_ok(),
+            value.as_ref().map(|v| v.chars().count()),
+        );
+        (value, sel, report)
+    }
+}
+
+/// Waits up to 5 s for the focused field to show `done`: typed keys reach it
+/// after SendInput returns.
+fn wait_for(what: &str, done: impl Fn(&Option<String>, Option<(usize, usize)>) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (value, sel, report) = focused();
+        if done(&value, sel) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}: {report}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The window of the focused element, a message to it, and the test's own
+/// setup of a classic edit control's text.
+mod edit {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+    use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW};
+
+    pub fn focused() -> HWND {
+        // SAFETY: reads only; COM is initialized by win::init.
+        unsafe {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            uia.GetFocusedElement().unwrap().CurrentNativeWindowHandle().unwrap()
+        }
+    }
+
+    fn send(hwnd: HWND, msg: u32, lparam: isize) -> usize {
+        let mut result = 0;
+        // SAFETY: WM_SETTEXT's string outlives the call and is copied across
+        // processes by the system; the other messages carry no pointers.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                msg,
+                WPARAM(0),
+                LPARAM(lparam),
+                SMTO_ABORTIFHUNG,
+                2000,
+                Some(&mut result),
+            )
+        };
+        assert_ne!(sent.0, 0, "message {msg:#x} timed out");
+        result
+    }
+
+    /// WM_SETTEXT, as the test's setup, not through Freefall.
+    pub fn set(hwnd: HWND, text: &str) {
+        let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        send(hwnd, 0x000C, wide.as_ptr() as isize);
+    }
+
+    /// WM_GETTEXTLENGTH.
+    pub fn len(hwnd: HWND) -> usize {
+        send(hwnd, 0x000E, 0)
+    }
+}
+
+/// `type #N` of a 1,000-character line through UI Automation against the
+/// same line typed as keys, on the fixture's focused Name field in Private
+/// Drive: each insert lands at the caret and leaves the caret after it, and
+/// a field longer than UI Automation reads is never written. Prints the
+/// times (CI runs with --nocapture).
+#[test]
+fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::backend::Backends;
+    use freefall_client_core::lines::Button;
+    use freefall_client_core::plan::PlannedEvent;
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    let mut b = win::backends(Some(target), false).unwrap();
+    // Frame pixels are screen pixels here.
+    let frame = [4000, 4000];
+    let tree = b.ax.tree(target, [0.0, 0.0, 4000.0, 4000.0], frame).unwrap();
+    let (table, _) = privacy::element_table(&tree, target, frame);
+    let field = table.iter().find(|e| e.role == "field").cloned().unwrap();
+    let button = table
+        .iter()
+        .find(|e| e.title.as_deref() == Some("Press me"))
+        .cloned()
+        .unwrap();
+    let insert = |b: &mut Backends, text: &str| {
+        let t = Instant::now();
+        let via =
+            b.ax.act(target, &field, &AxAction::Insert(text.into()))
+                .unwrap_or_else(|e| panic!("insert of {} characters: {e}; {}", text.len(), focused().2));
+        (via, t.elapsed())
+    };
+    let key = |b: &mut Backends, k: &str| {
+        let events = [
+            PlannedEvent::KeyDown { key: k.into() },
+            PlannedEvent::KeyUp { key: k.into() },
+        ];
+        b.input.post(&events, Mode::Drive, Some(target)).unwrap();
+    };
+
+    // Click into the field: the fixture comes to the front with a caret there.
+    let (x, y) = ((field.x + field.w / 2) as f64, (field.y + field.h / 2) as f64);
+    let click = [
+        PlannedEvent::MouseMove { x, y },
+        PlannedEvent::MouseDown { button: Button::Left },
+        PlannedEvent::MouseUp { button: Button::Left },
+    ];
+    b.input.post(&click, Mode::Drive, Some(target)).unwrap();
+    wait_for("the click focuses the Name field", |_, sel| sel == Some((0, 0)));
+
+    let window = edit::focused();
+
+    // Five runs, each into the emptied field, so each writes 1,000 characters.
+    let line: String = "0123456789".repeat(100);
+    let mut uia = Vec::new();
+    for _ in 0..5 {
+        edit::set(window, "");
+        let (via, took) = insert(&mut b, &line);
+        assert_eq!(via, "ax-insert", "the focused field took the line at its caret");
+        uia.push(took.as_millis());
+    }
+    // Three characters: what an insert costs apart from its length. The
+    // caret went back after the line, so they follow it.
+    let (via, short) = insert(&mut b, "XYZ");
+    assert_eq!(via, "ax-insert");
+    // One run of keys: 999 pauses of TYPE_GAP_MS set its floor at 14,985 ms.
+    let keys = Instant::now();
+    let typed = [PlannedEvent::Unicode { text: line.clone() }];
+    b.input.post(&typed, Mode::Drive, Some(target)).unwrap();
+    let keys = keys.elapsed();
+    wait_for("the typed line reaches the field", |value, _| {
+        value.as_ref().is_some_and(|v| v.len() == 2003)
+    });
+    // A caret moved by keys: the insert goes there, not to the end.
+    key(&mut b, "home");
+    for _ in 0..5 {
+        key(&mut b, "right");
+    }
+    wait_for("the caret moves after five characters", |_, sel| sel == Some((5, 5)));
+    let (via, comma) = insert(&mut b, ",");
+    assert_eq!(via, "ax-insert");
+    eprintln!(
+        "typing e2e: 1,000 characters through UI Automation in {uia:?} ms (3 characters in {} ms, 1 in {} ms); \
+         as keys in {} ms, {:.1} ms a pause",
+        short.as_millis(),
+        comma.as_millis(),
+        keys.as_millis(),
+        keys.as_secs_f64() * 1000.0 / 999.0
+    );
+
+    assert_eq!(b.ax.act(target, &button, &AxAction::Press).unwrap(), "ax-press");
+    let pressed = fx
+        .out
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the fixture saw no press");
+    let want = format!("{},{}XYZ{line}", &line[..5], &line[5..]);
+    assert_eq!(pressed, format!("pressed name={want}"));
+    assert!(uia.iter().all(|ms| *ms < 2000), "{uia:?}");
+
+    // UI Automation reads a classic edit control's value only up to 4,096
+    // characters: a longer field is refused before anything is written.
+    let long = "x".repeat(5000);
+    edit::set(window, &long);
+    let refused = b.ax.act(target, &field, &AxAction::Insert("y".into())).unwrap_err();
+    eprintln!("typing e2e: into a 5,000-character field: {refused}");
+    assert!(
+        refused.starts_with("bad_command: the field holds 5000 characters"),
+        "{refused}"
+    );
+    assert_eq!(edit::len(window), 5000, "nothing was written");
+    // A write past what UI Automation reads back cannot be confirmed.
+    edit::set(window, "");
+    let wrote = b.ax.act(target, &field, &AxAction::Insert(long.clone()));
+    eprintln!(
+        "typing e2e: writing 5,000 characters: {wrote:?}; the field holds {}",
+        edit::len(window)
+    );
+    assert!(wrote.unwrap_err().starts_with("insert_unverified"));
+}

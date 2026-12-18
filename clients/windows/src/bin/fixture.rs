@@ -47,7 +47,8 @@ mod app {
             let Ok(child) = GetDlgItem(Some(hwnd), id) else {
                 return String::new();
             };
-            let mut buf = [0u16; 512];
+            // Room for the long lines the typing test enters.
+            let mut buf = vec![0u16; 8192];
             let n = GetWindowTextW(child, &mut buf);
             String::from_utf16_lossy(&buf[..n.max(0) as usize])
         }
