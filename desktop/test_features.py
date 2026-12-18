@@ -99,6 +99,7 @@ def test_setup_scope_and_theme(app, tmp_path):
         "Models",
         "Voice",
         "Personalize",
+        "Companion",
         "Safety",
         "Memory",
         "Setup",
@@ -328,11 +329,11 @@ def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
         close_next_dialog()
         panel.event_received("confirm.request", {"confirm_id": "a", "summary": "press enter"})
         panel.job = None
-        for overlay in (panel.ink, panel.buddy):
+        for overlay in (panel.ink, panel.companion.kite, panel.companion.pill):
             overlay.show()
             check(overlay)
             overlay.hide()
-        assert len(shown) == 9
+        assert len(shown) == 10
         assert [title for title, hidden in shown if not hidden] == []
     finally:
         panel.deleteLater()

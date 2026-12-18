@@ -101,13 +101,13 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
 | Companion flies to each action target, with a show toggle | `FreefallApp/SettingsView.swift:87` | `desktop/widgets.py:229`, `desktop/widgets.py:370` | ported | none |
-| Companion states (listening, thinking, working, waiting, paused, error, done) and its label pill | `FreefallClient/UI/Theme.swift:120` | none, a static kite icon at `desktop/widgets.py:241` | planned | none |
-| Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting | `FreefallApp/SettingsView.swift:88`, `FreefallApp/SettingsView.swift:105`, `FreefallClient/UI/BuddyModel.swift:106` | none, the kite hides after 1.6 s at `desktop/widgets.py:267` | planned | none |
+| Companion states (listening, thinking, working, waiting, paused, error, done) and its label pill | `FreefallClient/UI/Theme.swift:120` | `desktop/companion.py:21`, `desktop/companion.py:124`, `desktop/companion.py:114`, `desktop/main.py:573`, `desktop/main.py:770` | ported | `desktop/test_companion.py::test_the_pill_names_what_the_brain_says`, `desktop/test_companion.py::test_the_pill_offers_stop_except_in_drive_and_holds_the_result`, `desktop/test_companion.py::test_stop_ignores_a_press_the_worker_posted`, `desktop/test_companion.py::test_a_task_drives_the_pill_from_start_to_done` |
+| Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting | `FreefallApp/SettingsView.swift:88`, `FreefallApp/SettingsView.swift:105`, `FreefallClient/UI/BuddyModel.swift:106` | `desktop/companion.py:52`, `desktop/companion.py:219`, `desktop/companion.py:245`, `desktop/settings/companion.py:14` | ported | `desktop/test_companion.py::test_the_kite_follows_the_pointer_when_idle_and_hides_when_told_not_to`, `desktop/test_companion.py::test_the_kite_flies_to_a_target_leaves_a_trail_then_returns`, `desktop/test_companion.py::test_a_flight_arcs_from_start_to_end_and_takes_longer_when_further`, `desktop/test_companion.py::test_the_companion_flies_to_the_planners_target` |
 | Draw boxes, arrows, steps, notes and answers on screen, with an on and off setting | `FreefallApp/SettingsView.swift:91`, `FreefallCore/Draw.swift:17` | `desktop/ink.py:66`, `desktop/widgets.py:369` | ported | `desktop/test_features.py::test_ink_painting_and_erase` |
 | Clear all drawings | `FreefallClient/UI/DrawOverlay.swift:56` | `desktop/main.py:276`, `desktop/main.py:301` | ported | none |
-| Clear drawings with one Esc, or dismiss one drawing by clicking it | `FreefallClient/ClientSession.swift:254`, `FreefallClient/UI/DrawOverlay.swift:68` | none, the ink layer ignores input at `desktop/ink.py:41` | planned | none |
-| Let the model see its drawings | `FreefallApp/SettingsView.swift:98` | none, `desktop/ink.py:51` always hides ink from capture | planned | none |
-| Let the model see the app's own windows | `FreefallApp/SettingsView.swift:271` | none, `desktop/main.py:318` always hides the panel from capture | planned | none |
+| Clear drawings with one Esc, or dismiss one drawing by clicking it | `FreefallClient/ClientSession.swift:254`, `FreefallClient/UI/DrawOverlay.swift:68` | `desktop/ink.py:30`, `desktop/ink.py:35`, `desktop/ink.py:133`, `desktop/ink.py:114` | ported | `desktop/test_companion.py::test_a_click_dismisses_one_drawing_and_the_last_clears_them`, `desktop/test_companion.py::test_the_workers_own_click_dismisses_nothing`, `desktop/test_companion.py::test_one_user_esc_clears_and_the_workers_esc_does_not`, `desktop/test_companion.py::test_an_esc_clears_the_drawings_and_tells_the_brain`, `desktop/test_companion.py::test_drawings_let_clicks_through_while_drive_runs` |
+| Let the model see its drawings | `FreefallApp/SettingsView.swift:98` | `desktop/main.py:231`, `desktop/settings/companion.py:21` | ported | `desktop/test_companion.py::test_the_model_sees_drawings_or_kitewake_only_when_allowed` |
+| Let the model see the app's own windows | `FreefallApp/SettingsView.swift:271` | `desktop/main.py:231`, `desktop/settings/companion.py:27` | ported | `desktop/test_companion.py::test_the_model_sees_drawings_or_kitewake_only_when_allowed` |
 
 ## Memory, routines, history
 
@@ -168,14 +168,14 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 47 |
+| ported | 52 |
 | windows-equivalent | 15 |
-| planned | 23 |
+| planned | 18 |
 | macos-only | 1 |
 | divergent | 4 |
 | windows-only | 11 |
 
-The planned rows ship in six pull requests, in this order.
+The planned rows ship in five pull requests, in this order.
 
 1. Onboarding and first model
    - Detect Codex, Claude and Antigravity accounts signed in on this computer
@@ -197,12 +197,6 @@ The planned rows ship in six pull requests, in this order.
    - Fall back to the system recognizer when speech to text fails
    - Warn when no microphone audio arrives, then stop
    - Choose the reply voice engine, voice and rate, and play a test reply
-5. Companion and ink
-   - Companion states (listening, thinking, working, waiting, paused, error, done) and its label pill
-   - Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting
-   - Let the model see its drawings
-   - Let the model see the app's own windows
-   - Clear drawings with one Esc, or dismiss one drawing by clicking it
-6. Updates
+5. Updates
    - Check for updates from the menu and once a day
    - Download, install and roll back an update

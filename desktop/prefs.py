@@ -21,6 +21,10 @@ PREFS = {
     "speed": "Normal",
     "pointer": "Standard",
     "countdown": 59,
+    "follow": True,
+    "companion_speed": "Normal",
+    "ink_seen": False,
+    "self_seen": False,
 }
 
 # Kept by the app and never shown in Settings. model_picked: Kitewake chose the planner, not the user.

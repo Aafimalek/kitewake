@@ -17,6 +17,7 @@ from engine import DEMO, SPEECH, Config, Request
 from history import show_history
 from hotkeys import Hotkeys
 from identity import VERSION
+from companion import Companion, State, region_point
 from ink import Ink
 from job import Job
 from library import Library
@@ -42,7 +43,7 @@ from PySide6.QtWidgets import (
 from settings import Settings
 import startup
 from tray import Tray
-from widgets import STYLE, Background, Buddy, Display, Target, button, icon, kite, note, theme
+from widgets import STYLE, Background, Display, Target, button, icon, kite, note, theme
 from wizard import Wizard
 
 
@@ -76,11 +77,11 @@ class Panel(QWidget):
             self.library.load()
         self.history = self.library.history
         self.candidate = None
-        self.ink = Ink()
+        self.ink = Ink(self.erase)  # the user cleared or dismissed the drawings
         self.speaker = None
         self.setObjectName("home")
         self.prefs = scratch() if testing else saved()
-        self.buddy = Buddy()
+        self.companion = Companion(self.cancel)
         self.setWindowTitle("Kitewake")
         self.setMinimumWidth(415)
         self.resize(480, 595)
@@ -223,10 +224,16 @@ class Panel(QWidget):
         QApplication.instance().installEventFilter(self)
 
     def eventFilter(self, watched, event):
-        # Keep every Kitewake window, dialogs and menus included, out of the screen stream.
         if event.type() == QEvent.Show and watched.isWidgetType() and watched.isWindow():
-            ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(watched.winId()), 0x11)
+            self.cloak(watched)
         return False
+
+    def cloak(self, window):
+        """Keep a Kitewake window, dialogs and menus included, out of the screen stream, unless Settings > Companion
+        lets the model see it. The drawings have a setting of their own."""
+        seen = self.prefs["ink_seen"] if window is self.ink else self.prefs["self_seen"]
+        affinity = 0 if seen else 0x11  # WDA_NONE or WDA_EXCLUDEFROMCAPTURE
+        ctypes.windll.user32.SetWindowDisplayAffinity(ctypes.c_void_p(window.winId()), affinity)
 
     def about_dialog(self):
         dialog = QDialog(self)
@@ -324,6 +331,12 @@ class Panel(QWidget):
             self.log.setPlainText("Could not unlock your saved data. The file is preserved.")
         self.update_mode()
         self.busy(False)
+        self.companion.configure(
+            not self.testing and self.prefs["buddy"], self.prefs["follow"], self.prefs["companion_speed"]
+        )
+        for window in QApplication.topLevelWidgets():
+            if window.isVisible():
+                self.cloak(window)
 
     def nativeEvent(self, kind, address):
         if self.hotkeys.handle(wintypes.MSG.from_address(int(address))):
@@ -555,6 +568,9 @@ class Panel(QWidget):
 
     def start(self, job, status):
         self.erase()
+        drive = not job.speech and job.engine.req.mode == "drive"
+        self.ink.set_clickable(not drive)
+        self.companion.begin(State.LISTENING if job.speech else State.THINKING, stoppable=not drive)
         self.candidate = None
         self.last_answer = ""
         self.copy_answer.hide()
@@ -589,6 +605,7 @@ class Panel(QWidget):
 
     def show_label(self, job, data):
         self.status.setText("●  " + data["label"])
+        self.companion.set_label(data["label"])
 
     def review_transcript(self, job, text):
         self.transcribed = True
@@ -693,8 +710,8 @@ class Panel(QWidget):
             verb = line.split(" ", 1)[0]
             if verb not in ("say", "done"):
                 self.append("›  " + ("Type text" if verb == "type" else line[:180]))
-            if self.planner != DEMO and self.prefs["buddy"]:
-                self.buddy.fly(data.get("desktop_region"), cmd.get("target"))
+            if self.planner != DEMO:  # the Demo's targets are on its sample screen
+                self.companion.fly(region_point(data.get("desktop_region"), cmd.get("target")))
 
     def update_task(self, job, data):
         if data.get("routine"):
@@ -729,7 +746,6 @@ class Panel(QWidget):
 
     def cancel(self):
         self.erase()
-        self.buddy.hide()
         if self.speaker:
             try:
                 self.speaker.Speak("", 19)
@@ -750,6 +766,8 @@ class Panel(QWidget):
         for box in self.questions:
             box.reject()
         self.busy(False)
+        self.ink.set_clickable(True)
+        self.companion.end(job.result)
         self.status.setText("●  " + job.result)
         if job.result == "Failed":
             self.status.setStyleSheet("background:#ffe2d9;color:#962b10")

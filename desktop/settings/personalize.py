@@ -1,4 +1,4 @@
-"""Appearance, the push-to-talk shortcut, Guide ink, the companion, Drive, saved history and sign-in."""
+"""Appearance, the push-to-talk shortcut, Drive, saved history and sign-in."""
 
 import startup
 from hotkeys import BINDINGS
@@ -16,8 +16,6 @@ class Personalize(Tab):
         self.form.addRow("Appearance", PrefCombo(prefs, "theme", ["System", "Light", "Dark"]))
         self.form.addRow(PrefCheck(prefs, "hotkey", "Enable global push to talk"))
         self.form.addRow("Shortcut", PrefCombo(prefs, "binding", list(BINDINGS)))
-        self.form.addRow(PrefCheck(prefs, "draw", "Show Guide annotations and answer cards"))
-        self.form.addRow(PrefCheck(prefs, "buddy", "Show the companion at action targets"))
         self.form.addRow(PrefCheck(prefs, "drive", "Allow Drive after confirming each task"))
         self.keep = QCheckBox("Remember my last 50 tasks on this PC")
         self.keep.setChecked(library.remember)

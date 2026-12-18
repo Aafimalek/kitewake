@@ -26,6 +26,10 @@ CHANGES = {
     "speed": ("Speed", "Careful"),
     "pointer": ("Pointer tolerance", "Assistive"),
     "countdown": ("Confirmation waits", 10),  # an item's data: the label reads "10 s"
+    "follow": ("Follow my cursor when idle", False),
+    "companion_speed": ("Companion speed", "Fast"),
+    "ink_seen": ("Let the model see its drawings", True),
+    "self_seen": ("Let the model see Kitewake", True),
 }
 
 
