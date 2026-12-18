@@ -273,7 +273,9 @@ def disclosure(r):
     else:
         lines.append("Hold to talk turns your voice into text on this PC.")
     if r.live:
-        lines.append(f"Live voice, when you start it, streams your microphone to {r.live}.")
+        lines.append(
+            f"Live voice, when you start it, streams your microphone and the shared screen or app to {r.live}."
+        )
     lines.append(
         "Notes you save in Memory are sent with your tasks. Kitewake asks before every task and names who "
         "receives it. Private shares one app instead of the screen. Press Esc twice to stop at any time."

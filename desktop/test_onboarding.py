@@ -8,7 +8,6 @@ import sys
 import onboarding
 import pytest
 from engine import DEMO, worker_path
-from onboarding import Consent, Step
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 from test_first_model import wait_until
 
@@ -49,19 +48,36 @@ def click(window, title):
 
 
 def test_a_fresh_install_opens_the_first_run_window_and_remembers_the_page(panel):
-    assert panel.onboarding_due()
-    panel.pick_first_model()  # stores the planner on this same launch
-    panel.onboard()
+    panel.launch()
+    assert panel.prefs.stored("model")  # the first-model pick saved a planner on this same launch
     assert panel.wizard.isVisible() and not panel.isVisible()
-    assert panel.wizard.flow.step == Step.AGENT
+    assert panel.wizard.flow.step == onboarding.Step.AGENT
     assert panel.prefs["onboarding"] == "agent"  # quitting here resumes here, not as an old install
     assert panel.onboarding_due()
 
 
 def test_an_install_from_before_the_first_run_window_is_not_asked(panel):
     panel.prefs["model"] = "anthropic:claude-sonnet-4-6"
-    assert not panel.onboarding_due()
+    panel.launch()
+    assert panel.wizard is None and panel.isVisible()
     assert panel.prefs["onboarding"] == "done"
+
+
+def test_a_planner_picked_while_the_disclosure_is_open_is_named_before_it_is_accepted(panel, monkeypatch):
+    import choice
+
+    monkeypatch.setattr(choice, "chatgpt_signed_in", lambda: True)
+    panel.prefs["model_picked"] = True  # the launch picked Demo, and the slow checks are still out
+    panel.onboard()
+    w = panel.wizard
+    click(w, "Continue")
+    assert "stay on this PC" in words(w)
+    panel.checked_this_pc((True, []))  # Codex answers: the ChatGPT plan
+    assert panel.prefs["model"] == "chatgpt:default"
+    assert "your request to OpenAI." in words(w)  # drawn again before anyone can accept it
+    assert not onboarding.Consent.load(panel.prefs["consent"]).covers(["OpenAI"])
+    click(w, "I understand")
+    assert onboarding.Consent.load(panel.prefs["consent"]).covers(["OpenAI"])
 
 
 def test_walking_through_saves_the_planner_the_consent_and_finishes(panel):
@@ -73,14 +89,14 @@ def test_walking_through_saves_the_planner_the_consent_and_finishes(panel):
     assert panel.prefs["model"] == "anthropic:claude-sonnet-4-6"
     assert not panel.prefs["model_picked"]  # the user chose it
     assert panel.planner == "anthropic:claude-sonnet-4-6"  # the panel shows it too
-    assert w.flow.step == Step.SHARE and panel.prefs["onboarding"] == "share"
+    assert w.flow.step == onboarding.Step.SHARE and panel.prefs["onboarding"] == "share"
     assert "your request to Anthropic." in words(w)
     assert not w.skip_button.isVisibleTo(w)  # never past the disclosure
     click(w, "I understand")
-    assert Consent.load(panel.prefs["consent"]).covers(["Anthropic"])
-    assert w.flow.step == Step.VOICE  # the microphone is on: Permissions is passed over
+    assert onboarding.Consent.load(panel.prefs["consent"]).covers(["Anthropic"])
+    assert w.flow.step == onboarding.Step.VOICE  # the microphone is on: Permissions is passed over
     click(w, "Continue")
-    assert w.flow.step == Step.PRACTICE and "Practice, optional" in words(w)
+    assert w.flow.step == onboarding.Step.PRACTICE and "Practice, optional" in words(w)
     click(w, "Done")
     assert panel.wizard is None and panel.isVisible()
     assert panel.prefs["onboarding"] == "done"
@@ -93,14 +109,14 @@ def test_the_permissions_page_shows_a_microphone_switch_that_is_off(panel, micro
     w = panel.wizard
     click(w, "Continue")
     click(w, "I understand")
-    assert w.flow.step == Step.PERMISSIONS
+    assert w.flow.step == onboarding.Step.PERMISSIONS
     assert "Step 2 of 3" in words(w) and "Off." in words(w)
     assert [b for b in w.findChildren(QPushButton) if b.text() == "Open microphone settings"]
     microphone["allowed"] = True  # turned on in Windows Settings: back here, the page says so
     w.show_page()
     assert "On. Hold to talk" in words(w)
     click(w, "Continue")  # works either way
-    assert w.flow.step == Step.VOICE
+    assert w.flow.step == onboarding.Step.VOICE
 
 
 def test_cloud_dictation_picked_on_voice_asks_again_before_practice(panel):
@@ -112,13 +128,13 @@ def test_cloud_dictation_picked_on_voice_asks_again_before_practice(panel):
     combo = next(c for c in w.voice.findChildren(type(w.models.model)) if c.key == "speech")
     combo.setCurrentText("deepseek:asr")
     click(w, "Continue")
-    assert w.flow.step == Step.SHARE  # DeepSeek is new: the disclosure again, not a dead Continue
+    assert w.flow.step == onboarding.Step.SHARE  # DeepSeek is new: the disclosure again, not a dead Continue
     assert "New since you last agreed: DeepSeek." in words(w)
     click(w, "I understand")
-    assert Consent.load(panel.prefs["consent"]).covers(["Anthropic", "DeepSeek"])
-    assert w.flow.step == Step.VOICE
+    assert onboarding.Consent.load(panel.prefs["consent"]).covers(["Anthropic", "DeepSeek"])
+    assert w.flow.step == onboarding.Step.VOICE
     click(w, "Continue")
-    assert w.flow.step == Step.PRACTICE
+    assert w.flow.step == onboarding.Step.PRACTICE
 
 
 def test_skip_keeps_the_planner_and_stops_at_the_disclosure(panel):
@@ -126,7 +142,7 @@ def test_skip_keeps_the_planner_and_stops_at_the_disclosure(panel):
     w = panel.wizard
     w.models.model.setCurrentText("anthropic:claude-sonnet-4-6")
     click(w, "Skip")
-    assert w.flow.step == Step.SHARE
+    assert w.flow.step == onboarding.Step.SHARE
     assert panel.prefs["model"] == DEMO  # Skip saves nothing
     assert "stay on this PC" in words(w)
 
@@ -139,8 +155,8 @@ def test_closing_midway_resumes_there_on_the_next_launch(panel):
     assert panel.wizard is None and panel.isVisible()
     assert panel.prefs["onboarding"] == "voice" and panel.onboarding_due()
     panel.onboard()
-    assert panel.wizard.flow.step == Step.VOICE
-    assert {Step.SHARE, Step.PERMISSIONS} <= panel.wizard.flow.seen
+    assert panel.wizard.flow.step == onboarding.Step.VOICE
+    assert {onboarding.Step.SHARE, onboarding.Step.PERMISSIONS} <= panel.wizard.flow.seen
 
 
 def test_no_task_starts_while_the_window_is_open(panel):
@@ -170,7 +186,7 @@ def test_run_onboarding_again_from_setup_starts_over(panel, app):
 
     QTimer.singleShot(0, again)
     panel.configure()
-    assert panel.wizard and panel.wizard.flow.step == Step.AGENT
+    assert panel.wizard and panel.wizard.flow.step == onboarding.Step.AGENT
     click(panel.wizard, "Continue")
     panel.wizard.close()
     assert panel.prefs["onboarding"] == "done"  # still done: no resume page for a repeat
@@ -227,7 +243,7 @@ def test_an_invalid_planner_keeps_the_agent_page(panel, monkeypatch):
     w = panel.wizard
     w.models.model.setCurrentText("nonsense")
     click(w, "Continue")
-    assert w.flow.step == Step.AGENT and warned
+    assert w.flow.step == onboarding.Step.AGENT and warned
     assert panel.prefs["model"] == DEMO
 
 
@@ -240,6 +256,20 @@ def test_the_first_look_plans_a_scroll_on_the_sample_screen(panel, app):
     assert "scroll 640 400 0 360" in w.looked.text()
     assert "nothing scrolled or sent" in w.looked.text()
     assert panel.history == []  # not a task of the user's
+
+
+@pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")
+def test_the_first_look_survives_the_page_being_drawn_again(panel, app):
+    panel.onboard()
+    w = panel.wizard
+    click(w, "Show me")
+    panel.first_model_done.emit()  # the launch checks answer: an untouched Agent page is drawn again
+    assert not w.look_button.isEnabled() and w.looked.isVisibleTo(w)  # still running, and says so
+    click(w, "Skip")
+    click(w, "Back")
+    wait_until(app, lambda: w.job is None, 30000)
+    assert w.looked.isVisibleTo(w) and "scroll 640 400 0 360" in w.looked.text()
+    assert w.look_button.isEnabled()
 
 
 @pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")

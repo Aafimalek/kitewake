@@ -250,7 +250,7 @@ def test_the_disclosure_names_everyone_and_what_they_get():
     lines = disclosure(recipients(prefs))
     assert "your request to Anthropic." in lines[0]
     assert lines[1] == "Hold to talk sends your voice to DeepSeek to turn it into text."
-    assert lines[2] == "Live voice, when you start it, streams your microphone to Google."
+    assert lines[2] == "Live voice, when you start it, streams your microphone and the shared screen or app to Google."
     assert listed(["A"]) == "A" and listed(["A", "B"]) == "A and B" and listed("ABC") == "A, B and C"
 
 

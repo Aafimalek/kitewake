@@ -9,7 +9,6 @@ import os
 import onboarding
 from engine import DEMO, Request
 from job import Job
-from onboarding import Consent, Facts, Flow, Step
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
@@ -42,6 +41,7 @@ class Wizard(QWidget):
         self.panel, self.prefs = panel, panel.prefs
         self.again = again  # started from Settings: the first run's resume page is not touched
         self.job = None
+        self.look_text = ""  # the first look's progress or result, kept when the Agent page is drawn again
         self.page = None
         self.setWindowTitle("Welcome to Kitewake")
         self.setMinimumSize(520, 560)
@@ -80,12 +80,14 @@ class Wizard(QWidget):
         footer.addWidget(self.primary)
         layout.addLayout(footer)
         panel.first_model_done.connect(self.picked)
-        self.flow = Flow() if again else Flow.resume(self.prefs["onboarding"], self.facts())
+        self.flow = onboarding.Flow() if again else onboarding.Flow.resume(self.prefs["onboarding"], self.facts())
         self.show_page()
 
     def facts(self):
         names = onboarding.recipients(self.prefs).names
-        return Facts(Consent.load(self.prefs["consent"]).covers(names), onboarding.microphone_allowed())
+        return onboarding.Facts(
+            onboarding.Consent.load(self.prefs["consent"]).covers(names), onboarding.microphone_allowed()
+        )
 
     # Pages
 
@@ -112,12 +114,14 @@ class Wizard(QWidget):
         f, flow = self.facts(), self.flow
         self.back_button.setEnabled(flow.can_go_back)
         self.skip_button.setVisible(flow.can_skip)
-        stale = flow.step > Step.SHARE and not f.consent_covered
+        stale = flow.step > onboarding.Step.SHARE and not f.consent_covered
         if stale:
             self.primary.setText("Review what is sent")
         else:
-            self.primary.setText({Step.SHARE: "I understand", Step.PRACTICE: "Done"}.get(flow.step, "Continue"))
-        self.primary.setEnabled(stale or flow.step != Step.PRACTICE or flow.can_finish(f))
+            self.primary.setText(
+                {onboarding.Step.SHARE: "I understand", onboarding.Step.PRACTICE: "Done"}.get(flow.step, "Continue")
+            )
+        self.primary.setEnabled(stale or flow.step != onboarding.Step.PRACTICE or flow.can_finish(f))
 
     def tab(self, tab):
         """A Settings tab as this page's body, under its own heading."""
@@ -144,14 +148,15 @@ class Wizard(QWidget):
         self.look_button = button("Show me", self.look, "normal")
         self.body.addWidget(self.look_button, 0, Qt.AlignLeft)
         self.looked = note("")
-        self.looked.hide()
         self.body.addWidget(self.looked)
+        self.show_look()
 
     def share_page(self):
         r = onboarding.recipients(self.prefs)
+        self.shown = r.names  # "I understand" accepts these, and only these
         for line in onboarding.disclosure(r):
             self.body.addWidget(note(line))
-        if new := onboarding.new_line(Consent.load(self.prefs["consent"]), r.names):
+        if new := onboarding.new_line(onboarding.Consent.load(self.prefs["consent"]), r.names):
             self.body.addWidget(note(new, "heading"))
 
     def permissions_page(self):
@@ -213,11 +218,15 @@ class Wizard(QWidget):
         if self.flow.review(f):
             return self.show_page()
         step = self.flow.step
-        if step == Step.AGENT and not self.save(self.models) or step == Step.VOICE and not self.save(self.voice):
+        if (
+            step == onboarding.Step.AGENT
+            and not self.save(self.models)
+            or step == onboarding.Step.VOICE
+            and not self.save(self.voice)
+        ):
             return None
-        if step == Step.SHARE:
-            names = onboarding.recipients(self.prefs).names
-            self.prefs["consent"] = Consent.load(self.prefs["consent"]).accept(names).stored
+        if step == onboarding.Step.SHARE:
+            self.prefs["consent"] = onboarding.Consent.load(self.prefs["consent"]).accept(self.shown).stored
         f = self.facts()
         if self.flow.next(f) or self.flow.review(f):
             return self.finish() if self.flow.finished else self.show_page()
@@ -233,14 +242,23 @@ class Wizard(QWidget):
             self.show_page()
 
     def picked(self):
-        """The launch's first-model checks answered. An untouched planner box follows the pick."""
-        if self.flow.step != Step.AGENT or self.models.model.currentText() != self.built_model:
-            return
+        """The launch's first-model checks answered, and may have changed the planner.
+
+        An untouched planner box follows the pick. The disclosure is drawn again for whoever receives data now,
+        and a later page offers to review it when the consent no longer covers them."""
+        step = self.flow.step
+        if step == onboarding.Step.SHARE:
+            return self.show_page()
+        if step != onboarding.Step.AGENT:
+            return self.update_buttons()
+        if self.models.model.currentText() != self.built_model:
+            return None
         if self.models.key.secret.text():
             self.models.model.setCurrentText(self.prefs["model"])  # keeps the pasted key
             self.built_model = self.prefs["model"]
         else:
             self.show_page()  # the pick, and the offer the checks found
+        return None
 
     def practice(self):
         if self.flow.may_send(self.facts()) and self.flow.next(self.facts()):
@@ -259,14 +277,18 @@ class Wizard(QWidget):
     def look(self):
         if self.job:
             return
-        self.look_button.setEnabled(False)
-        self.looked.setText("Planning on the sample screen…")
-        self.looked.show()
+        self.look_text = "Planning on the sample screen…"
         self.lines = []
         self.job = Job(Request(FIRST_LOOK))
         self.job.event.connect(self.look_event)
         self.job.finished.connect(self.looked_done)
         self.job.start()
+        self.show_look()
+
+    def show_look(self):
+        self.look_button.setEnabled(self.job is None)
+        self.looked.setText(self.look_text)
+        self.looked.setVisible(bool(self.look_text))
 
     def look_event(self, kind, data):
         if kind == "computer.commands":
@@ -276,21 +298,23 @@ class Wizard(QWidget):
 
     def looked_done(self):
         job, self.job = self.job, None
-        result = job.result
-        job.deleteLater()
-        if self.flow.step != Step.AGENT:
-            return  # the page is gone
-        self.look_button.setEnabled(True)
-        if result == "Done":
-            self.looked.setText(
-                "\n".join(self.lines) + "\nThat is a dry run: the plan, shown, with nothing scrolled or sent."
+        if job.result == "Done":
+            self.look_text = "\n".join(
+                [*self.lines, "That is a dry run: the plan, shown, with nothing scrolled or sent."]
             )
         else:
-            self.looked.setText("The first look did not finish. Try it again, or continue.")
+            self.look_text = "The first look did not finish. Try it again, or continue."
+        job.deleteLater()
+        if self.flow.step == onboarding.Step.AGENT:
+            self.show_look()
 
     def changeEvent(self, event):
         # Back from Windows Settings: show a microphone switch turned on there.
-        if event.type() == QEvent.ActivationChange and self.isActiveWindow() and self.flow.step == Step.PERMISSIONS:
+        if (
+            event.type() == QEvent.ActivationChange
+            and self.isActiveWindow()
+            and self.flow.step == onboarding.Step.PERMISSIONS
+        ):
             if onboarding.microphone_allowed() != self.microphone:
                 self.show_page()
         super().changeEvent(event)
@@ -305,9 +329,9 @@ class Wizard(QWidget):
 
 # Each page's heading and how it is drawn. The Agent and Voice tabs bring their own heading.
 PAGES = {
-    Step.AGENT: (None, Wizard.agent_page),
-    Step.SHARE: ("What is sent, and to whom", Wizard.share_page),
-    Step.PERMISSIONS: ("What Windows lets Kitewake do", Wizard.permissions_page),
-    Step.VOICE: (None, Wizard.voice_page),
-    Step.PRACTICE: ("Try it", Wizard.practice_page),
+    onboarding.Step.AGENT: (None, Wizard.agent_page),
+    onboarding.Step.SHARE: ("What is sent, and to whom", Wizard.share_page),
+    onboarding.Step.PERMISSIONS: ("What Windows lets Kitewake do", Wizard.permissions_page),
+    onboarding.Step.VOICE: (None, Wizard.voice_page),
+    onboarding.Step.PRACTICE: ("Try it", Wizard.practice_page),
 }

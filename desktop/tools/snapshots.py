@@ -132,7 +132,7 @@ def render(out):
         panel.hide()
         panel.deleteLater()
         app.sendPostedEvents(None, QEvent.DeferredDelete)
-    from onboarding import Flow, Step
+    import onboarding
 
     for theme in ("Light", "Dark"):
         store = prefs()
@@ -144,8 +144,8 @@ def render(out):
         store.sync()
         panel = Panel()
         panel.onboard()
-        for step in Step:
-            panel.wizard.flow = Flow.walked(step)
+        for step in onboarding.Step:
+            panel.wizard.flow = onboarding.Flow.walked(step)
             panel.wizard.show_page()
             app.processEvents()
             panel.wizard.grab().save(str(out / f"onboarding-{theme.lower()}-{step.value}-{step.key}.png"))

@@ -63,7 +63,6 @@ from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QStyleOptionBut
 
 app = QApplication([])
 from main import Panel
-from onboarding import Flow, Step
 from widgets import STYLE
 
 app.setStyle("Fusion")
@@ -72,8 +71,8 @@ panel = Panel(testing=True)
 panel.onboard()
 w = panel.wizard
 w.resize(w.minimumSize())
-for step in Step:
-    w.flow = Flow.walked(step)
+for step in onboarding.Step:
+    w.flow = onboarding.Flow.walked(step)
     w.show_page()
     app.processEvents()
     assert not w.scroll.horizontalScrollBar().isVisible(), step

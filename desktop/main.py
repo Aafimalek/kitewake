@@ -349,8 +349,17 @@ class Panel(QWidget):
         if dialog.onboard:
             self.onboard(again=True)
 
+    def launch(self):
+        """What a launch shows: the first-run window until it is done, else the panel."""
+        first_run = self.onboarding_due()  # before pick_first_model, which saves a planner
+        self.pick_first_model()
+        if first_run:
+            self.onboard()
+        else:
+            self.show()
+
     def onboarding_due(self):
-        """True until the first run is done. Call before pick_first_model, which saves a planner."""
+        """True until the first run is done."""
         if not self.prefs["onboarding"] and self.prefs.stored("model"):
             self.prefs["onboarding"] = "done"  # installed before the first-run window existed
         return self.prefs["onboarding"] != "done"
@@ -850,12 +859,7 @@ def main():
         panel.job.finished.connect(check)
     else:
         panel.answer_launches(instance)
-        first_run = panel.onboarding_due()
-        panel.pick_first_model()
-        if first_run:
-            panel.onboard()
-        else:
-            panel.show()
+        panel.launch()
     return app.exec()
 
 
