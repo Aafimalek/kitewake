@@ -37,8 +37,8 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Type a request and press Enter or Run | `FreefallApp/PopoverView.swift:177` | `desktop/main.py:237` | ported | `desktop/test_windows_services.py::test_panel_completes_demo_and_recovers` (needs the worker build) |
 | Status pill in the header | `FreefallApp/PopoverView.swift:83` | `desktop/main.py:212`, `desktop/main.py:582` | ported | none |
 | Stop button and elapsed time for the running task | `FreefallApp/PopoverView.swift:292` | `desktop/main.py:284`, `desktop/main.py:442` | ported | none |
-| Step timeline with per-step durations and the confirmation countdown | `FreefallApp/PopoverView.swift:284`, `FreefallApp/PopoverView.swift:323` | none, the activity log at `desktop/main.py:657` lists command lines only | planned | none |
-| Recent tasks with result, duration and age, and See all | `FreefallApp/PopoverView.swift:340` | none, the "Recent" heading at `desktop/main.py:266` labels the activity log | planned | none |
+| Step timeline with per-step durations and the confirmation countdown | `FreefallApp/PopoverView.swift:284`, `FreefallApp/PopoverView.swift:323` | `desktop/main.py:599`, `desktop/main.py:773`, `desktop/main.py:780`, `desktop/main.py:731` | windows-equivalent: the timeline is the activity area's own text, one row per command with what it cost, and a row that counts down while the confirmation is open. A row names the command line, not the Mac's plain words, and the text a line would type is dropped | `desktop/test_history.py::test_each_step_of_a_running_task_shows_its_command_and_how_long_it_took`, `desktop/test_history.py::test_a_clock_the_brain_sends_again_replaces_the_first_one`, `desktop/test_history.py::test_a_confirmation_counts_down_on_the_timeline_and_the_wait_is_charged_to_its_step`, `desktop/test_history.py::test_no_typed_value_reaches_the_timeline_or_the_saved_history` |
+| Recent tasks with result, duration and age, and See all | `FreefallApp/PopoverView.swift:340` | `desktop/main.py:210`, `desktop/main.py:614` | ported | `desktop/test_history.py::test_the_panel_lists_the_last_three_tasks_with_result_duration_and_age`, `desktop/test_history.py::test_the_panel_says_so_when_no_task_has_run`, `desktop/test_history.py::test_see_all_opens_the_history_window`, `desktop/test_layout.py::test_the_recent_list_and_the_clocks_of_each_action_fit_at_every_scale` |
 | Copy the latest answer | `FreefallApp/PopoverView.swift:268`, `FreefallApp/AppState.swift:1439` | `desktop/main.py:455` | ported | none |
 | Insert the answer into the field you were in, through the safety checks | `FreefallApp/PopoverView.swift:270`, `FreefallApp/AppState.swift:1448` | `desktop/main.py:505`, `desktop/engine.py:282`, `desktop/engine.py:371`, `src/freefall/server/session.py:1596` | ported | `desktop/test_insert.py::test_insert_reply_types_the_last_reply_and_keeps_it`, `desktop/test_insert.py::test_an_insert_is_done_only_when_the_line_ran`, `desktop/test_insert.py::test_an_insert_asks_no_planner_and_needs_no_planner_key`, `desktop/test_insert.py::test_insert_needs_a_real_model_and_a_mode_that_types`, `desktop/test_insert.py::test_a_finished_insert_says_what_happened_and_keeps_the_reply` |
 | Follow-up requests in the same session | `FreefallClient/ClientSession.swift:511` | none, see `README.md:55` | divergent: `README.md:55` says each request starts a new session | none |
@@ -118,10 +118,10 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Notes sent with every real task | none | `desktop/widgets.py:384` | windows-only | `desktop/test_features.py::test_setup_scope_and_theme` |
 | Save, preview and run routines | none | `desktop/main.py:765`, `desktop/main.py:844` | windows-only | `desktop/test_features.py::test_routine_rejects_wrong_scope_before_launch`, `desktop/test_fixture.py::test_native_private_task` (opt-in) |
 | History window with search | `FreefallApp/HistoryView.swift:47` | `desktop/main.py:777` | ported | none |
-| History grouped by day, with six clocks and waited time per action | `FreefallApp/HistoryView.swift:24`, `FreefallApp/HistoryView.swift:125` | none | planned | none |
+| History grouped by day, with six clocks and waited time per action | `FreefallApp/HistoryView.swift:24`, `FreefallApp/HistoryView.swift:125` | `desktop/history.py:84`, `desktop/history.py:24`, `desktop/tasks.py:7`, `desktop/main.py:780` | windows-equivalent: the same six clocks under Today, Yesterday and Earlier, written as a column each in a fixed-width table rather than drawn as one stacked bar per action | `desktop/test_history.py::test_history_groups_tasks_under_day_headings`, `desktop/test_history.py::test_history_shows_the_six_clocks_and_the_waited_time_of_every_action`, `desktop/test_history.py::test_a_day_heading_is_never_selected_in_place_of_a_task`, `desktop/test_layout.py::test_the_recent_list_and_the_clocks_of_each_action_fit_at_every_scale` |
 | Run a past task again | `FreefallApp/HistoryView.swift:99` | `desktop/main.py:844` | windows-equivalent: Reuse prompt puts the text back in the input for review | none |
-| Copy a task's log | `FreefallApp/HistoryView.swift:103` | none | planned | none |
-| History kept across launches | `FreefallApp/AppState.swift:521` | `desktop/widgets.py:372`, `desktop/library.py:36` | windows-equivalent: opt-in, DPAPI-encrypted, up to 50 tasks | `desktop/test_features.py::test_protected_data_and_history_consent` |
+| Copy a task's log | `FreefallApp/HistoryView.swift:103` | `desktop/history.py:150`, `desktop/history.py:191` | ported | `desktop/test_history.py::test_copy_log_puts_every_action_and_its_time_on_the_clipboard`, `desktop/test_history.py::test_copy_log_is_offered_only_for_a_task_with_actions` |
+| History kept across launches | `FreefallApp/AppState.swift:521` | `desktop/widgets.py:372`, `desktop/library.py:36`, `desktop/tasks.py:70` | windows-equivalent: opt-in, DPAPI-encrypted, up to 50 tasks. History saved before Kitewake timed each action still opens, with no actions and filed under Earlier | `desktop/test_features.py::test_protected_data_and_history_consent`, `desktop/test_history.py::test_a_finished_task_keeps_its_actions_and_its_waits_across_a_save`, `desktop/test_history.py::test_history_saved_before_actions_were_recorded_still_opens` |
 | Delete one entry or clear all history | none | `desktop/main.py:859` | windows-only | none |
 
 ## Settings and shortcuts
@@ -168,9 +168,9 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 59 |
-| windows-equivalent | 21 |
-| planned | 4 |
+| ported | 61 |
+| windows-equivalent | 23 |
+| planned | 0 |
 | macos-only | 1 |
 | divergent | 5 |
 | windows-only | 11 |
@@ -179,8 +179,3 @@ The planned rows ship in three pull requests, in this order.
 
 3. History, answer actions, report and logs
 The planned rows ship in five pull requests, in this order.
-3. History and answer actions
-   - Step timeline with per-step durations and the confirmation countdown
-   - Recent tasks with result, duration and age, and See all
-   - History grouped by day, with six clocks and waited time per action
-   - Copy a task's log
