@@ -308,6 +308,7 @@ class Session:
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self._prepared = None
         self.display = 0
         self.live = None
         # Live start attempts so far: a late stop of an older Live reports its
@@ -442,7 +443,7 @@ class Session:
         to that app's pid and nowhere else."""
         return mode in ("dry-run", "guide") or (mode == "background" and bool(self.target_app) and not self.local)
 
-    async def create(self, data):
+    async def create(self, data, *, warm=True):
         modes = data.get("modes", [])
         displays = data.get("displays", [])
         if not isinstance(modes, list) or not isinstance(displays, list):
@@ -498,6 +499,10 @@ class Session:
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
         await self.emit("computer.label.updated", label=self.status)
+        if warm:
+            self.start_warming()
+
+    def start_warming(self):
         if self.warming is None and split_spec(self.cfg.provider)[0] in WARM_VENDORS:
             self.warming = asyncio.create_task(self.warm_provider())
 
@@ -508,10 +513,12 @@ class Session:
         process starts; nothing about the screen is sent. Any failure is left
         for the first request to report, as before."""
         try:
-            await get_provider(self.cfg.provider, self.cfg).warm()
+            self._prepared = get_provider(self.cfg.provider, self.cfg)
+            await self._prepared.warm()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            self._prepared = None
             log(f"provider warm-up skipped: {type(exc).__name__}")
 
     def media(self, msg):
@@ -988,6 +995,8 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        if model is None and provider is None:
+            model, self._prepared = self._prepared, None
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,

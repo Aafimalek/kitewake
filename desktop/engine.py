@@ -17,6 +17,9 @@ from freefall.redact import redact
 from freefall.server.session import Session
 
 DEMO = "fake:demo"
+ASK_EACH = "Ask every time"
+ALLOW_OPEN = "Open commands only"
+ALLOW_ALL = "All tasks"
 MODELS = [
     DEMO,
     "chatgpt:default",
@@ -139,6 +142,7 @@ class Request:
     pointer: str = "standard"  # the worker's --pointer
     insert: bool = False  # type text, a reply Kitewake gave, into the focused field (Session.insert_answer)
     confirmations: bool = True
+    task_access: str = ASK_EACH
 
     def validate(self):
         if len(self.memory) > 2000 or self.screen and self.target:
@@ -184,18 +188,18 @@ class Request:
         if not self.text.strip() and not self.live:
             raise ValueError("Enter a task.")
 
-    def instant(self):
-        """True when the brain runs this as an instant command, so the planner and its key take no part.
+    def instant_intent(self):
+        """The command the brain can run without the planner or its key.
 
         The same rule as Session.start: a saved routine wins, and the Demo model keeps its own path."""
         from freefall.instant import match
         from freefall.server import routines
 
-        if self.model == DEMO or self.live:
-            return False
+        if self.model == DEMO or self.live or self.insert:
+            return None
         if routines.match(routines.catalog({"routines": list(self.routines)}), self.text, exact=self.routine_only):
-            return False
-        return match(self.text, platform="windows", app=self.target or None) is not None
+            return None
+        return match(self.text, platform="windows", app=self.target or None)
 
 
 async def packet(stream):
@@ -276,7 +280,7 @@ class Desktop:
                     data["capabilities"].extend(["draw", "desktop.draw"])
                 self.approved.set()
                 data["confirmations"] = self.req.confirmations
-                await self.session.create(data)
+                await self.session.create(data, warm=False)
                 self.session.memory = self.req.memory.strip()
                 self.session.routines = routines.catalog({"routines": list(self.req.routines)})
                 if self.req.routine_only and not routines.match(self.session.routines, self.req.text, exact=True):
@@ -387,7 +391,8 @@ class Desktop:
             stt_language=r.language,
             codex_bin="windows-store",
         )
-        quiet = r.instant() or r.insert  # the planner is not asked: an Insert is one typed line through the gate
+        intent = r.instant_intent()
+        quiet = intent is not None or r.insert
         if r.model.startswith("chatgpt:") and not quiet:
             from freefall.providers._store import store_codex
 
@@ -418,6 +423,9 @@ class Desktop:
             for k, v in os.environ.items()
             if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"}
         }
+        local_open = intent is not None and intent.kind == "open" and r.decision == "local"
+        if not r.live and (r.task_access == ALLOW_ALL or (r.task_access == ALLOW_OPEN and local_open)):
+            env["KITEWAKE_TASK_ACCESS"] = r.task_access
         p = await asyncio.create_subprocess_exec(
             str(worker_path()),
             "--speed",
@@ -436,6 +444,9 @@ class Desktop:
             env=env,
         )
         self.writer = p.stdin
+        if not quiet:
+            # Only start the local app-server. Screen and task data wait for worker consent.
+            self.session.start_warming()
         self.first_frame = asyncio.Event()
         self.approved = asyncio.Event()
         reader = asyncio.create_task(self.receive(p.stdout))

@@ -70,6 +70,72 @@ def test_the_safety_tab_reaches_the_worker(app, panel, monkeypatch, launched):  
     assert args[5] == "dry-run"
 
 
+def test_a_failed_settings_save_does_not_grant_access(panel, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox, QPlainTextEdit
+    from settings import Settings
+
+    def fail():
+        raise OSError
+
+    monkeypatch.setattr(panel.library, "save", fail)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    dialog = Settings(panel, panel.prefs, panel.library)
+    field(dialog, "Task access").setCurrentText("All tasks")
+    dialog.findChild(QPlainTextEdit).setPlainText("A new note")
+    dialog.save()
+    assert panel.prefs["task_access"] == "Ask every time"
+
+
+def test_task_access_can_allow_open_commands_or_all_tasks_and_be_revoked(panel, monkeypatch):
+    import asyncio
+
+    from settings.safety import Safety
+
+    panel.prefs["model"] = "ollama:test"
+    panel.prefs["drive"] = True
+    panel.load()
+    next(b for b in panel.group.buttons() if b.property("mode") == "drive").click()
+    jobs, access = [], []
+    monkeypatch.setattr(type(panel), "start", lambda self, job, status: jobs.append(job))
+    monkeypatch.setenv("KITEWAKE_TASK_ACCESS", "All tasks")
+
+    async def worker(*args, env, **kwargs):
+        access.append(env.get("KITEWAKE_TASK_ACCESS"))
+        raise OSError("no worker")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", worker)
+
+    def run(text, *, live=False):
+        panel.ask.setText(text)
+        panel.submit(live=live)
+        with pytest.raises(OSError, match="no worker"):
+            asyncio.run(jobs.pop().engine.run())
+        return access.pop()
+
+    def choose(value):
+        tab = Safety(panel.prefs, panel.library)
+        field(tab, "Task access").setCurrentText(value)
+        assert tab.save()
+        panel.load()
+        reopened = Safety(panel.prefs, panel.library)
+        assert field(reopened, "Task access").currentText() == value
+
+    assert run("open Brave") is None
+    choose("Open commands only")
+    assert run("open Brave") == "Open commands only"
+    assert run("open youtube.com") == "Open commands only"
+    assert run("open Brave open youtube.com") == "Open commands only"
+    assert run("scroll down") is None
+    assert run("summarize this page") is None
+    choose("All tasks")
+    assert run("summarize this page") == "All tasks"
+    assert run("open Brave") == "All tasks"
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture")
+    assert run("", live=True) is None
+    choose("Ask every time")
+    assert run("open Brave") is None
+
+
 def test_safety_can_skip_risky_prompts_but_still_asks_before_closing(panel, monkeypatch):
     import asyncio
 

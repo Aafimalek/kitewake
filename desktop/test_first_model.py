@@ -429,7 +429,7 @@ def test_kitewake_skips_the_planner_only_where_the_brain_does_in_any_app(text, i
     from freefall.instant import match
 
     # With no target the brain checks the app in front, which Kitewake cannot know before the task starts.
-    assert Request(text, "openai:gpt-6-luna").instant() == instant
+    assert (Request(text, "openai:gpt-6-luna").instant_intent() is not None) == instant
     if instant:
         assert all(match(text, platform="windows", app=app) for app in (None, "Notepad", "chrome", "Code"))
 

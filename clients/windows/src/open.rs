@@ -24,6 +24,8 @@ const MAX_LINK_CHARS: usize = 200;
 pub enum OpenTarget {
     /// An http, https or mailto link, exactly as written.
     Link(String),
+    /// A checked web link to open in Brave instead of the default browser.
+    Brave(String),
     /// An existing folder.
     Folder(PathBuf),
     /// A Start menu app: its display name and its AppsFolder parsing name.
@@ -37,7 +39,7 @@ impl OpenTarget {
             OpenTarget::App { display, .. } => Opened::App(display),
             OpenTarget::Folder(_) => Opened::Folder,
             OpenTarget::Link(url) if url.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:")) => Opened::Draft,
-            OpenTarget::Link(_) => Opened::Url,
+            OpenTarget::Link(_) | OpenTarget::Brave(_) => Opened::Url,
         }
     }
 }
@@ -125,6 +127,14 @@ pub fn resolve(name: &str, env: &impl OpenEnv) -> Result<OpenTarget, String> {
     }
     if let Some(url) = link(name)? {
         return Ok(OpenTarget::Link(url));
+    }
+    if let Some(address) = name.strip_prefix("Brave ")
+        && let Some(colon) = scheme_end(address)
+    {
+        if !matches!(address[..colon].to_ascii_lowercase().as_str(), "http" | "https") {
+            return Err(REFUSED.into());
+        }
+        return link(address)?.map(OpenTarget::Brave).ok_or_else(|| INVALID.into());
     }
     let low = name.to_lowercase();
     if let Some((_, folder)) = FOLDERS.iter().find(|(n, _)| *n == low)
@@ -456,6 +466,24 @@ mod tests {
         "mailto:a@example.com?subject=Hi%20there&body=x",
         "mailto:a@example.com?Subject=",
     ];
+
+    #[test]
+    fn brave_keeps_one_web_address_and_refuses_options_or_other_schemes() {
+        let url = "https://example.com/Watch?v=AbC&t=1#Top";
+        let site = open(&format!("Brave {url}")).unwrap();
+        assert_eq!(site, OpenTarget::Brave(url.into()));
+        assert_eq!(site.opened(), Opened::Url);
+        for other in [
+            "https://example.com --extra",
+            "https://a@example.com",
+            "https://example.com/%00",
+        ] {
+            assert_eq!(open(&format!("Brave {other}")), Err(INVALID.into()));
+        }
+        for other in ["mailto:user@example.com", "file:///path", "custom:foo"] {
+            assert_eq!(open(&format!("Brave {other}")), Err(REFUSED.into()));
+        }
+    }
 
     #[test]
     fn links_open_exactly_as_written() {

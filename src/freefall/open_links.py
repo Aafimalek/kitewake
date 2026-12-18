@@ -40,6 +40,10 @@ def instant_link(name: str) -> str | None:
 def link_error(name: str) -> str | None:
     """Plain app and folder names are resolved by the client as before."""
     name = name.strip()
+    if name.startswith("Brave ") and SCHEME.match(name[6:]):
+        name = name[6:]
+        if name.partition(":")[0].lower() not in {"http", "https"}:
+            return REFUSED
     if not SCHEME.match(name) or _DRIVE.match(name):
         return None
     if name.partition(":")[0].lower() not in {"http", "https", "mailto"}:

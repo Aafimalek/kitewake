@@ -102,6 +102,12 @@ def test_windows_prompt_preserves_coordinate_space_and_pointer():
     assert prompt.GRID_NOTE in text and prompt.POINT_PROMPT in text
 
 
+def test_windows_planner_submits_addresses_and_checks_that_the_page_loaded():
+    text = prompt.system_prompt(app_client=True)
+    assert 'open "Brave https://example.com"' in text
+    assert "address bar" in text and "press return" in text and "verify the destination" in text
+
+
 def test_windows_prompt_teaches_paths_that_type_as_written():
     # From public #1537 (fiodorov9): a single backslash in type "C:\new\temp"
     # is a new line and a tab, so the path would press return halfway. The
