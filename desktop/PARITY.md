@@ -175,7 +175,4 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 | divergent | 5 |
 | windows-only | 11 |
 
-The planned rows ship in three pull requests, in this order.
-
-3. History, answer actions, report and logs
-The planned rows ship in five pull requests, in this order.
+No row is planned. Every Mac feature is ported, has a Windows equivalent, or is recorded as macOS-only or divergent with the reason.
