@@ -145,10 +145,10 @@ impl Accessibility for RecordingAx {
     }
 }
 
-/// Owner, width and height of one captured frame.
-type FrameRecord = (Option<TargetBinding>, u32, u32);
+/// Owner, width and height of one captured frame, and the region it shows.
+type FrameRecord = (Option<TargetBinding>, u32, u32, [f64; 4]);
 
-/// Records the owner and size of every frame.
+/// Records the owner, size and region of every frame.
 struct RecordingCapture {
     inner: Box<dyn Capture>,
     frames: Rc<RefCell<Vec<FrameRecord>>>,
@@ -167,7 +167,7 @@ impl Capture for RecordingCapture {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let f = self.inner.grab(display, plan)?;
         assert_eq!(&f.jpeg[..2], &[0xFF, 0xD8], "a JPEG");
-        self.frames.borrow_mut().push((f.owner, f.width, f.height));
+        self.frames.borrow_mut().push((f.owner, f.width, f.height, plan.region));
         Ok(f)
     }
 }
@@ -233,7 +233,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     assert!(c.capture_once().unwrap(), "first Private-mode frame: {:?}", c.log);
 
     // Number the elements exactly as the client did, then script the planner.
-    let (owner, w, h) = *frames.borrow().last().unwrap();
+    let (owner, w, h, _) = *frames.borrow().last().unwrap();
     assert_eq!(owner, Some(target), "Private-mode frames come from the target only");
     let tree = trees.borrow().last().unwrap().clone();
     let (table, _) = privacy::element_table(&tree, target, [w, h]);
@@ -304,7 +304,7 @@ fn private_background_session_types_and_presses_through_ui_automation() {
         "the password field was read: {seen:?}"
     );
     assert!(reads.borrow().iter().all(|r| *r == target));
-    assert!(frames.borrow().iter().all(|(o, _, _)| *o == Some(target)));
+    assert!(frames.borrow().iter().all(|(o, ..)| *o == Some(target)));
 }
 
 #[test]
@@ -844,4 +844,170 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
         edit::len(window)
     );
     assert!(wrote.unwrap_err().starts_with("insert_unverified"));
+}
+
+/// Careful Drive through the session, in Private mode on the fixture: a
+/// move from off its window jumps and says why, the next click glides in
+/// steps the hooks see as the agent's own moves, every one on the fixture,
+/// and a key from the user mid-glide takes over before the click.
+#[test]
+fn careful_drive_glides_on_the_target_and_a_user_key_takes_over_mid_glide() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::plan::{PlannedEvent, Speed};
+    use freefall_client_core::safety::{EVENT_TAG, UserEventKind};
+    use freefall_client_core::transport::{Incoming, MemTransport, Transport, mem_pair};
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_F24,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    assert_eq!(target.pid, fx.pid);
+    // Park the pointer off the fixture (at 120,120, 440x200) with the agent's own tag.
+    let park = [PlannedEvent::MouseMove { x: 5.0, y: 5.0 }];
+    let mut parker = win::backends(None, false).unwrap();
+    parker.input.post(&park, Mode::Drive, None).unwrap();
+
+    let monitor = win::monitor::Monitor::start().unwrap();
+    let ours = Rc::new(RefCell::new(Vec::<[i32; 2]>::new()));
+    let seen = ours.clone();
+    let mut b = win::backends(Some(target), false).unwrap();
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    b.capture = Box::new(RecordingCapture {
+        inner: b.capture,
+        frames: frames.clone(),
+    });
+    let (client_end, mut brain) = mem_pair();
+    let say = |brain: &mut MemTransport, kind: &str, data: String| {
+        let env = format!(r#"{{"type":"{kind}","id":"evt_b","session":"s_1","ts":1.0,"data":{data}}}"#);
+        brain.send_text(env).unwrap();
+    };
+    say(
+        &mut brain,
+        "session.created",
+        r#"{"session":"s_1","brain":"freefall/0.2"}"#.into(),
+    );
+    let mut cfg = ClientConfig::new(CLIENT_NAME);
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.speed = Speed::Careful;
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let mut c = Client::new(cfg, client_end, b);
+    c.set_user_monitor(Box::new(move || {
+        let events = monitor.drain();
+        seen.borrow_mut().extend(
+            events
+                .iter()
+                .filter(|e| e.tag == EVENT_TAG)
+                .filter_map(|e| match e.kind {
+                    UserEventKind::MouseMove { at } => at,
+                    _ => None,
+                }),
+        );
+        events
+    }));
+    c.start(Duration::from_secs(5)).unwrap();
+    assert!(c.capture_once().unwrap(), "{:?}", c.log);
+    let (_, w, h, region) = *frames.borrow().last().unwrap();
+    // Screen pixels to frame pixels. The fixture has no control below y 270.
+    let px = |x: f64, y: f64| {
+        (
+            ((x - region[0]) * f64::from(w) / region[2]) as i64,
+            ((y - region[1]) * f64::from(h) / region[3]) as i64,
+        )
+    };
+    let (start, end) = (px(150.0, 295.0), px(540.0, 295.0));
+    let run = |c: &mut Client<MemTransport>, brain: &mut MemTransport, id: &str, line: String| {
+        let cmd = format!(r#"{{"cmd_id":"{id}","line":"{line}","frame_seq":1,"mode":"drive"}}"#);
+        say(brain, "computer.commands", format!(r#"{{"cmds":[{cmd}]}}"#));
+        c.pump(Duration::from_secs(2)).unwrap();
+        // Everything the client said until it went quiet; frames are skipped.
+        let mut out = Vec::new();
+        loop {
+            match brain.recv(Duration::from_millis(300)) {
+                Ok(Some(Incoming::Text(t))) => out.push(t),
+                Ok(Some(Incoming::Binary(_))) => continue,
+                _ => break,
+            }
+        }
+        out.join("\n")
+    };
+
+    let first = run(&mut c, &mut brain, "c1", format!("move {} {}", start.0, start.1));
+    assert!(
+        first.contains("jump: the glide would leave the target app's window"),
+        "{first}"
+    );
+    ours.borrow_mut().clear();
+    let second = run(&mut c, &mut brain, "c2", format!("click {} {}", end.0, end.1));
+    assert!(second.contains(r#""ok":true"#) && !second.contains("glide"), "{second}");
+    std::thread::sleep(Duration::from_millis(200));
+    c.poll_user().unwrap();
+    let moves = ours.borrow().clone();
+    eprintln!(
+        "glide e2e: {} moves from {:?} to {:?}",
+        moves.len(),
+        moves.first(),
+        moves.last()
+    );
+    // 22 glide steps and the click's own move; the eased ends move less
+    // than a pixel, so some of them may land on one point.
+    assert!(moves.len() >= 10, "{moves:?}");
+    assert!(moves.windows(2).all(|p| p[1][0] >= p[0][0]), "{moves:?}");
+    assert!(
+        moves
+            .iter()
+            .all(|p| (120..560).contains(&p[0]) && (120..320).contains(&p[1])),
+        "{moves:?}"
+    );
+
+    // F24, a key no app on the runner acts on, pressed by the user mid-glide.
+    let user_key = std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(150));
+        let key = |flags| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_F24,
+                    wScan: 0,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        // SAFETY: two initialized keyboard records.
+        unsafe {
+            SendInput(
+                &[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)],
+                size_of::<INPUT>() as i32,
+            )
+        };
+    });
+    let third = run(&mut c, &mut brain, "c3", format!("click {} {}", start.0, start.1));
+    user_key.join().unwrap();
+    assert!(
+        third.contains("computer.input.nack") && third.contains(r#""cmd_ids":["c3"]"#),
+        "{third}"
+    );
+    assert!(third.contains("interrupted by the user"), "{third}");
+    let mut cursor = POINT::default();
+    // SAFETY: a plain read into a local.
+    unsafe { GetCursorPos(&mut cursor) }.unwrap();
+    assert!(cursor.x > 160, "stopped before reaching the click: {cursor:?}");
 }

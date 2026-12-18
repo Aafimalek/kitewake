@@ -101,6 +101,19 @@ pub trait Input {
     fn open(&self, _name: &str) -> Result<Opened, String> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
+    /// Where the pointer is now, in global points: where a Careful glide
+    /// starts. None (the default): this backend cannot say, so the pointer
+    /// jumps.
+    fn pointer(&self) -> Option<(f64, f64)> {
+        None
+    }
+    /// Private mode: whether a pointer at `x`, `y` is over the bound app's
+    /// own window, the check drive mode makes before every move. A Careful
+    /// glide checks its whole path with it before the first step. False
+    /// (the default): this backend cannot tell, so the pointer jumps.
+    fn on_target(&self, _x: f64, _y: f64, _target: TargetBinding) -> bool {
+        false
+    }
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.

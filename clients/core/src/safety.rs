@@ -114,6 +114,15 @@ struct MotionRule {
 }
 
 impl PointerTolerance {
+    pub fn parse(s: &str) -> Option<PointerTolerance> {
+        match s {
+            "sensitive" => Some(PointerTolerance::Sensitive),
+            "standard" => Some(PointerTolerance::Standard),
+            "assistive" => Some(PointerTolerance::Assistive),
+            _ => None,
+        }
+    }
+
     fn rule(self) -> MotionRule {
         match self {
             PointerTolerance::Sensitive => MotionRule {
@@ -298,6 +307,21 @@ mod tests {
     fn after(tolerance: PointerTolerance, moves: &[UserEvent]) -> Decision {
         let mut a = InputArbiter::with_tolerance(tolerance);
         moves.iter().map(|e| a.observe(*e, true)).last().unwrap()
+    }
+
+    #[test]
+    fn a_pointer_tolerance_parses_from_its_name_only() {
+        use PointerTolerance::*;
+        for (name, t) in [
+            ("sensitive", Sensitive),
+            ("standard", Standard),
+            ("assistive", Assistive),
+        ] {
+            assert_eq!(PointerTolerance::parse(name), Some(t));
+        }
+        for bad in ["", "Standard", "loose", "standard "] {
+            assert_eq!(PointerTolerance::parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

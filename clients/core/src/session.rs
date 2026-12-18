@@ -16,7 +16,7 @@ use crate::frames::{ChangeGate, FrameHistory, SentFrame};
 use crate::lines::{self, Button, Line};
 use crate::media::{self, MediaKind};
 use crate::owner;
-use crate::plan::{self, Mapping};
+use crate::plan::{self, Mapping, PlannedEvent, Speed};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, PointerTolerance, UserEvent};
@@ -39,6 +39,8 @@ pub struct ClientConfig {
     pub owner_token: Option<String>,
     /// How much pointer motion counts as the user taking over.
     pub pointer: PointerTolerance,
+    /// Careful: the pointer glides to each target in Drive (`glide`).
+    pub speed: Speed,
 }
 
 impl ClientConfig {
@@ -52,6 +54,7 @@ impl ClientConfig {
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
             pointer: PointerTolerance::Standard,
+            speed: Speed::Normal,
         }
     }
 }
@@ -583,8 +586,12 @@ impl<T: Transport> Client<T> {
                 self.wake = None;
             }
             let result = self.execute(&c);
-            self.finished.push(result);
-            self.queue.pop_front();
+            // A takeover while it ran (a glide polls the user between its
+            // steps) has already answered it, with the rest of the queue.
+            if self.queue.front().is_some_and(|q| q.cmd_id == c.cmd_id) {
+                self.finished.push(result);
+                self.queue.pop_front();
+            }
         }
         self.send_results()
     }
@@ -655,13 +662,22 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        self.post(&c.cmd_id, &events).map(|via| json!({ "via": via }))
+        self.post(&c.cmd_id, &events)
     }
 
-    /// Post planned events in drive or background mode.
-    fn post(&mut self, cmd_id: &str, events: &[plan::PlannedEvent]) -> Result<&'static str, String> {
-        match self.b.input.post(events, self.cfg.mode, self.binding()) {
-            Ok(via) => Ok(via),
+    /// Post planned events in drive or background mode, after a Careful
+    /// glide to the first move. Returns `observed`: the `via`, and a
+    /// Careful pointer that jumped says why in `glide`.
+    fn post(&mut self, cmd_id: &str, events: &[PlannedEvent]) -> Result<Value, String> {
+        let posted = self.glide(events).and_then(|jumped| {
+            let mut observed = json!({ "via": self.b.input.post(events, self.cfg.mode, self.binding())? });
+            if let Some(why) = jumped {
+                observed["glide"] = why.into();
+            }
+            Ok(observed)
+        });
+        match posted {
+            Ok(observed) => Ok(observed),
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
                 // the agent still holds before reporting the failure.
@@ -682,6 +698,47 @@ impl<T: Transport> Client<T> {
                 Err(e)
             }
         }
+    }
+
+    /// Careful speed in Drive: the pointer glides from where it is to the
+    /// first move of `events`, one `plan::glide` step every GLIDE_STEP_MS,
+    /// and the user monitor is polled between steps, so a takeover or Esc
+    /// twice stops it before anything is pressed. Private mode glides only
+    /// when every step is on the target's window, each checked again when
+    /// it is posted. Returns why the pointer jumped instead, when it did.
+    fn glide(&mut self, events: &[PlannedEvent]) -> Result<Option<&'static str>, String> {
+        let Some(&PlannedEvent::MouseMove { x, y }) = events.first() else {
+            return Ok(None);
+        };
+        if self.cfg.speed != Speed::Careful || self.cfg.mode != Mode::Drive {
+            return Ok(None);
+        }
+        if !self.b.input.held().is_empty() {
+            return Ok(Some("jump: the agent holds a key or button"));
+        }
+        let Some(from) = self.b.input.pointer() else {
+            return Ok(Some("jump: this client cannot read the pointer position"));
+        };
+        let path = plan::glide(from, (x, y));
+        let target = self.binding();
+        if let Some(t) = target
+            && !path.iter().all(|&(x, y)| self.b.input.on_target(x, y, t))
+        {
+            return Ok(Some("jump: the glide would leave the target app's window"));
+        }
+        for (x, y) in path {
+            let step = [
+                PlannedEvent::MouseMove { x, y },
+                PlannedEvent::Sleep {
+                    ms: plan::GLIDE_STEP_MS,
+                },
+            ];
+            self.b.input.post(&step, Mode::Drive, target)?;
+            if self.poll_user()? != Decision::Ignore {
+                return Err("bad_command: interrupted by the user".into());
+            }
+        }
+        Ok(None)
     }
 
     /// Let go of every key and button the agent holds (drive mode), as a stop
@@ -811,7 +868,7 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
-        let via = match self.b.ax.act(target, &current, &action) {
+        let mut observed = match self.b.ax.act(target, &current, &action) {
             // Nothing to press it with: click its centre (the macOS
             // client's fallback), through the input backend's checks for
             // any click (Private mode: on the target, not covered).
@@ -825,9 +882,10 @@ impl<T: Transport> Client<T> {
                 let events = plan::plan(&centre, &m)?;
                 self.post(&c.cmd_id, &events)?
             }
-            other => other?,
+            other => json!({ "via": other? }),
         };
-        Ok(json!({ "via": via, "element": read_back }))
+        observed["element"] = read_back;
+        Ok(observed)
     }
 
     /// Feed one user input event from the OS monitor. Esc twice stops the

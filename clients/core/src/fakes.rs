@@ -121,6 +121,11 @@ pub struct FakeInput {
     pub fail_after: Rc<RefCell<Option<usize>>>,
     /// Every name `open` was given; each opens as an app of that name.
     pub opened: Rc<RefCell<Vec<String>>>,
+    /// Where the pointer is: None until a test puts it somewhere or a move
+    /// is posted.
+    pub pointer: Rc<RefCell<Option<(f64, f64)>>>,
+    /// The bound app's window, `[x, y, w, h]` in global points (`on_target`).
+    pub window: Rc<RefCell<Option<[f64; 4]>>>,
 }
 
 impl Input for FakeInput {
@@ -141,6 +146,9 @@ impl Input for FakeInput {
         for e in events.iter().take(cut.unwrap_or(usize::MAX)) {
             self.posted.borrow_mut().push((mode, e.clone()));
             self.held.borrow_mut().apply(e);
+            if let PlannedEvent::MouseMove { x, y } = e {
+                *self.pointer.borrow_mut() = Some((*x, *y));
+            }
         }
         if cut.is_some_and(|n| n < events.len()) {
             self.release_all()?;
@@ -155,6 +163,14 @@ impl Input for FakeInput {
     fn open(&self, name: &str) -> Result<Opened, String> {
         self.opened.borrow_mut().push(name.into());
         Ok(Opened::App(name.into()))
+    }
+    fn pointer(&self) -> Option<(f64, f64)> {
+        *self.pointer.borrow()
+    }
+    fn on_target(&self, x: f64, y: f64, _target: TargetBinding) -> bool {
+        self.window
+            .borrow()
+            .is_some_and(|[wx, wy, w, h]| (wx..wx + w).contains(&x) && (wy..wy + h).contains(&y))
     }
     fn held(&self) -> Vec<String> {
         self.held.borrow().names()
@@ -204,6 +220,8 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub opened: Rc<RefCell<Vec<String>>>,
+    pub pointer: Rc<RefCell<Option<(f64, f64)>>>,
+    pub window: Rc<RefCell<Option<[f64; 4]>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
 }
 
@@ -212,17 +230,19 @@ pub struct FakeHandles {
 pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let mut capture = FakeCapture::new();
     let probe = FakeProbe::default();
+    let input = FakeInput::default();
     if let Some(t) = target {
+        let rect = [100.0, 100.0, 800.0, 500.0];
         capture.owner = Some(t);
         capture.windows.push(WindowInfo {
             owner: t,
-            rect: [100.0, 100.0, 800.0, 500.0],
+            rect,
             on_screen: true,
         });
         probe.alive.borrow_mut().insert(t.pid, t.start_time);
+        *input.window.borrow_mut() = Some(rect);
     }
     let ax = FakeAccessibility::default();
-    let input = FakeInput::default();
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         luma: capture.luma.clone(),
@@ -235,6 +255,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         opened: input.opened.clone(),
+        pointer: input.pointer.clone(),
+        window: input.window.clone(),
         alive: probe.alive.clone(),
     };
     (
