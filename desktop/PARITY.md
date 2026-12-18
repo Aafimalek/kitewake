@@ -7,12 +7,12 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
 | Tray icon, click opens the command box | `FreefallApp/main.swift:352` | `desktop/main.py:297`, `desktop/main.py:357` | ported | none |
-| Tray icon shows a dot while a task runs or the microphone is open, and its tooltip names the talk shortcut | `FreefallApp/main.swift:331`, `FreefallApp/main.swift:467` | `desktop/tray.py:10`, `desktop/tray.py:48`, `desktop/tray.py:58` | ported | `desktop/test_control.py::test_the_tray_shows_a_dot_and_names_what_runs` |
-| Settings in the tray menu | `FreefallApp/main.swift:385` | `desktop/tray.py:33`, `desktop/main.py:365` | ported | `desktop/test_control.py::test_settings_opens_from_the_tray_menu` |
+| Tray icon shows a dot while a task runs or the microphone is open, and its tooltip names the talk shortcut | `FreefallApp/main.swift:331`, `FreefallApp/main.swift:467` | `desktop/tray.py:10`, `desktop/tray.py:49`, `desktop/tray.py:59` | ported | `desktop/test_control.py::test_the_tray_shows_a_dot_and_names_what_runs` |
+| Settings in the tray menu | `FreefallApp/main.swift:385` | `desktop/tray.py:33`, `desktop/main.py:382` | ported | `desktop/test_control.py::test_settings_opens_from_the_tray_menu` |
 | Quit in the tray menu | `FreefallApp/main.swift:388` | `desktop/main.py:304` | ported | none |
 | Opening the app again focuses the running command box | `FreefallApp/main.swift:135` | `desktop/main.py:811`, `desktop/main.py:278` | ported | `desktop/test_features.py::test_second_launch_hands_off_to_the_running_copy`, `desktop/test_features.py::test_running_copy_comes_forward_when_launched_again` |
 | Floating command box when the menu-bar icon is hidden | `FreefallApp/main.swift:211` | none | macos-only: the notch and menu-bar overflow have no tray counterpart | none |
-| Open at login | `FreefallApp/SettingsView.swift:446`, `FreefallClient/Companion.swift:80` | `desktop/startup.py:28`, `desktop/startup.py:39`, `desktop/settings/personalize.py:30`, `desktop/main.py:882` | windows-equivalent: a value under the user's Run key starts the installed or portable app in the tray; a development run cannot turn it on | `desktop/test_control.py::test_the_installed_app_opens_at_sign_in_in_the_tray`, `desktop/test_control.py::test_a_sign_in_launch_waits_in_the_tray`, `desktop/test_control.py::test_a_development_run_cannot_turn_sign_in_on` |
+| Open at login | `FreefallApp/SettingsView.swift:446`, `FreefallClient/Companion.swift:80` | `desktop/startup.py:29`, `desktop/startup.py:40`, `desktop/settings/personalize.py:31`, `desktop/main.py:932` | windows-equivalent: a value under the user's Run key starts the installed or portable app in the tray; a development run cannot turn it on | `desktop/test_control.py::test_the_installed_app_opens_at_sign_in_in_the_tray`, `desktop/test_control.py::test_a_sign_in_launch_waits_in_the_tray`, `desktop/test_control.py::test_a_development_run_cannot_turn_sign_in_on` |
 | About window with version and credits | `FreefallApp/SettingsView.swift:552` | `desktop/main.py:320` | ported | `desktop/test_features.py::test_product_name_and_attribution` |
 | Stop and Clear annotations in the tray menu | none | `desktop/main.py:301` | windows-only | none |
 | Tray notification when a task ends while the panel is hidden | none | `desktop/main.py:744` | windows-only | none |
@@ -28,7 +28,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | Permissions page with System Settings links | `FreefallCore/Onboarding.swift:19`, `FreefallApp/SettingsView.swift:276` | `desktop/onboarding.py:345`, `desktop/wizard.py:162` | windows-equivalent: Windows asks no grant for capture or input, so the page reads the three microphone switches, links to them, and is passed over when they are on | `desktop/test_onboarding.py::test_the_microphone_is_allowed_unless_a_switch_is_off`, `desktop/test_onboarding.py::test_the_permissions_page_shows_a_microphone_switch_that_is_off` |
 | Demo model that needs no key | `FreefallApp/OnboardingAgentStep.swift:102` | `desktop/engine.py:18`, `desktop/main.py:387` | ported | `desktop/test_desktop.py::test_demo` (needs the worker build) |
 | Practice run on a sample app before real tasks | `FreefallApp/OnboardingView.swift:481` | `desktop/wizard.py:277`, `desktop/wizard.py:187`, `desktop/main.py:383` | windows-equivalent: the Agent page's first look plans "scroll down" on the Demo's sample screen, and the practice page ends with a dry run of it on your screen | `desktop/test_onboarding.py::test_the_first_look_plans_a_scroll_on_the_sample_screen` (needs the worker build), `desktop/test_onboarding.py::test_practice_finishes_and_runs_a_dry_run_on_this_screen` |
-| Run onboarding again from Settings | `FreefallApp/SettingsView.swift:117` | `desktop/settings/setup.py:33`, `desktop/main.py:367` | ported | `desktop/test_onboarding.py::test_run_onboarding_again_from_setup_starts_over` |
+| Run onboarding again from Settings | `FreefallApp/SettingsView.swift:117` | `desktop/settings/setup.py:43`, `desktop/main.py:367` | ported | `desktop/test_onboarding.py::test_run_onboarding_again_from_setup_starts_over` |
 
 ## Command box and task lifecycle
 
@@ -141,10 +141,10 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
-| Check for updates from the menu and once a day | `FreefallApp/main.swift:373`, `FreefallApp/SettingsView.swift:452`, `FreefallApp/UpdateController.swift:52` | none, `README.md:56` says updates are manual | planned | none |
-| Download, install and roll back an update | `FreefallCore/UpdateInstall.swift:312`, `FreefallCore/UpdateInstall.swift:381`, `FreefallApp/main.swift:378` | none | planned | none |
-| Copy a diagnostic report that leaves out keys and request text | `FreefallApp/SettingsView.swift:565`, `FreefallApp/PopoverView.swift:273`, `FreefallCore/DiagnosticReport.swift:66` | none | planned | none |
-| Rotating brain logs | `FreefallCore/BrainLogs.swift:3` | none | planned | none |
+| Check for updates from the menu and once a day | `FreefallApp/main.swift:373`, `FreefallApp/SettingsView.swift:452`, `FreefallApp/UpdateController.swift:52` | `desktop/updates.py:75`, `desktop/updates.py:134`, `desktop/tray.py:34`, `desktop/main.py:388`, `desktop/main.py:373`, `desktop/settings/personalize.py:22` | ported: GitHub releases tagged `desktop-vX.Y.Z`, drafts and prereleases skipped, a GitHub error refused rather than read as no releases | `desktop/test_updates.py::test_a_version_is_compared_as_numbers_and_never_as_text`, `desktop/test_updates.py::test_only_a_published_desktop_release_newer_than_this_one_is_offered`, `desktop/test_updates.py::test_a_github_error_is_refused_instead_of_read_as_no_releases`, `desktop/test_updates.py::test_the_daily_check_waits_a_day_and_a_click_never_waits`, `desktop/test_updates.py::test_nothing_is_asked_of_github_until_the_check_is_turned_on`, `desktop/test_updates.py::test_check_for_updates_in_the_tray_names_the_newer_version_and_opens_its_page`, `desktop/test_updates.py::test_the_daily_check_asks_github_once_a_day` |
+| Download, install and roll back an update | `FreefallCore/UpdateInstall.swift:312`, `FreefallCore/UpdateInstall.swift:381`, `FreefallApp/main.swift:378` | `desktop/main.py:401` opens the release page instead | divergent: the preview MSI is unsigned, so Kitewake never installs one for you. It names the newer version and opens its release page; you run the MSI, which upgrades in place and keeps your settings | `desktop/test_updates.py::test_check_for_updates_in_the_tray_names_the_newer_version_and_opens_its_page`, `desktop/test_updates.py::test_a_release_page_is_built_from_the_tag_kitewake_matched` |
+| Copy a diagnostic report that leaves out keys and request text | `FreefallApp/SettingsView.swift:565`, `FreefallApp/PopoverView.swift:273`, `FreefallCore/DiagnosticReport.swift:66` | `desktop/report.py:37`, `desktop/report.py:68`, `desktop/settings/setup.py:40` | windows-equivalent: Setup copies the versions, displays and scale, worker and speech helper, planner, mode preferences and the last log lines; Windows grants no capture or input permission to report | `desktop/test_updates.py::test_the_diagnostic_report_leaves_out_the_saved_key_and_the_request` |
+| Rotating brain logs | `FreefallCore/BrainLogs.swift:3` | `desktop/logs.py:39`, `desktop/main.py:929`, `desktop/job.py:38` | windows-equivalent: a RotatingFileHandler under `%LOCALAPPDATA%\Kitewake\logs` rotates by size rather than per launch, and every line passes through `freefall.redact` | `desktop/test_updates.py::test_a_task_result_reaches_the_log_without_what_was_asked`, `desktop/test_updates.py::test_a_failure_reaches_the_log_and_the_log_rotates_with_the_key_scrubbed` |
 | Check this PC | none | `desktop/widgets.py:421`, `desktop/widgets.py:428` | windows-only | none |
 
 ## Safety
@@ -153,9 +153,9 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | --- | --- | --- | --- | --- |
 | Esc twice stops everything | `FreefallCore/Safety.swift:24` | `clients/windows/src/hooks.rs:4` | ported | none |
 | Your own mouse or keyboard input takes over from Drive | `FreefallClient/InputTap.swift:6` | `clients/windows/src/hooks.rs:5` | ported | none |
-| Ask before sending, deleting, paying or entering a password | `FreefallClient/UI/BuddyViews.swift:197` | `desktop/main.py:678` | windows-equivalent: a modal Yes or No dialog that defaults to No and refuses after 59 s | `desktop/test_desktop.py::test_no_silent_approval` |
+| Ask before sending, deleting, paying or entering a password | `FreefallClient/UI/BuddyViews.swift:197` | `desktop/main.py:726` | windows-equivalent: a modal Yes or No dialog that defaults to No and refuses after 59 s | `desktop/test_desktop.py::test_no_silent_approval` |
 | Turn those confirmations off | `FreefallApp/SettingsView.swift:126` | none | divergent: `CONTRIBUTING.md:47` rules out bypassing the safety gate | none |
-| Confirmation countdown length and pointer tolerance | `FreefallApp/SettingsView.swift:132`, `FreefallApp/SettingsView.swift:146` | `desktop/settings/safety.py:19`, `desktop/main.py:675`, `clients/windows/src/bin/freefall-worker.rs:153` | ported | `desktop/test_control.py::test_a_confirmation_counts_down_and_refuses_when_time_runs_out`, `desktop/test_control.py::test_the_safety_tab_reaches_the_worker`, `desktop/test_control.py::test_a_target_named_like_a_flag_stays_a_target` |
+| Confirmation countdown length and pointer tolerance | `FreefallApp/SettingsView.swift:132`, `FreefallApp/SettingsView.swift:146` | `desktop/settings/safety.py:19`, `desktop/main.py:723`, `clients/windows/src/bin/freefall-worker.rs:153` | ported | `desktop/test_control.py::test_a_confirmation_counts_down_and_refuses_when_time_runs_out`, `desktop/test_control.py::test_the_safety_tab_reaches_the_worker`, `desktop/test_control.py::test_a_target_named_like_a_flag_stays_a_target` |
 | Keep password fields out of frames | `FreefallClient/SecureFieldMask.swift:7` | `clients/windows/src/win/capture.rs:344`, `clients/windows/src/uia.rs:106` | ported | `desktop/test_fixture.py::test_native_private_task` (opt-in) |
 
 ## Status
@@ -168,22 +168,19 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 
 | Verdict | Rows |
 | --- | --- |
-| ported | 58 |
-| windows-equivalent | 19 |
-| planned | 8 |
+| ported | 59 |
+| windows-equivalent | 21 |
+| planned | 4 |
 | macos-only | 1 |
-| divergent | 4 |
+| divergent | 5 |
 | windows-only | 11 |
 
 The planned rows ship in three pull requests, in this order.
 
 3. History, answer actions, report and logs
+The planned rows ship in five pull requests, in this order.
+3. History and answer actions
    - Step timeline with per-step durations and the confirmation countdown
    - Recent tasks with result, duration and age, and See all
    - History grouped by day, with six clocks and waited time per action
    - Copy a task's log
-   - Copy a diagnostic report that leaves out keys and request text
-   - Rotating brain logs
-4. Updates
-   - Check for updates from the menu and once a day
-   - Download, install and roll back an update
