@@ -190,8 +190,8 @@ class Ink(QWidget):
         now = time.monotonic()
         self.marks.append((shape, params, rect, points, now, math.inf if params.get("keep") else now + ttl))
         self.escape.watch(True)
-        self.show()
         self.clock.start(33)
+        self.show()
         self.update()
         return True
 
@@ -201,8 +201,10 @@ class Ink(QWidget):
         fw, fh = self.region[-2:]
         painter.scale(self.width() / fw, self.height() / fh)
         now = time.monotonic()
+        needs_tick = False
         for mark in self.marks:
             shape, a, rect, points, started, end = mark
+            needs_tick |= math.isfinite(end)
             painter.save()
             painter.setOpacity(min(1, max(0, (end - now) * 3)))
             name = a.get("color", "#fc5424")
@@ -227,6 +229,7 @@ class Ink(QWidget):
                     path.lineTo(*q)
                 if shape in ("marker", "pen", "stroke") and path.length():
                     length = min(1, (now - started) * a.get("speed", 700) / path.length())
+                    needs_tick |= length < 1
                     path = path.trimmed(0, length)
                 painter.drawPath(path)
                 if shape == "arrow":
@@ -256,3 +259,5 @@ class Ink(QWidget):
                 painter.drawText(box.adjusted(12, 8, -12, -8), Qt.TextWordWrap, text)
             painter.restore()
         painter.end()
+        if not needs_tick:
+            self.clock.stop()  # Static ink still repaints on expose or when marks change.
