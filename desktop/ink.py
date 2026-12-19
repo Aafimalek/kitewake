@@ -247,7 +247,10 @@ class Ink(QWidget):
                 text = "Kitewake  ·  " + text
                 box = painter.boundingRect(QRectF(0, 0, min(345, fw - 26), fh), Qt.TextWordWrap, text)
                 box = QRectF(0, 0, min(fw, box.width() + 26), min(fh, box.height() + 18))
-                box.moveTo(max(0, min(fw - box.width(), rect.x())), max(0, min(fh - box.height(), rect.bottom() + 9)))
+                below = rect.bottom() + 9
+                above = rect.top() - 9 - box.height()
+                top = above if below + box.height() > fh and above >= 0 else below
+                box.moveTo(max(0, min(fw - box.width(), rect.x())), max(0, min(fh - box.height(), top)))
                 painter.setPen(QPen(color, 2))
                 painter.setBrush(QColor("#202330"))
                 painter.drawRoundedRect(box, 12, 12)
