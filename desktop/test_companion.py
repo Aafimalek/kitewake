@@ -148,6 +148,27 @@ def test_a_click_dismisses_one_drawing_and_the_last_clears_them(ink, monkeypatch
     assert not ink.isVisible() and ink.escape.hook is None
 
 
+@pytest.mark.parametrize("y, height, placement", [(278, 18, "above"), (128, 18, "below"), (12, 280, "bounded")])
+def test_card_keeps_its_target_visible_when_space_allows(ink, monkeypatch, y, height, placement):
+    monkeypatch.setattr("ink.injected", lambda: False)
+    assert ink.draw(REGION, "box", dict(x=220, y=y, w=40, h=height, label="Continue", keep=True))
+    ink.resize(480, 300)
+    image = ink.grab().toImage()
+    box = ink.boxes[id(ink.marks[0])]
+    if placement == "above":
+        assert box.bottom() == y - 9
+    elif placement == "below":
+        assert box.top() == y + height + 9
+    else:
+        assert box.top() >= 0 and box.bottom() == 300
+    if placement != "bounded":
+        scale = image.devicePixelRatio()
+        for x in (240, 330):
+            assert image.pixelColor(round(x * scale), round((y + height / 2) * scale)).alpha() == 0
+    QTest.mouseClick(ink, Qt.LeftButton, pos=box.center().toPoint())
+    assert not ink.isVisible() and ink.cleared_calls == [True]
+
+
 def test_the_workers_own_click_dismisses_nothing(ink, monkeypatch):
     monkeypatch.setattr("ink.injected", lambda: True)
     ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))
