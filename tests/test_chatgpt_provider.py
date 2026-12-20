@@ -460,12 +460,12 @@ class MemoryTransport(chatgpt.Transport):
         await self.from_codex.put(None)
 
 
-async def fake_codex(t: MemoryTransport, on_turn):
+async def fake_codex(t: MemoryTransport, on_turn, user_agent="freefall/0.179.0-alpha.5.1 (Windows 10.0.26300; x86_64)"):
     while True:
         msg = await t.to_codex.get()
         m, rid = msg.get("method"), msg.get("id")
         if m == "initialize":
-            await t.from_codex.put({"id": rid, "result": {}})
+            await t.from_codex.put({"id": rid, "result": {"userAgent": user_agent}})
         elif m == "account/read":
             await t.from_codex.put({"id": rid, "result": {"account": {"type": "chatgpt", "planType": "plus"}}})
         elif m == "mcpServerStatus/list":
@@ -479,10 +479,10 @@ async def fake_codex(t: MemoryTransport, on_turn):
             await t.from_codex.put({"id": rid, "result": {}})
 
 
-def run_memory(on_turn, consume):
+def run_memory(on_turn, consume, **codex):
     async def go():
         t = MemoryTransport()
-        peer = asyncio.create_task(fake_codex(t, on_turn))
+        peer = asyncio.create_task(fake_codex(t, on_turn, **codex))
         p = chatgpt.ChatGPTProvider("", argv=["codex", "app-server"], transport_factory=lambda argv, cwd: t)
         try:
             return await consume(p), t
@@ -606,6 +606,28 @@ def test_every_tool_call_in_the_reply_runs_in_order():
     chunks, t = run_memory(turn, consume)
     assert chunks == ["click 10 10\n", 'type "hi"\n', 'done "ok"\n']
     assert {m.get("id") for m in t.sent if "result" in m} >= {7, 8}
+
+
+@pytest.mark.parametrize("user_agent", ["codex_cli_rs/0.130.0 (Windows 10.0.26100; x86_64)", "codex-stub/0.0"])
+def test_an_older_or_unknown_codex_keeps_a_call_sent_after_the_usage_event(user_agent):
+    """Before 0.140, Codex sent a reply's usage event before it waited for its
+    later tool calls, so the step waits for the turn to end as it used to."""
+
+    async def turn(t):
+        await t.from_codex.put(tool_call(7, "c1", ["click 10 10"]))
+        await t.from_codex.put(note("thread/tokenUsage/updated", tokenUsage=USAGE))
+        await t.from_codex.put(tool_call(8, "c2", ['type "hi"']))
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        async with asyncio.timeout(5):
+            chunks = [c async for c in p.stream(MSGS)]
+        await asyncio.sleep(0.05)
+        return chunks
+
+    chunks, t = run_memory(turn, consume, user_agent=user_agent)
+    assert chunks == ["click 10 10\n", 'type "hi"\n']
+    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)
 
 
 def test_lines_written_as_chat_text_wait_for_codex_to_end_the_turn():

@@ -124,6 +124,9 @@ INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
 )
+# From this app-server version Codex sends every tool call of a reply before that reply's usage event
+# (codex-rs session/turn.rs waits for the calls first), so the usage event can end a step.
+EARLY_END = (0, 140, 0)
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
 
 
@@ -585,11 +588,12 @@ class CodexClient:
         self._reader: asyncio.Task | None = None
         self.closed = False
         self.account: dict | None = None
+        self.version: tuple[int, ...] = ()  # the app-server's, from its initialize reply; () when unknown
         self.loop = asyncio.get_running_loop()
 
     async def start(self) -> None:
         self._reader = asyncio.create_task(self._read_loop())
-        await self.request(
+        init = await self.request(
             "initialize",
             {
                 "clientInfo": {"name": "freefall", "title": "Freefall", "version": __version__},
@@ -597,6 +601,7 @@ class CodexClient:
             },
             timeout=30,
         )
+        self.version = codex_version(init)
         await self.t.send({"method": "initialized"})
         acct = await self.request("account/read", {}, timeout=30)
         self.account = acct.get("account") if isinstance(acct, dict) else None
@@ -748,6 +753,14 @@ async def close_all() -> None:
 
 
 # ------------------------------------------------------------------------ provider
+def codex_version(init: Any) -> tuple[int, ...]:
+    """The app-server's version from its initialize reply, whose userAgent
+    reads "freefall/0.179.0-alpha.5.1 (Windows ...)"; () when it is not there."""
+    agent = init.get("userAgent") if isinstance(init, dict) else None
+    m = re.match(r"[^/\s]+/(\d+)\.(\d+)\.(\d+)", agent if isinstance(agent, str) else "")
+    return tuple(int(n) for n in m.groups()) if m else ()
+
+
 def split_lines(raw: Any) -> list[str]:
     """Tool arguments -> clean command lines (strings only, no blank lines, capped)."""
     items = raw.get("lines") if isinstance(raw, dict) else raw
@@ -973,7 +986,7 @@ class ChatGPTProvider:
                     last = (params.get("tokenUsage") or {}).get("last") or {}
                     self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
-                    if sent_lines:
+                    if sent_lines and client.version >= EARLY_END:
                         # The reply that carried the lines has ended. Codex
                         # would now ask the model again only to end the turn
                         # (1.5 s or more); the finally below interrupts it.
