@@ -84,6 +84,21 @@ def test_a_spoken_command_keeps_what_its_recording_said_and_the_tray_gives_the_t
     assert shown == [f"Done. {tip}"]  # the panel stayed hidden, so the tray says it once the task ends
 
 
+def test_a_tip_from_a_stopped_recording_is_said_with_that_stop(panel, app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
+    tip = "Parakeet v3 usually transcribes several times faster on this PC."
+    assert panel.push_to_talk()
+    recording = panel.job
+    recording.event.emit("transcript", "scroll down")
+    recording.event.emit("advice", tip)
+    recording.result = "Ready"
+    panel.stop.click()
+    recording.finished.emit()
+    app.processEvents()
+    assert panel.job is None and shown == [f"Ready. {tip}"]
+
+
 def test_a_tip_seen_in_the_panel_is_not_said_again_later(panel, app, monkeypatch):
     shown = []
     monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))

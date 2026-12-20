@@ -1120,7 +1120,7 @@ class Panel(QWidget):
             self.ask.setFocus()
         hidden = not self.isVisible() or self.isMinimized()
         tip = ""
-        if not job.speech:  # the task the tip's recording started has ended: say it now or never
+        if not autorun:  # no task goes on to carry the tip: say it now or never
             tip, self.tip = self.tip, ""
         if hidden and not self.testing and not self.restore_after_drive and not autorun:
             message = f"{job.result}. {tip}" if tip else job.result
