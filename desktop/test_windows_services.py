@@ -2,7 +2,10 @@
 
 import asyncio
 import os
+import sys
 import uuid
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 from engine import SPEECH, Request, credential, worker_path
@@ -21,11 +24,12 @@ def test_credential_round_trip():
     assert not credential(vendor)
 
 
-def test_dictation_uses_default_device_rate(monkeypatch):
-    import sounddevice
+@pytest.mark.parametrize("release_in_stream", [True, False])
+def test_dictation_uses_default_device_rate(monkeypatch, release_in_stream):
     from job import Job
 
     job = Job(Request("test"), SPEECH[1])
+    timeout = asyncio.timeout
 
     class Microphone:
         def __init__(self, samplerate, channels, dtype, blocksize, callback):
@@ -33,23 +37,53 @@ def test_dictation_uses_default_device_rate(monkeypatch):
             self.callback = callback
 
         def __enter__(self):
-            self.callback(bytes(48000), 24000, 0, None)
-            job.release.set()
+            self.callback(b"\x01\x02\x03\x04" * 12_000, 24_000, 0, None)
+            if release_in_stream:
+                job.finish_recording()
 
         def __exit__(self, *args):
             return False
 
     class Stub:
         async def transcribe(self, pcm, rate):
-            assert rate == 24000 and len(pcm) == 24000
+            assert rate == 24000 and pcm == b"\x01\x02" * 12_000
             return "Open Calculator"
 
-    monkeypatch.setattr(sounddevice, "query_devices", lambda kind: {"default_samplerate": 48000})
-    monkeypatch.setattr(sounddevice, "RawInputStream", Microphone)
+    monkeypatch.setitem(
+        sys.modules,
+        "sounddevice",
+        SimpleNamespace(query_devices=lambda kind: {"default_samplerate": 48000}, RawInputStream=Microphone),
+    )
+    monkeypatch.setattr("job.keys", lambda *_: nullcontext())
     monkeypatch.setattr("job.make_stt", lambda *args: Stub())
     events = []
     job.event.connect(lambda *args: events.append(args))
-    asyncio.run(job.record())
+
+    async def exercise():
+        if release_in_stream:
+            await job.work()
+            return
+        polling = asyncio.Event()
+
+        def slow_poll(delay):
+            if delay == 0.04:
+                polling.set()
+                return timeout(10)
+            return timeout(delay)
+
+        monkeypatch.setattr(asyncio, "timeout", slow_poll)
+        task = asyncio.create_task(job.work())
+        try:
+            async with timeout(2):
+                await polling.wait()
+                # Act like the panel's thread while the recorder is waiting.
+                await asyncio.to_thread(job.finish_recording)
+                await task
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(exercise())
     assert events[-1] == ("transcript", "Open Calculator")
 
 
