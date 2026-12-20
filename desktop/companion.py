@@ -272,7 +272,11 @@ class Companion:
         if self.state == State.IDLE:
             self.pill.hide()
         else:
-            self.pill.move(round(self.tip.x()) + 34, round(self.tip.y()) + 22)
+            x = round(self.tip.x()) + 34
+            screen = QApplication.screenAt(self.tip.toPoint())
+            if screen and x + self.pill.width() > screen.geometry().right():
+                x = round(self.tip.x()) - 6 - self.pill.width()  # no room on the right: show it on the kite's left
+            self.pill.move(x, round(self.tip.y()) + 22)
             self.pill.show()
         return None
 

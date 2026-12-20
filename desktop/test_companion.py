@@ -114,6 +114,17 @@ def test_the_pill_offers_stop_except_in_drive_and_holds_the_result(kite, monkeyp
     assert kite.state == State.IDLE
 
 
+def test_a_long_pill_near_the_right_edge_stays_on_screen(kite):
+    edge = QApplication.primaryScreen().geometry().right()
+    kite.pointer[0] = QPoint(edge - 40, 300)
+    kite.configure(True, False, "Normal")
+    kite.begin(State.THINKING, stoppable=True)
+    kite.set_state(State.WORKING, "Clicking Save and close the quarterly report")
+    settle(kite)
+    assert kite.pill.isVisible() and kite.pill.geometry().right() <= edge
+    assert kite.pill.geometry().right() < kite.tip.x()  # beside the kite, not over it
+
+
 def test_stop_ignores_a_press_the_worker_posted(kite, monkeypatch):
     monkeypatch.setattr("companion.injected", lambda: True)
     kite.configure(True, False, "Normal")
@@ -373,13 +384,16 @@ def test_the_pill_says_what_each_step_of_a_running_task_does(task_panel):
     desktop.writer = SimpleNamespace(write=sent.append, drain=AsyncMock())
     desktop.session = SimpleNamespace(elements=ElementStore())
     save = dict(n=12, role="AXButton", title="Save", x=10, y=10, w=40, h=20)
-    desktop.session.elements.put(parse_table(dict(table="t1", frame_seq=1, frame=[800, 600], elements=[save])))
+    seven = dict(n=13, role="AXButton", id="num7Button", x=60, y=10, w=40, h=20)  # a name only code reads
+    table = dict(table="t1", frame_seq=1, frame=[800, 600], elements=[save, seven])
+    desktop.session.elements.put(parse_table(table))
     lines = [
         dict(line="press #12", element=dict(table="t1", n=12)),
         "press ctrl+l",
         'open "Brave"',
         "scroll 300 200 0 400",
         "click 5 5",
+        dict(line="press #13", element=dict(table="t1", n=13)),
         dict(line="press #12", element=dict(table="t0", n=12)),  # a table since replaced: its #12 is unknown
         'say "Saved"',
         'point 10 10 "Click Save"',
@@ -404,6 +418,7 @@ def test_the_pill_says_what_each_step_of_a_running_task_does(task_panel):
         "Pressing Ctrl+L",
         "Opening Brave",
         "Scrolling down",
+        "Clicking",
         "Clicking",
         "Clicking",
         "Clicking",  # a spoken reply and a Guide pointer leave the pill as it is
