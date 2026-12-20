@@ -443,8 +443,12 @@ def test_the_pill_shows_a_link_by_its_site_alone(task_panel):
             'open "example.com/reset?token=8f3k2"',
             'open "https://bank.example.com/login?session=abc"',
             'open "Brave https://bank.example.com/x?y=1"',
-            'open "@switch Notepad"',
+            'open "brave  https://x.com/r?token=abc"',
+            'open "Chrome https://x.com/r?token=abc"',
+            'open "192.168.1.10/admin?pw=hunter2"',
+            'open "@SWITCH Notepad"',
             'open "D:\\Projects"',
+            'open "Notepad"',
         ],
     )
     assert said == [
@@ -452,8 +456,12 @@ def test_the_pill_shows_a_link_by_its_site_alone(task_panel):
         "Opening example.com",
         "Opening bank.example.com",
         "Opening bank.example.com in Brave",
+        "Opening x.com in Brave",
+        "Opening a link",
+        "Opening a link",
         "Switching to Notepad",
         "Opening D:\\Projects",
+        "Opening Notepad",
     ]
 
 
