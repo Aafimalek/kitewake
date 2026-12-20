@@ -334,6 +334,105 @@ def test_the_companion_flies_to_the_planners_target(app, tmp_path):
         panel.deleteLater()
 
 
+@pytest.fixture
+def task_panel(app, tmp_path):
+    """The panel while a task runs, with the companion shown."""
+    from main import Panel
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    panel.companion.configure(True, False, "Normal")
+    panel.job = SimpleNamespace(cancelled=threading.Event())
+    yield panel
+    panel.job = None
+    panel.companion.configure(False, False, "Normal")
+    panel.deleteLater()
+
+
+def run_lines(panel, lines):
+    """Send each line through the panel as the brain sends it and return what the pill says after each one."""
+    said = []
+    for i, line in enumerate(lines):
+        cmd = dict(cmd_id=f"c_{i}", **line) if isinstance(line, dict) else dict(cmd_id=f"c_{i}", line=line)
+        panel.event_received("computer.commands", {"cmds": [cmd], "desktop_region": None})
+        said.append(panel.companion.pill.text.text())
+    return said
+
+
+def test_the_pill_says_what_each_step_of_a_running_task_does(task_panel):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    from engine import Desktop, Request
+
+    from freefall.elements import ElementStore, parse_table
+
+    events, sent = [], []
+    desktop = Desktop(Request("save the file"), lambda *event: events.append(event))
+    desktop.writer = SimpleNamespace(write=sent.append, drain=AsyncMock())
+    desktop.session = SimpleNamespace(elements=ElementStore())
+    save = dict(n=12, role="AXButton", title="Save", x=10, y=10, w=40, h=20)
+    desktop.session.elements.put(parse_table(dict(table="t1", frame_seq=1, frame=[800, 600], elements=[save])))
+    lines = [
+        dict(line="press #12", element=dict(table="t1", n=12)),
+        "press ctrl+l",
+        'open "Brave"',
+        "scroll 300 200 0 400",
+        "click 5 5",
+        dict(line="press #12", element=dict(table="t0", n=12)),  # a table since replaced: its #12 is unknown
+        'say "Saved"',
+        'point 10 10 "Click Save"',
+    ]
+    messages = [
+        json.dumps(
+            {"type": "computer.commands", "data": {"cmds": [line if isinstance(line, dict) else {"line": line}]}}
+        )
+        for line in lines
+    ]
+
+    async def dispatch():
+        for message in messages:
+            await desktop.send(message)
+
+    asyncio.run(dispatch())
+    assert sent == [(m + "\n").encode() for m in messages]  # the worker gets each line exactly as the brain wrote it
+    task_panel.event_received("computer.label.updated", {"label": "Working"})
+    said = run_lines(task_panel, [data["cmds"][0] for kind, data in events if kind == "computer.commands"])
+    assert said == [
+        "Clicking Save",
+        "Pressing Ctrl+L",
+        "Opening Brave",
+        "Scrolling down",
+        "Clicking",
+        "Clicking",
+        "Clicking",  # a spoken reply and a Guide pointer leave the pill as it is
+        "Clicking",
+    ]
+    assert task_panel.companion.state == State.WORKING
+    task_panel.event_received("computer.label.updated", {"label": "Thinking"})
+    assert task_panel.companion.pill.text.text() == "Thinking"
+    assert [row.line for row in task_panel.steps.values()][:2] == ["press #12", "press ctrl+l"]  # the log is as before
+
+
+def test_typed_text_never_reaches_the_pill(task_panel):
+    lines = [
+        'type "hunter2"',
+        "type hunter2",
+        "write hunter2",
+        'type: "hunter2"',
+        dict(line='type #3 "hunter2"', element=dict(table="t1", n=3), name="Password"),
+    ]
+    assert run_lines(task_panel, lines) == ["Typing"] * len(lines)
+
+
+def test_an_app_name_on_the_pill_is_one_short_line(task_panel):
+    name = "Save and\nclose\x07 the\u202e report " + "x" * 80
+    [said] = run_lines(task_panel, [dict(line="press #7", element=dict(table="t1", n=7), name=name)])
+    assert said.startswith("Clicking Save and close the report")
+    assert said.isprintable() and len(said) <= len("Clicking ") + 40
+
+
 def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink):
     font = QFont(ink.font())
     font.setPixelSize(16)

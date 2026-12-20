@@ -135,6 +135,7 @@ class Pill(QWidget):
         layout.setSpacing(6)
         self.dot = QLabel("●")
         self.text = QLabel("")
+        self.text.setTextFormat(Qt.PlainText)  # it can show an element's name, which the app chose
         self.stop = StopButton("Stop")
         self.stop.setObjectName("run")
         self.stop.setCursor(Qt.PointingHandCursor)

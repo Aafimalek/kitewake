@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from freefall.audio import local_speech
+from freefall.commands import element_name
 from freefall.config import DEFAULT_KEY_ENVS, Config
 from freefall.providers._http import aclose_all
 from freefall.redact import redact
@@ -260,6 +261,14 @@ class Desktop:
         if kind == "computer.commands" and len(data["cmds"]) == 1 and "drawing" in data["cmds"][0]:
             self.notify("desktop.draw", data)
             return
+        if kind == "computer.commands":
+            # The name of the element a line acts on, for the pill. Only the panel sees it: the worker is sent
+            # `message` as the brain wrote it. A newer table may number its elements differently, so none is named.
+            for cmd in data["cmds"]:
+                ref = cmd.get("element")
+                table = ref and self.session.elements.latest
+                if table and table.table == ref["table"] and (element := table.get(ref["n"])):
+                    cmd["name"] = element_name(element)
         if kind in ("computer.commands", "session.created", "computer.label.updated", "ax.query"):
             self.writer.write((message + "\n").encode())
             await self.writer.drain()
