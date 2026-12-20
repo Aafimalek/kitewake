@@ -1,13 +1,18 @@
 """Repeated desktop jobs against an in-memory Codex app-server. No screen, real account, or model calls."""
 
 import asyncio
+import sys
 import threading
+import time
 
 import pytest
 from engine import Desktop, Request
 from job import Job
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QPushButton
 
-from freefall.providers import chatgpt
+from freefall.providers import _store, chatgpt
 from freefall.providers.base import Message
 
 
@@ -70,8 +75,74 @@ def servers(monkeypatch, tmp_path):
 
     monkeypatch.setattr(chatgpt, "ProcessTransport", transport)
     monkeypatch.setattr(Desktop, "connect", plan)
+    # An installed Store Codex with the same locked-down command line, so a warm-up and a task share one process.
+    monkeypatch.setattr(_store, "store_codex", lambda: "fixture")
+    monkeypatch.setattr(
+        chatgpt, "create", lambda model, config: chatgpt.ChatGPTProvider(model, argv=["codex", "app-server"])
+    )
     yield opened
     Job.shutdown()
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication(sys.argv[:1])
+
+
+@pytest.fixture
+def panel(app, tmp_path, monkeypatch):
+    """Open the panel with a planner. Its recordings open no microphone."""
+    from main import Panel
+
+    monkeypatch.setattr(Panel, "start", lambda self, job, status: None)
+    opened = []
+
+    def open_panel(model):
+        panel = Panel(testing=True)
+        panel.library.path = tmp_path / "library"
+        panel.prefs["model"] = model
+        panel.load()
+        panel.testing = False  # like the speech preload, warming Codex skips test panels
+        opened.append(panel)
+        return panel
+
+    yield open_panel
+    for panel in opened:
+        panel.deleteLater()
+
+
+def hold_to_talk(panel):
+    [mic] = [b for b in panel.findChildren(QPushButton) if b.accessibleName() == "Hold to talk"]
+    QTest.mousePress(mic, Qt.LeftButton)
+
+
+def show_to_type(panel):
+    [show] = [a for a in panel.tray.menu.actions() if a.text() == "Show Kitewake"]
+    show.trigger()
+
+
+def until(condition, seconds=3):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def verified(servers):
+    """A Codex process started and checked its account and tools."""
+    return bool(servers) and "mcpServerStatus/list" in servers[0].methods
+
+
+def stalled_start(monkeypatch, servers, gate):
+    """The first Codex process answers nothing until gate is set."""
+    send = Codex.send
+
+    async def slow(self, msg):
+        while self is servers[0] and not gate.is_set():
+            await asyncio.sleep(0.01)
+        await send(self, msg)
+
+    monkeypatch.setattr(Codex, "send", slow)
 
 
 def run_task(text="Describe this window"):
@@ -192,3 +263,58 @@ def test_stop_during_an_account_recheck_aborts_before_the_next_turn(servers, mon
     assert servers[0].closed.is_set()
     assert len(servers[0].threads) == 1
     assert pending and all(f.cancelled() for f in pending)
+
+
+@pytest.mark.parametrize("ask", [hold_to_talk, show_to_type])
+def test_codex_starts_while_i_ask_and_the_task_reuses_that_process(servers, panel, ask):
+    ask(panel("chatgpt:default"))
+    until(lambda: verified(servers))
+    # Only the start and its checks: nothing about the screen or a task reached Codex.
+    assert set(servers[0].methods) == {"initialize", "initialized", "account/read", "mcpServerStatus/list"}
+    run_task()
+    assert len(servers) == 1 and len(servers[0].threads) == 1
+
+
+def test_a_task_asked_for_while_codex_starts_waits_for_that_process(servers, panel, monkeypatch):
+    monkeypatch.setattr(Job, "idle_seconds", 0.05)
+    gate = threading.Event()
+    stalled_start(monkeypatch, servers, gate)
+    hold_to_talk(panel("chatgpt:default"))
+    until(lambda: servers)
+
+    async def plan(self):
+        gate.set()  # Codex answers only once the task waits for it
+        provider = chatgpt.ChatGPTProvider("default", argv=["codex", "app-server"])
+        await provider.warm()
+        await asyncio.sleep(0.3)  # longer than the idle time: the warm-up must not close Codex under the task
+        async for _ in provider.stream([Message("user", self.req.text)]):
+            pass
+        return "Done"
+
+    monkeypatch.setattr(Desktop, "connect", plan)
+    run_task()
+    assert len(servers) == 1 and len(servers[0].threads) == 1
+
+
+def test_a_login_change_while_codex_starts_retires_that_process(servers, panel, monkeypatch, tmp_path):
+    stalled_start(monkeypatch, servers, threading.Event())
+    hold_to_talk(panel("chatgpt:default"))
+    until(lambda: servers)
+    (tmp_path / "auth.json").write_text("{}")
+    run_task()
+    assert len(servers) == 2 and servers[0].closed.wait(3)
+    assert not servers[0].threads and len(servers[1].threads) == 1
+
+
+def test_codex_started_for_a_request_never_made_stops_after_the_idle_time(servers, panel, monkeypatch):
+    monkeypatch.setattr(Job, "idle_seconds", 0.5)
+    hold_to_talk(panel("chatgpt:default"))
+    until(lambda: verified(servers))
+    assert not servers[0].closed.wait(0.2)
+    assert servers[0].closed.wait(3)
+
+
+@pytest.mark.parametrize("ask", [hold_to_talk, show_to_type])
+def test_another_planner_starts_no_codex(servers, panel, ask):
+    ask(panel("ollama:test"))
+    assert Job.planner is None and not servers

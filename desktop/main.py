@@ -364,6 +364,12 @@ class Panel(QWidget):
         self.raise_()
         self.activateWindow()
         self.ask.setFocus()
+        self.warm_planner()
+
+    def warm_planner(self):
+        """A request is on its way: start Codex for a ChatGPT planner while the user speaks or types it."""
+        if not self.testing and not self.job and self.planner.startswith("chatgpt:"):
+            Job.warm(self.planner)
 
     def answer_launches(self, name):
         """Come forward whenever Kitewake is launched again. The pipe carries nothing else."""
@@ -697,6 +703,7 @@ class Panel(QWidget):
 
     def talk(self, *, shortcut=False):
         if not self.job and not self.wizard:
+            self.warm_planner()
             self.dictation = Dictation(shortcut=shortcut)
             self.start(
                 Job(
