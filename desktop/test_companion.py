@@ -295,7 +295,10 @@ def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink):
 
     def card(text):
         assert ink.draw((0, 0, width, 300, width, 300), "card", dict(x=0, y=0, text=text, keep=True, id="card"))
-        return ink.grab().toImage(), ink.boxes[id(ink.marks[-1])].height()
+        return ink.grab().toImage(), ink.boxes[id(ink.marks[-1])]
 
     assert card("Continue Continue Continue") == card("Continue\nContinue\nContinue")
-    assert card("Continue" * 6)[1] > card("Continue")[1]
+    image, box = card("Continue" * 6)
+    assert box.height() > card("Continue")[1].height()
+    last_line = round((box.bottom() - 18) * image.height() / 300)  # across the last line of text
+    assert any(image.pixelColor(x, last_line).lightness() > 200 for x in range(image.width()))
