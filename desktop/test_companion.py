@@ -444,7 +444,7 @@ def test_the_pill_shows_a_link_by_its_site_alone(task_panel):
             'open "https://bank.example.com/login?session=abc"',
             'open "Brave https://bank.example.com/x?y=1"',
             'open "@switch Notepad"',
-            'open "C:\\Users\\Public"',
+            'open "D:\\Projects"',
         ],
     )
     assert said == [
@@ -453,7 +453,7 @@ def test_the_pill_shows_a_link_by_its_site_alone(task_panel):
         "Opening bank.example.com",
         "Opening bank.example.com in Brave",
         "Switching to Notepad",
-        "Opening C:\\Users\\Public",
+        "Opening D:\\Projects",
     ]
 
 
