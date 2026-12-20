@@ -62,6 +62,24 @@ def test_a_spoken_command_leaves_the_current_app_in_front_through_drive(panel, a
     assert panel.ask.text() == "next page" and "Review your transcript" in panel.log.toPlainText()
 
 
+def test_a_spoken_command_keeps_what_its_recording_said_and_shows_a_tip_in_the_tray(panel, app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
+    tip = "Parakeet v3 usually transcribes several times faster on this PC. Choose it in Settings > Voice."
+    assert panel.push_to_talk()
+    recording = panel.job
+    recording.event.emit("transcript", "scroll down")
+    recording.event.emit("notice", "Transcribed in 3.7 s")
+    recording.event.emit("advice", tip)
+    recording.result = "Ready"
+    recording.finished.emit()
+    app.processEvents()
+    assert panel.job.engine.req.text == "scroll down"
+    activity = panel.log.toPlainText()
+    assert "Transcribed in 3.7 s" in activity and tip in activity
+    assert shown == [tip]  # the panel stays hidden, so the tray says it
+
+
 @pytest.mark.parametrize("interrupt", ["stop", "edit"])
 def test_stopping_or_replacing_a_ready_transcript_never_runs_a_command(panel, app, interrupt):
     assert panel.push_to_talk()

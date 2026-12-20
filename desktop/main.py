@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -109,6 +109,7 @@ class Dictation:
     shortcut: bool = False
     point: tuple[int, int] | None = None
     text: str = ""
+    notes: list[str] = field(default_factory=list)  # what the recording said, kept for the task it starts
 
 
 class Panel(QWidget):
@@ -939,8 +940,16 @@ class Panel(QWidget):
         self.append(data["message"])
 
     def show_notice(self, job, text):
-        """A line about this recording: the microphone or the speech service was not the one you chose."""
+        """A line about this recording: its speed, or the microphone or speech service was not the one you chose."""
         self.append(text)
+        if job.speech:
+            self.dictation.notes.append(text)
+
+    def show_advice(self, job, text):
+        """A tip about this recording, once a session. The tray shows it too while the panel is hidden."""
+        self.show_notice(job, text)
+        if (not self.isVisible() or self.isMinimized()) and not self.testing:
+            self.tray.showMessage("Kitewake", text, QSystemTrayIcon.Information, 8000)
 
     def confirm(self, job, data):
         box = QMessageBox(QMessageBox.Warning, "Kitewake • Confirm action", "", QMessageBox.Yes | QMessageBox.No)
@@ -1028,6 +1037,7 @@ class Panel(QWidget):
         "ink.draw": lambda self, job, data: self.draw(job, data, None),
         "error": show_error,
         "notice": show_notice,
+        "advice": show_advice,
         "confirm.request": confirm,
         "computer.commands": show_commands,
         "clock.report": show_clocks,
@@ -1117,6 +1127,8 @@ class Panel(QWidget):
         elif autorun:
             # Submit this recording before another UI event can replace the text or change the target.
             self.submit(point=voice.point)
+            for note in voice.notes:  # the task's activity replaced the recording's
+                self.append(note)
         elif self.restore_after_drive:
             self.restore_after_drive = False
             self.reveal()

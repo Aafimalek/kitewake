@@ -145,6 +145,7 @@ class Job(QThread):
         seconds = self.clock() - started
         if not text.strip():
             raise ValueError("No speech detected.")
+        advice = None
         if by != self.speech:
             notes.append(f"{self.speech} could not transcribe this. {by} did.")
         elif local_speech.is_local(by):
@@ -153,11 +154,13 @@ class Job(QThread):
             slow = local_speech.MODELS[by].kind == "whisper" and seconds > SLOW_SECONDS
             if slow and not Job.suggested_parakeet:
                 Job.suggested_parakeet = True
-                notes.append(FASTER.format("Choose" if local_speech.installed(local_speech.DEFAULT) else "Download"))
+                advice = FASTER.format("Choose" if local_speech.installed(local_speech.DEFAULT) else "Download")
         self.result = "Ready"
         self.event.emit("transcript", text.strip())
         for note in notes:
             self.event.emit("notice", note)
+        if advice:
+            self.event.emit("advice", advice)
 
     async def speech_to_text(self, pcm, rate):
         """The transcript and what produced it. A speech service that fails is retried once with Windows' own
