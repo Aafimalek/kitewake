@@ -973,6 +973,11 @@ class ChatGPTProvider:
                     last = (params.get("tokenUsage") or {}).get("last") or {}
                     self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
+                    if sent_lines:
+                        # The reply that carried the lines has ended. Codex
+                        # would now ask the model again only to end the turn
+                        # (1.5 s or more); the finally below interrupts it.
+                        break
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
                     raise ProviderError(codex_error("Codex error", err, self.model))
@@ -1002,8 +1007,10 @@ class ChatGPTProvider:
         finally:
             client.unsubscribe(thread_id)
             if turn_id and not finished and not client.closed:
-                # Stopped (Esc twice, a new utterance, an error): stop Codex too.
-                # Fire and forget, so cancellation is never held up.
+                # Done with the lines, or stopped (Esc twice, a new utterance,
+                # an error): stop Codex too. Fire and forget, so cancellation
+                # is never held up. Late messages for this thread are dropped
+                # or refused by CodexClient._read_loop.
                 try:
                     task = asyncio.ensure_future(
                         client.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=5)

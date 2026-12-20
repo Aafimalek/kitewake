@@ -561,6 +561,70 @@ def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
     assert not any(m.get("method") == "turn/interrupt" for m in t.sent)  # completed turns are not interrupted
 
 
+USAGE = {"last": {"inputTokens": 1200, "outputTokens": 30}}
+
+
+def tool_call(rid, call, lines):
+    return {"id": rid, **note("item/tool/call", callId=call, tool="freefall_commands", arguments={"lines": lines})}
+
+
+def test_a_step_ends_when_the_reply_that_carried_its_lines_ends():
+    """After our answer to the tool call, Codex asks the model again only to
+    end the turn, 1.5 s or more on real models. The step does not wait for it."""
+
+    async def turn(t):
+        await t.from_codex.put(tool_call(7, "c", ["press cmd+t", 'done "ok"']))
+        await t.from_codex.put(note("thread/tokenUsage/updated", tokenUsage=USAGE))
+        # No turn/completed: Codex is still asking the model.
+
+    async def consume(p):
+        async with asyncio.timeout(5):
+            chunks = [c async for c in p.stream(MSGS, images=[FRAME])]
+        await asyncio.sleep(0.05)  # let the fire-and-forget interrupt go out
+        t = next(iter(chatgpt._CLIENTS.values())).t
+        await t.from_codex.put(tool_call(8, "late", ["press return"]))  # from the interrupted turn
+        await asyncio.sleep(0.05)
+        return chunks, (p.timing.input_tokens, p.timing.output_tokens)
+
+    (chunks, tokens), t = run_memory(turn, consume)
+    assert chunks == ["press cmd+t\n", 'done "ok"\n']
+    assert tokens == (1200, 30)
+    assert any(m.get("method") == "turn/interrupt" and m["params"] == {"threadId": "T", "turnId": "U"} for m in t.sent)
+    assert {"id": 8, "error": {"code": -32601, "message": "not supported by Freefall"}} in t.sent
+
+
+def test_every_tool_call_in_the_reply_runs_in_order():
+    async def turn(t):
+        await t.from_codex.put(tool_call(7, "c1", ["click 10 10"]))
+        await t.from_codex.put(tool_call(8, "c2", ['type "hi"', 'done "ok"']))
+        await t.from_codex.put(note("thread/tokenUsage/updated", tokenUsage=USAGE))
+
+    async def consume(p):
+        async with asyncio.timeout(5):
+            return [c async for c in p.stream(MSGS)]
+
+    chunks, t = run_memory(turn, consume)
+    assert chunks == ["click 10 10\n", 'type "hi"\n', 'done "ok"\n']
+    assert {m.get("id") for m in t.sent if "result" in m} >= {7, 8}
+
+
+def test_lines_written_as_chat_text_wait_for_codex_to_end_the_turn():
+    async def turn(t):
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="press cmd+t\n"))
+        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta='done "ok"'))
+        await t.from_codex.put(note("thread/tokenUsage/updated", tokenUsage=USAGE))
+        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+
+    async def consume(p):
+        chunks = [c async for c in p.stream(MSGS)]
+        await asyncio.sleep(0.05)
+        return chunks
+
+    chunks, t = run_memory(turn, consume)
+    assert chunks == ['press cmd+t\ndone "ok"\n']
+    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)
+
+
 def test_a_cancelled_request_is_cancelled_at_every_loop_step():
     """CodexClient.request (thread/start, turn/start) cancelled at each loop
     step around Codex's immediate reply: a cancel the task accepted always
