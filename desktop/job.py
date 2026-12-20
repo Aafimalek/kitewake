@@ -2,6 +2,7 @@
 
 import asyncio
 import concurrent.futures
+import contextlib
 import subprocess
 import threading
 import time
@@ -119,11 +120,9 @@ class Job(QThread):
         ):
             while not self.release.is_set() and len(pcm) < limit:
                 # Keep checking mic silence, but do not wait for the next poll on key-up.
-                try:
+                with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(0.04):
                         await released.wait()
-                except TimeoutError:
-                    pass
                 if self.release.is_set():
                     break
                 silent = self.clock() - (began if heard[0] is None else heard[0])
