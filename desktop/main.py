@@ -366,6 +366,7 @@ class Panel(QWidget):
         self.raise_()
         self.activateWindow()
         self.ask.setFocus()
+        self.tip = ""  # the activity shows it now
 
     def answer_launches(self, name):
         """Come forward whenever Kitewake is launched again. The pipe carries nothing else."""
@@ -1118,8 +1119,10 @@ class Panel(QWidget):
         if self.isActiveWindow():
             self.ask.setFocus()
         hidden = not self.isVisible() or self.isMinimized()
-        if hidden and not self.testing and not self.restore_after_drive and not autorun:
+        tip = ""
+        if not job.speech:  # the task the tip's recording started has ended: say it now or never
             tip, self.tip = self.tip, ""
+        if hidden and not self.testing and not self.restore_after_drive and not autorun:
             message = f"{job.result}. {tip}" if tip else job.result
             self.tray.showMessage("Kitewake", message, QSystemTrayIcon.Information, 8000 if tip else 2500)
         job.deleteLater()
