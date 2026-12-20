@@ -306,6 +306,21 @@ def test_a_login_change_while_codex_starts_retires_that_process(servers, panel, 
     assert not servers[0].threads and len(servers[1].threads) == 1
 
 
+def test_a_task_that_fails_while_codex_starts_still_leaves_codex_closed(servers, panel, monkeypatch):
+    stalled_start(monkeypatch, servers, threading.Event())
+    hold_to_talk(panel("chatgpt:default"))
+    until(lambda: servers)
+
+    async def fail(self):
+        raise ValueError("No screen frame arrived.")
+
+    monkeypatch.setattr(Desktop, "connect", fail)
+    job = Job(Request("Describe this window", model="chatgpt:default"))
+    job.run()
+    assert job.result == "Failed"
+    assert len(servers) == 1 and servers[0].closed.wait(3)
+
+
 def test_codex_started_for_a_request_never_made_stops_after_the_idle_time(servers, panel, monkeypatch):
     monkeypatch.setattr(Job, "idle_seconds", 0.5)
     hold_to_talk(panel("chatgpt:default"))

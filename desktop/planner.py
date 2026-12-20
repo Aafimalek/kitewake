@@ -85,8 +85,7 @@ class Planner:
             await self.clear_idle()
             current = profile()
             if self.profile != current:
-                if self.warming:
-                    self.warming.cancel()  # it may be starting Codex with the old login
+                await self.stop_warming()  # it may be starting Codex with the old login
                 await chatgpt.close_all()
             self.profile = current
             await job.work(keep_chatgpt=True)
@@ -95,16 +94,21 @@ class Planner:
             if job.result == "Done":
                 self.rest(job.idle_seconds)
             else:
+                await self.stop_warming()
                 await chatgpt.close_all()
+
+    async def stop_warming(self):
+        # close_all() misses a process that is still starting, so cancel its start first.
+        if warming := self.warming:
+            warming.cancel()
+            await asyncio.wait([warming])  # a cancelled start closes its own process
 
     def expire(self):
         self.idle = None
         self.closing = self.loop.create_task(chatgpt.close_all())
 
     async def shutdown(self):
-        if self.warming:
-            self.warming.cancel()
-            await asyncio.wait([self.warming])  # a cancelled start closes its own process
+        await self.stop_warming()
         await self.clear_idle()
         await chatgpt.close_all()
 
