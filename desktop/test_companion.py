@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from companion import HOLD_AFTER, REST, TRAIL, Companion, State, flight_point, flight_seconds
 from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -331,3 +332,20 @@ def test_the_companion_flies_to_the_planners_target(app, tmp_path):
         panel.job = None
         c.configure(False, False, "Normal")
         panel.deleteLater()
+
+
+def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink):
+    font = QFont(ink.font())
+    font.setPixelSize(16)
+    # A card one and a half words wide, so each "Continue" needs a line of its own.
+    width = round(1.5 * QFontMetricsF(font).horizontalAdvance("Continue")) + 26
+
+    def card(text):
+        assert ink.draw((0, 0, width, 300, width, 300), "card", dict(x=0, y=0, text=text, keep=True, id="card"))
+        return ink.grab().toImage(), ink.boxes[id(ink.marks[-1])]
+
+    assert card("Continue Continue Continue") == card("Continue\nContinue\nContinue")
+    image, box = card("Continue" * 6)
+    assert box.height() > card("Continue")[1].height()
+    last_line = round((box.bottom() - 18) * image.height() / 300)  # across the last line of text
+    assert any(image.pixelColor(x, last_line).lightness() > 200 for x in range(image.width()))
