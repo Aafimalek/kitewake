@@ -435,6 +435,28 @@ def test_a_dry_run_says_its_steps_are_only_planned(task_panel):
     assert said == ["Dry run: Pressing Ctrl+L", "Pressing Ctrl+L"]
 
 
+def test_the_pill_shows_a_link_by_its_site_alone(task_panel):
+    said = run_lines(
+        task_panel,
+        [
+            'open "mailto:alice@example.com?subject=Code&body=1234"',
+            'open "example.com/reset?token=8f3k2"',
+            'open "https://bank.example.com/login?session=abc"',
+            'open "Brave https://bank.example.com/x?y=1"',
+            'open "@switch Notepad"',
+            'open "C:\\Users\\Public"',
+        ],
+    )
+    assert said == [
+        "Opening an email draft",
+        "Opening example.com",
+        "Opening bank.example.com",
+        "Opening bank.example.com in Brave",
+        "Switching to Notepad",
+        "Opening C:\\Users\\Public",
+    ]
+
+
 def test_typed_text_never_reaches_the_pill(task_panel):
     lines = [
         'type "hunter2"',

@@ -1,10 +1,13 @@
 """What each step of a running task does, in plain words for the companion pill: "Clicking Save", "Typing"."""
 
+import re
 from urllib.parse import urlsplit
 
 from freefall.commands import Command, parse_line
+from freefall.open_links import SCHEME, instant_link
 
 NAME_CHARS = 40
+DRIVE = re.compile(r"^[a-zA-Z]:[\\/]")  # "C:\Users" is a folder, not a link with the scheme "c"
 
 # The brain's canonical key names (freefall/act/keys.py) as a Windows keyboard labels them. On Windows "cmd" is the
 # Windows key and "delete" is Backspace.
@@ -48,11 +51,24 @@ def scrolling(a, name):
 
 
 def opening(a, name):
-    """An app or folder by its name; a link by its site alone, since the rest of a link can carry a token."""
+    """An app or folder by its name; a link by its site alone, since the rest of a link can carry a token, read the
+    way the brain reads it (freefall/open_links.py): with or without a scheme, and "Brave <link>"."""
     text = a["text"].strip()
-    if "://" in text:
-        text = urlsplit(text).hostname or "a link"
-    return "Opening " + one_line(text)
+    if text.startswith("@switch "):  # freefall/instant.py: "switch to Notepad"
+        return "Switching to " + one_line(text.removeprefix("@switch "))
+    browser = ""
+    if text.startswith("Brave ") and SCHEME.match(text[6:]):
+        text, browser = text[6:], " in Brave"
+    if DRIVE.match(text) or not (link := instant_link(text)):
+        return "Opening " + one_line(text)
+    scheme = link.partition(":")[0].lower()
+    if scheme == "mailto":
+        return "Opening an email draft"
+    try:
+        site = urlsplit(link).hostname if scheme in ("http", "https") else None
+    except ValueError:
+        site = None
+    return f"Opening {one_line(site) if site else 'a link'}{browser}"
 
 
 # Each verb the brain sends to the client (Command.verb, freefall/commands.py) and what the pill says while it
