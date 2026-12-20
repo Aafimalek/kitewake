@@ -11,7 +11,7 @@ import time
 
 from companion import EVENT_TAG, injected
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
 
 WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN, VK_ESCAPE = 13, 0x100, 0x104, 0x1B
@@ -245,8 +245,9 @@ class Ink(QWidget):
                 font.setPixelSize(16)
                 painter.setFont(font)
                 text = "Kitewake  ·  " + text
-                wrap = Qt.TextWordWrap | Qt.TextWrapAnywhere
-                box = painter.boundingRect(QRectF(0, 0, min(345, fw - 26), fh), wrap, text)
+                wrap = QTextOption()
+                wrap.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+                box = painter.boundingRect(QRectF(0, 0, min(345, fw - 26), fh), text, wrap)
                 box = QRectF(0, 0, min(fw, box.width() + 26), min(fh, box.height() + 18))
                 box.moveTo(max(0, min(fw - box.width(), rect.x())), max(0, min(fh - box.height(), rect.bottom() + 9)))
                 painter.setPen(QPen(color, 2))
@@ -254,6 +255,6 @@ class Ink(QWidget):
                 painter.drawRoundedRect(box, 12, 12)
                 self.boxes[id(mark)] = QRectF(box)
                 painter.setPen(Qt.white)
-                painter.drawText(box.adjusted(12, 8, -12, -8), wrap, text)
+                painter.drawText(box.adjusted(12, 8, -12, -8), text, wrap)
             painter.restore()
         painter.end()

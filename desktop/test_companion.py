@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from companion import HOLD_AFTER, REST, TRAIL, Companion, State, flight_point, flight_seconds
 from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -286,12 +287,15 @@ def test_the_companion_flies_to_the_planners_target(app, tmp_path):
         panel.deleteLater()
 
 
-def test_narrow_card_renders_the_end_of_a_long_filename(ink):
-    region = (0, 0, 260, 300, 260, 300)
+def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink):
+    font = QFont(ink.font())
+    font.setPixelSize(16)
+    # A card one and a half words wide, so each "Continue" needs a line of its own.
+    width = round(1.5 * QFontMetricsF(font).horizontalAdvance("Continue")) + 26
 
-    def render(extension):
-        filename = "project_config_backup_2026_final." + extension
-        assert ink.draw(region, "card", dict(x=10, y=12, text=filename, keep=True, id="file"))
-        return ink.grab().toImage()
+    def card(text):
+        assert ink.draw((0, 0, width, 300, width, 300), "card", dict(x=0, y=0, text=text, keep=True, id="card"))
+        return ink.grab().toImage(), ink.boxes[id(ink.marks[-1])].height()
 
-    assert render("json") != render("yaml")
+    assert card("Continue Continue Continue") == card("Continue\nContinue\nContinue")
+    assert card("Continue" * 6)[1] > card("Continue")[1]
