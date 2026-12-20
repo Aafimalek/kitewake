@@ -7,11 +7,15 @@ from freefall.commands import Command, parse_line
 from freefall.open_links import SCHEME, instant_link
 
 NAME_CHARS = 40
-DRIVE = re.compile(r"^[a-zA-Z]:[\\/]")  # "C:\Users" is a folder, not a link with the scheme "c"
-# Text that reads like an address but is no web link the brain recognises ("Chrome https://...", "host/reset?t=..."):
-# shown as "a link", since its path and query can carry a token. App and folder names have none of these.
-LINKISH = re.compile(r"://|[/?#=&@]")
+FOLDER = re.compile(r"^(?:[a-zA-Z]:)?[\\/]")  # "C:\Users", "\\server\share": a path, not a link with the scheme "c"
 SWITCH = "@switch "  # freefall/instant.py: "switch to Notepad"; the client reads it in any case
+
+
+def plain(text):
+    """Whether the pill may show this name: letters, digits, spaces and . - _ ' ( ) + only, as app, folder and site
+    names have. Anything else (a path, a query, an address, an escape) can carry a token, so it is never shown."""
+    return bool(text) and all(ch.isalnum() or ch in " .-_'()+" for ch in text)
+
 
 # The brain's canonical key names (freefall/act/keys.py) as a Windows keyboard labels them. On Windows "cmd" is the
 # Windows key and "delete" is Backspace.
@@ -55,18 +59,20 @@ def scrolling(a, name):
 
 
 def opening(a, name):
-    """An app or folder by its name; a link by its site alone, since the rest of a link can carry a token, read the
-    way the brain reads it (freefall/open_links.py): with or without a scheme, and "Brave <link>"."""
-    text = a["text"].strip()
+    """An app by its name, a folder by its last part, a web link by its site, read the way the brain reads them
+    (freefall/open_links.py: with or without a scheme, and "Brave <link>"). A name that is not plain is never shown."""
+    text = " ".join(a["text"].split())
     if text[: len(SWITCH)].lower() == SWITCH:
-        return "Switching to " + one_line(text[len(SWITCH) :])
+        target = text[len(SWITCH) :]
+        return f"Switching to {one_line(target)}" if plain(target) else "Switching apps"
     browser = ""
-    if text[:6].lower() == "brave " and SCHEME.match(text[6:].strip()):
-        text, browser = text[6:].strip(), " in Brave"
-    if DRIVE.match(text):
-        return "Opening " + one_line(text)
-    if not (link := instant_link(text)):
-        return "Opening a link" if LINKISH.search(text) else "Opening " + one_line(text)
+    if text[:6].lower() == "brave " and SCHEME.match(text[6:]):
+        text, browser = text[6:], " in Brave"
+    if FOLDER.match(text):
+        last = re.split(r"[\\/]", text.rstrip("\\/"))[-1]
+        return f"Opening {one_line(last)}" if plain(last) else "Opening a folder"
+    if (link := instant_link(text)) is None:
+        return f"Opening {one_line(text)}" if plain(text) else "Opening a link"
     scheme = link.partition(":")[0].lower()
     if scheme == "mailto":
         return "Opening an email draft"
@@ -74,7 +80,7 @@ def opening(a, name):
         site = urlsplit(link).hostname if scheme in ("http", "https") else None
     except ValueError:
         site = None
-    return f"Opening {one_line(site) if site else 'a link'}{browser}"
+    return f"Opening {one_line(site)}{browser}" if site and plain(site) else f"Opening a link{browser}"
 
 
 # Each verb the brain sends to the client (Command.verb, freefall/commands.py) and what the pill says while it
