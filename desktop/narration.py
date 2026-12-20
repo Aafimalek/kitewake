@@ -95,7 +95,10 @@ STEPS = {
     "drag": lambda a, name: "Dragging",
     "scroll": scrolling,
     "type": lambda a, name: "Typing",
-    "press": lambda a, name: "Pressing " + "+".join(key(k) for k in a["keys"]),
+    # A lone letter or digit is typing (a PIN key by key); a key with modifiers is a shortcut.
+    "press": lambda a, name: (
+        "Typing" if len(ks := a["keys"]) == 1 and len(ks[0]) == 1 else "Pressing " + "+".join(map(key, ks))
+    ),
     "hold": lambda a, name: "Holding the mouse button" if a["key"] == "mouse" else "Holding " + key(a["key"]),
     "open": opening,
     "copy": lambda a, name: "Copying part of the screen",

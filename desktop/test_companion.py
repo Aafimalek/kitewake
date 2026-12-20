@@ -384,7 +384,10 @@ def test_the_pill_says_what_each_step_of_a_running_task_does(task_panel):
     desktop.writer = SimpleNamespace(write=sent.append, drain=AsyncMock())
     desktop.session = SimpleNamespace(elements=ElementStore())
     save = dict(n=12, role="AXButton", title="Save", x=10, y=10, w=40, h=20)
-    seven = dict(n=13, role="AXButton", id="num7Button", x=60, y=10, w=40, h=20)  # a name only code reads
+    # Its automation id and tooltip are not on screen, so the pill names neither.
+    seven = dict(
+        n=13, role="AXButton", id="num7Button", label="https://bank.example/r?token=abc", x=60, y=10, w=40, h=20
+    )
     table = dict(table="t1", frame_seq=1, frame=[800, 600], elements=[save, seven])
     desktop.session.elements.put(parse_table(table))
     lines = [
@@ -463,6 +466,8 @@ def test_typed_text_never_reaches_the_pill(task_panel):
         "write hunter2",
         'type: "hunter2"',
         dict(line='type #3 "hunter2"', element=dict(table="t1", n=3), name="Password"),
+        "press 4",  # a PIN key by key
+        "press a",
     ]
     assert run_lines(task_panel, lines) == ["Typing"] * len(lines)
 
