@@ -123,8 +123,6 @@ class Job(QThread):
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(0.04):
                         await released.wait()
-                if self.release.is_set():
-                    break
                 silent = self.clock() - (began if heard[0] is None else heard[0])
                 if silent >= SILENT_WARNING and not warned:
                     warned = True
