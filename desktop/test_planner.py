@@ -333,3 +333,9 @@ def test_codex_started_for_a_request_never_made_stops_after_the_idle_time(server
 def test_another_planner_starts_no_codex(servers, panel, ask):
     ask(panel("ollama:test"))
     assert Job.planner is None and not servers
+
+
+def test_kitewakes_own_reveals_start_no_codex(servers, panel):
+    """Settings, the first-run window and the return after Drive show the panel without a request on its way."""
+    panel("chatgpt:default").reveal()
+    assert Job.planner is None and not servers

@@ -69,7 +69,8 @@ class Planner:
             await self.clear_idle()
             current = profile()
             if self.profile != current:
-                await chatgpt.close_all()
+                # A task that starts now cancels this warm-up: the old login's process must still finish closing.
+                await asyncio.shield(chatgpt.close_all())
             self.profile = current
             await get_provider(model, Config(provider=model, codex_bin="windows-store")).warm()
         except Exception as exc:
