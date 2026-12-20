@@ -133,6 +133,32 @@ def ink(app):
     ink.clear()
 
 
+def test_idle_ink_wakes_for_fades_and_strokes(ink, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
+    ink.draw(REGION, "label", dict(x=10, y=10, text="Keep", keep=True))
+    still = ink.grab().toImage()
+    assert not ink.clock.isActive()
+
+    ink.draw(REGION, "box", dict(x=200, y=100, w=50, h=50), ttl=1)
+    full = ink.grab().toImage()
+    assert ink.clock.isActive()
+    clock.t += 0.85
+    ink.tick()
+    fading = ink.grab().toImage()
+    assert full != fading and fading != still and ink.clock.isActive()
+    clock.t += 0.2
+    ink.tick()
+    assert ink.grab().toImage() == still and not ink.clock.isActive()
+
+    ink.draw(REGION, "stroke", dict(pts=[[50, 220], [250, 220]], speed=100, keep=True))
+    clock.t += 1
+    partial = ink.grab().toImage()
+    assert partial != still and ink.clock.isActive()
+    clock.t += 1
+    assert ink.grab().toImage() != partial and not ink.clock.isActive()
+
+
 def test_a_click_dismisses_one_drawing_and_the_last_clears_them(ink, monkeypatch):
     monkeypatch.setattr("ink.injected", lambda: False)
     assert ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))
