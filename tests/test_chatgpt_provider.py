@@ -608,7 +608,10 @@ def test_every_tool_call_in_the_reply_runs_in_order():
     assert {m.get("id") for m in t.sent if "result" in m} >= {7, 8}
 
 
-@pytest.mark.parametrize("user_agent", ["codex_cli_rs/0.130.0 (Windows 10.0.26100; x86_64)", "codex-stub/0.0"])
+@pytest.mark.parametrize(
+    "user_agent",
+    ["codex_cli_rs/0.130.0 (Windows 10.0.26100; x86_64)", "freefall/0.140.0-alpha.3 (Windows)", "codex-stub/0.0"],
+)
 def test_an_older_or_unknown_codex_keeps_a_call_sent_after_the_usage_event(user_agent):
     """Before 0.140, Codex sent a reply's usage event before it waited for its
     later tool calls, so the step waits for the turn to end as it used to."""

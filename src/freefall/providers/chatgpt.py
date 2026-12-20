@@ -124,9 +124,10 @@ INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
 )
-# From this app-server version Codex sends every tool call of a reply before that reply's usage event
-# (codex-rs session/turn.rs waits for the calls first), so the usage event can end a step.
-EARLY_END = (0, 140, 0)
+# Codex 0.140.0 sends every tool call of a reply before that reply's usage event (codex-rs session/turn.rs waits
+# for the calls first), so the usage event can end a step. 0.141 and later, prereleases included, always do;
+# a 0.140 prerelease may predate the change.
+EARLY_END = (0, 141, 0)
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
 
 
