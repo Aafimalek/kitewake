@@ -430,6 +430,11 @@ def test_the_pill_says_what_each_step_of_a_running_task_does(task_panel):
     assert [row.line for row in task_panel.steps.values()][:2] == ["press #12", "press ctrl+l"]  # the log is as before
 
 
+def test_a_dry_run_says_its_steps_are_only_planned(task_panel):
+    said = run_lines(task_panel, [dict(line="press ctrl+l", mode="dry-run"), dict(line="press ctrl+l", mode="drive")])
+    assert said == ["Dry run: Pressing Ctrl+L", "Pressing Ctrl+L"]
+
+
 def test_typed_text_never_reaches_the_pill(task_panel):
     lines = [
         'type "hunter2"',

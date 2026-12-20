@@ -992,7 +992,7 @@ class Panel(QWidget):
         for cmd in data["cmds"]:
             self.step_for(cmd["cmd_id"]).line = safe_line(cmd["line"])
             if text := narrate(cmd):  # the next label the brain sends (Thinking, Waiting for you) replaces it
-                self.companion.set_state(State.WORKING, text)
+                self.companion.set_state(State.WORKING, "Dry run: " + text if cmd.get("mode") == "dry-run" else text)
             if self.planner != DEMO:  # the Demo's targets are on its sample screen
                 self.companion.fly(region_point(data.get("desktop_region"), cmd.get("target")))
         self.draw_activity()
