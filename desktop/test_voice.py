@@ -152,7 +152,9 @@ def test_a_local_model_hears_the_original_audio_without_a_service(monkeypatch, s
 
     job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech=spec, language="fr")
 
-    def recognize(model, pcm, rate, language):
+    def recognize(model, pcm, rate=None, language=""):
+        if pcm is None:
+            return ""  # loading the model, before the timed transcription
         assert (model, pcm, rate, language) == (spec, SPEECH_SOUND, RATE, "fr")
         return "ouvrir le calendrier"
 
@@ -266,9 +268,9 @@ def test_voice_can_retry_a_failed_download_and_save_the_chosen_model(app, models
     assert panel.prefs["speech"] == "whisper:small"
 
 
-def dictate(panel, monkeypatch, spec, seconds):
+def dictate(panel, monkeypatch, spec, seconds, language=""):
     """One local dictation whose recognizer takes `seconds`, shown on the panel. Returns the activity log."""
-    job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech=spec, clock=Clock(step=seconds))
+    job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech=spec, clock=Clock(step=seconds), language=language)
     monkeypatch.setattr(local_speech, "_run", lambda *args: "open youtube dot com")
     monkeypatch.setattr(local_speech, "preload", lambda spec: None)
     panel.job = job
@@ -300,6 +302,14 @@ def test_a_fast_or_parakeet_dictation_says_how_long_it_took_without_advice(
     monkeypatch.setattr(job_module.Job, "suggested_parakeet", False)
     shown = dictate(panel, monkeypatch, spec, seconds)
     assert f"Transcribed in {seconds} s" in shown and "faster" not in shown
+
+
+def test_a_slow_whisper_dictation_in_a_language_parakeet_lacks_gets_no_advice(app, models, panel, monkeypatch):
+    monkeypatch.setattr(job_module.Job, "suggested_parakeet", False)
+    models.add("parakeet:v3")
+    shown = dictate(panel, monkeypatch, "whisper:small", 3.7, language="ja")
+    assert "Transcribed in 3.7 s" in shown and "Parakeet" not in shown
+    assert "Parakeet" in dictate(panel, monkeypatch, "whisper:small", 3.7, language="de")
 
 
 def test_voice_settings_name_parakeet_as_the_faster_model(app, models, panel):

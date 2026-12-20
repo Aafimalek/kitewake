@@ -62,7 +62,7 @@ def test_a_spoken_command_leaves_the_current_app_in_front_through_drive(panel, a
     assert panel.ask.text() == "next page" and "Review your transcript" in panel.log.toPlainText()
 
 
-def test_a_spoken_command_keeps_what_its_recording_said_and_shows_a_tip_in_the_tray(panel, app, monkeypatch):
+def test_a_spoken_command_keeps_what_its_recording_said_and_the_tray_gives_the_tip_after_it(panel, app, monkeypatch):
     shown = []
     monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
     tip = "Parakeet v3 usually transcribes several times faster on this PC. Choose it in Settings > Voice."
@@ -74,10 +74,14 @@ def test_a_spoken_command_keeps_what_its_recording_said_and_shows_a_tip_in_the_t
     recording.result = "Ready"
     recording.finished.emit()
     app.processEvents()
-    assert panel.job.engine.req.text == "scroll down"
+    task = panel.job
+    assert task.engine.req.text == "scroll down"
     activity = panel.log.toPlainText()
     assert "Transcribed in 3.7 s" in activity and tip in activity
-    assert shown == [tip]  # the panel stays hidden, so the tray says it
+    assert shown == []  # never over the screen the task is working on
+    task.result = "Done"
+    task.finished.emit()
+    assert shown == [f"Done. {tip}"]  # the panel stayed hidden, so the tray says it once the task ends
 
 
 @pytest.mark.parametrize("interrupt", ["stop", "edit"])

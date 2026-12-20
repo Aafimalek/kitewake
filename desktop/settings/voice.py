@@ -15,7 +15,7 @@ from freefall.audio import local_speech
 
 SPEED = (
     "Whisper models are slower on short requests because they always process 30 seconds of audio. "
-    "Parakeet v3 is the fastest accurate choice."
+    "Parakeet v3 is the fastest accurate choice for English and 24 other European languages."
 )
 
 

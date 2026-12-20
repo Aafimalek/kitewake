@@ -24,6 +24,8 @@ SILENT_STOP = 8.0
 # A local Whisper model always transcribes 30 s of audio, so a slower dictation than this points to Parakeet.
 SLOW_SECONDS = 2.0
 FASTER = "Parakeet v3 usually transcribes several times faster on this PC. {} it in Settings > Voice."
+# The languages Parakeet v3 transcribes (its model card). A request set to another language gets no advice.
+PARAKEET_LANGUAGES = set("bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk".split())
 
 
 class Job(QThread):
@@ -45,6 +47,7 @@ class Job(QThread):
         self.clock = clock
         self.release = threading.Event()
         self._recording_released = None
+        self.transcribed_in = None  # seconds a local model took, without loading it
         self.cancelled = threading.Event()
         self.result = "Stopped"
         self.loop = None
@@ -140,18 +143,19 @@ class Job(QThread):
         if len(pcm) >= limit:
             raise ValueError("Recording limit reached. Try a shorter request.")
         self.event.emit("status", "Transcribing")
-        started = self.clock()
         text, by = await self.speech_to_text(bytes(pcm), rate)
-        seconds = self.clock() - started
         if not text.strip():
             raise ValueError("No speech detected.")
         advice = None
         if by != self.speech:
             notes.append(f"{self.speech} could not transcribe this. {by} did.")
         elif local_speech.is_local(by):
+            seconds = self.transcribed_in
             notes.append(f"Transcribed in {seconds:.1f} s")
             log.info("%s transcribed in %.1f s", by, seconds)
+            language = self.engine.req.language.partition("-")[0].lower()
             slow = local_speech.MODELS[by].kind == "whisper" and seconds > SLOW_SECONDS
+            slow = slow and (not language or language in PARAKEET_LANGUAGES)
             if slow and not Job.suggested_parakeet:
                 Job.suggested_parakeet = True
                 advice = FASTER.format("Choose" if local_speech.installed(local_speech.DEFAULT) else "Download")
@@ -202,8 +206,12 @@ class Job(QThread):
             raise ValueError("Choose a speech provider in Settings.")
         config = Config(stt_language=self.engine.req.language)
         if local_speech.is_local(self.speech):
-            # The on-device recognizer resamples directly to 16 kHz.
-            return await make_stt(self.speech, config).transcribe(pcm, rate)
+            stt = make_stt(self.speech, config)
+            await stt.warm()  # a model still loading is no part of the time the note reports
+            started = self.clock()
+            text = await stt.transcribe(pcm, rate)  # the on-device recognizer resamples directly to 16 kHz
+            self.transcribed_in = self.clock() - started
+            return text
         with keys(self.speech):
             try:
                 return await make_stt(self.speech, config).transcribe(bytes(resample(pcm, rate, 24000)), 24000)
