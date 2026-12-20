@@ -21,12 +21,16 @@ OFFLINE = SPEECH[0]  # "Windows offline": Windows' own recognizer, which never l
 # A microphone that delivers only zero frames, or no frames at all, for this long: a warning, then a stop.
 SILENT_WARNING = 3.0
 SILENT_STOP = 8.0
+# A local Whisper model always transcribes 30 s of audio, so a slower dictation than this points to Parakeet.
+SLOW_SECONDS = 2.0
+FASTER = "Parakeet v3 usually transcribes several times faster on this PC. {} it in Settings > Voice."
 
 
 class Job(QThread):
     event = Signal(str, object)
     planner = None
     idle_seconds = 90
+    suggested_parakeet = False  # once per app session
 
     @classmethod
     def shutdown(cls):
@@ -136,11 +140,20 @@ class Job(QThread):
         if len(pcm) >= limit:
             raise ValueError("Recording limit reached. Try a shorter request.")
         self.event.emit("status", "Transcribing")
+        started = self.clock()
         text, by = await self.speech_to_text(bytes(pcm), rate)
+        seconds = self.clock() - started
         if not text.strip():
             raise ValueError("No speech detected.")
         if by != self.speech:
             notes.append(f"{self.speech} could not transcribe this. {by} did.")
+        elif local_speech.is_local(by):
+            notes.append(f"Transcribed in {seconds:.1f} s")
+            log.info("%s transcribed in %.1f s", by, seconds)
+            slow = local_speech.MODELS[by].kind == "whisper" and seconds > SLOW_SECONDS
+            if slow and not Job.suggested_parakeet:
+                Job.suggested_parakeet = True
+                notes.append(FASTER.format("Choose" if local_speech.installed(local_speech.DEFAULT) else "Download"))
         self.result = "Ready"
         self.event.emit("transcript", text.strip())
         for note in notes:

@@ -13,6 +13,11 @@ from widgets import Background, button, note
 
 from freefall.audio import local_speech
 
+SPEED = (
+    "Whisper models are slower on short requests because they always process 30 seconds of audio. "
+    "Parakeet v3 is the fastest accurate choice."
+)
+
 
 class Voice(Tab):
     title = "Voice"
@@ -88,14 +93,15 @@ class Voice(Tab):
             return
         self.description.show()
         if not local_speech.python_supported() or not local_speech.runtime_available():
-            text = "On-device models need Python 3.12 or 3.13 and the local-stt extra."
-        elif local_speech.installed(spec):
+            self.description.setText("On-device models need Python 3.12 or 3.13 and the local-stt extra.")
+            return
+        if local_speech.installed(spec):
             text = f"Ready on this PC • {spec}" if spec == self.speech.currentText() else f"Also installed • {spec}"
         else:
             size = sum(size for _, size, _ in local_speech.MODELS[spec].files.values())
             text = f"{spec} • {size / 1_000_000:.0f} MB from Hugging Face"
             self.download.show()
-        self.description.setText(text)
+        self.description.setText(f"{text}\n{SPEED}")
 
     def install(self):
         if self.cancel:
