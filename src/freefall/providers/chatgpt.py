@@ -30,6 +30,8 @@ What Freefall does and does not do here:
 
 Each `stream()` call is one ephemeral thread with one turn: the brain sends a
 fresh system prompt and context every turn, so no history is kept in Codex.
+The next step's thread is started while this step's reply is written
+(`prestart_thread`), so its setup is done before the step needs it.
 One app-server process is shared per event loop and binary.
 """
 
@@ -128,6 +130,8 @@ INSTALL_HINT = (
 # for the calls first), so the usage event can end a step. 0.141 and later, prereleases included, always do;
 # a 0.140 prerelease may predate the change.
 EARLY_END = (0, 141, 0)
+# thread/start answers in 25-185 ms; a thread started ahead that is not answered by then is not waited for.
+SPARE_WAIT_S = 2.0
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
 
 
@@ -591,6 +595,8 @@ class CodexClient:
         self.account: dict | None = None
         self.version: tuple[int, ...] = ()  # the app-server's, from its initialize reply; () when unknown
         self.loop = asyncio.get_running_loop()
+        # The next step's thread, started ahead (prestart_thread): its thread/start parameters and the request.
+        self.spare: tuple[str, asyncio.Future] | None = None
 
     async def start(self) -> None:
         self._reader = asyncio.create_task(self._read_loop())
@@ -681,9 +687,53 @@ class CodexClient:
 
     async def close(self) -> None:
         self.closed = True
+        if self.spare:
+            self.spare[1].cancel()
+            self.spare = None
         await self.t.close()
         if self._reader:
             self._reader.cancel()
+
+
+def prestart_thread(client: CodexClient, params: dict) -> None:
+    """Start the next step's thread now. Codex sets a new thread up for 0.5 to
+    1.6 s after thread/start answers, and the first turn on it waits for that
+    (Codex 0.179). A thread started while this step's reply is written is
+    ready when the next step needs it. thread/start carries the instructions
+    only, nothing about the screen, and calls no model. One spare per
+    app-server, for these exact parameters."""
+    key = json.dumps(params, sort_keys=True)
+    if client.closed or (client.spare and client.spare[0] == key):
+        return
+    if client.spare:
+        client.spare[1].cancel()
+    try:
+        task = asyncio.ensure_future(client.request("thread/start", params))
+    except RuntimeError:
+        return  # the event loop is shutting down
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    client.spare = (key, task)
+
+
+async def take_thread(client: CodexClient, params: dict) -> str:
+    """The spare thread's id when it was started with these exact parameters
+    and Codex accepted it, else "". A spare Codex has not answered within
+    SPARE_WAIT_S is dropped, so a lost request never holds up a step."""
+    spare, client.spare = client.spare, None
+    if spare is None:
+        return ""
+    key, task = spare
+    if key != json.dumps(params, sort_keys=True):
+        task.cancel()
+        return ""
+    if not task.done():
+        await asyncio.wait([task], timeout=SPARE_WAIT_S)
+    if not task.done():
+        task.cancel()
+        return ""
+    if task.cancelled() or task.exception() is not None:
+        return ""
+    return str(((task.result() or {}).get("thread") or {}).get("id") or "")
 
 
 # One app-server per command line, on the event loop that started it.
@@ -901,10 +951,9 @@ class ChatGPTProvider:
         self.timing = StreamTiming()
         client = await self._client()
         instructions, items = build_input(messages, images)
-        started = await client.request("thread/start", self._thread_params(instructions))
-        thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
-        if not thread_id:
-            raise ProviderError("Codex thread/start returned no thread id")
+        thread_params = self._thread_params(instructions)
+        spare = await take_thread(client, thread_params)
+        thread_id = spare or await self._start_thread(client, thread_params)
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = False
@@ -922,7 +971,16 @@ class ChatGPTProvider:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
             if self.effort:
                 turn_params["effort"] = self.effort
-            turn = await client.request("turn/start", turn_params)
+            try:
+                turn = await client.request("turn/start", turn_params)
+            except ProviderError:
+                if not spare or client.closed:
+                    raise
+                # Codex no longer takes the thread started ahead: one fresh thread.
+                client.unsubscribe(thread_id)
+                thread_id = await self._start_thread(client, thread_params)
+                queue = client.subscribe(thread_id)
+                turn = await client.request("turn/start", {**turn_params, "threadId": thread_id})
             turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
             self.timing.mark_headers()
             # A deadline per read, never around the yields below: those would
@@ -981,6 +1039,9 @@ class ChatGPTProvider:
                         raise ProviderError(
                             f"Codex started a {kind} step, which Freefall does not allow; the step was stopped"
                         )
+                    if kind == "userMessage":
+                        # This thread is set up and the model is being asked: set the next step's up meanwhile.
+                        prestart_thread(client, thread_params)
                 elif method == "item/agentMessage/delta":
                     text.append(str(params.get("delta") or ""))
                 elif method == "thread/tokenUsage/updated":
@@ -1033,6 +1094,14 @@ class ChatGPTProvider:
                 except RuntimeError:
                     pass  # the event loop is already shutting down
             self.timing.mark_done()
+
+    @staticmethod
+    async def _start_thread(client: CodexClient, params: dict) -> str:
+        started = await client.request("thread/start", params)
+        thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
+        if not thread_id:
+            raise ProviderError("Codex thread/start returned no thread id")
+        return thread_id
 
     @staticmethod
     async def _deny(client: CodexClient, msg: dict) -> None:
