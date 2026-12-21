@@ -26,6 +26,7 @@ from companion import Companion, State, injected, region_point
 from ink import Ink
 from job import Job
 from library import Library
+from narration import narrate
 import logs
 from prefs import saved, scratch
 import recall
@@ -1029,6 +1030,8 @@ class Panel(QWidget):
     def show_commands(self, job, data):
         for cmd in data["cmds"]:
             self.step_for(cmd["cmd_id"]).line = safe_line(cmd["line"])
+            if text := narrate(cmd):  # the next label the brain sends (Thinking, Waiting for you) replaces it
+                self.companion.set_state(State.WORKING, "Dry run: " + text if cmd.get("mode") == "dry-run" else text)
             if self.planner != DEMO:  # the Demo's targets are on its sample screen
                 self.companion.fly(region_point(data.get("desktop_region"), cmd.get("target")))
         self.draw_activity()

@@ -260,6 +260,16 @@ class Desktop:
         if kind == "computer.commands" and len(data["cmds"]) == 1 and "drawing" in data["cmds"][0]:
             self.notify("desktop.draw", data)
             return
+        if kind == "computer.commands":
+            # The name of the element a line acts on, for the pill: its title, the name the user sees. Never its
+            # automation id, nor its label, which on Windows is the tooltip (clients/windows/src/uia.rs) and can
+            # hold what the screen does not show. Only the panel gets it: the worker is sent `message` as the brain wrote it. A newer table may
+            # number its elements differently, so none is named.
+            for cmd in data["cmds"]:
+                ref = cmd.get("element")
+                table = ref and self.session.elements.latest
+                if table and table.table == ref["table"] and (element := table.get(ref["n"])):
+                    cmd["name"] = element.get("title", "")
         if kind in ("computer.commands", "session.created", "computer.label.updated", "ax.query"):
             self.writer.write((message + "\n").encode())
             await self.writer.drain()
