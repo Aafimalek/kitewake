@@ -1,16 +1,31 @@
 """The companion: a kite that follows the pointer, flies to each target, and a pill that says what Kitewake does.
 
-The Windows counterpart of app/Sources/FreefallClient/UI/BuddyModel.swift and the BuddyState of Theme.swift.
-Coordinates are Qt's logical desktop points; region_point converts the brain's frame pixels.
+The Windows counterpart of app/Sources/FreefallClient/UI/BuddyModel.swift and the BuddyState of Theme.swift. Its motion
+follows Clicky's cursor buddy: a spring behind the pointer, curved flights that face where they go, and a Guide point's
+label typed out beside the kite. Coordinates are Qt's logical desktop points; region_point converts the brain's frame
+pixels.
 """
 
 import ctypes
 import math
 import time
+from collections import deque
+from ctypes import wintypes
 from enum import Enum
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QPainter
+import motion
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSizeF, Qt, QTimer
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QFontMetricsF,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QRadialGradient,
+    QStaticText,
+)
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QWidget
 from widgets import kite
 
@@ -42,19 +57,59 @@ SPEEDS = {"Slow": 0.65, "Normal": 1.0, "Fast": 1.6}  # Settings > Companion, the
 REST = QPoint(24, 20)  # where the kite rests from the pointer
 TRAIL = 12  # dots behind a flying kite
 HOLD_AFTER = 4.0  # seconds Done or Error stays on the pill
+STAY = 1.6  # seconds a kite stays on an action's target, or on the last Guide drawing
+DWELL = 0.6  # seconds on a Guide drawing while more wait their turn
+FRAME = 16  # ms between frames while anything moves
+TYPE = 0.04  # seconds per character of a point's label
+SAY = 3.0  # seconds a typed label stays before it fades
+FADE = 0.5  # seconds a label takes to fade
+# Clicky follows the pointer with SwiftUI's spring(response: 0.2, dampingFraction: 0.6).
+STIFFNESS = (2 * math.pi / 0.2) ** 2
+DAMPING = 2 * 0.6 * (2 * math.pi / 0.2)
+RETURN_FLIGHT = 40  # px: a kite this far from the pointer after a hold flies back instead of springing
 
 
 def flight_seconds(distance, factor=1.0):
-    """The Mac's Theme.Buddy.flightDuration: longer for longer flights, 0.55 to 1.2 s at Normal."""
-    return min(max(distance / 900, 0.55), 1.2) / factor
+    """Clicky's flight time: longer for longer flights, 0.6 to 1.4 s at Normal speed."""
+    return min(max(distance / 800, 0.6), 1.4) / factor
 
 
-def flight_point(start, end, u):
-    """Where an eased flight from start to end is at u (0..1): it lifts into an arc on the way."""
-    u = 4 * u**3 if u < 0.5 else 1 - (-2 * u + 2) ** 3 / 2  # ease in and out, as the Mac's Flight
-    dx, dy = end.x() - start.x(), end.y() - start.y()
-    lift = min(math.hypot(dx, dy) * 0.22, 110) * math.sin(math.pi * u)
-    return QPointF(start.x() + dx * u, start.y() + dy * u - lift)
+def arc_height(distance):
+    """How far up the screen a flight's curve is pulled: Clicky's min(0.2 d, 80). The apex is half of it."""
+    return min(distance * 0.2, 80)
+
+
+class Flight:
+    """A curved flight: a quadratic Bezier from start to end whose control point sits arc_height(d) up the screen from
+    the middle of the line between them, so even a straight-down flight curves. home: back to the pointer."""
+
+    def __init__(self, start, end, began, seconds, home=False):
+        self.start, self.end, self.began, self.seconds, self.home = QPointF(start), QPointF(end), began, seconds, home
+        dx, dy = end.x() - start.x(), end.y() - start.y()
+        d = max(0.001, math.hypot(dx, dy))
+        nx, ny = -dy / d, dx / d  # a unit normal of the line; take the one pointing up the screen
+        if ny > 0 or (ny == 0 and nx > 0):
+            nx, ny = -nx, -ny
+        lift = arc_height(math.hypot(dx, dy))
+        self.control = QPointF((start.x() + end.x()) / 2 + nx * lift, (start.y() + end.y()) / 2 + ny * lift)
+
+    def done(self, now):
+        return now >= self.began + self.seconds
+
+    def pose(self, now):
+        """(tip, angle in degrees, scale) at `now`. Eased in and out; the kite turns its tip toward where it is going
+        and grows to 1.3x mid-flight, as Clicky's buddy does."""
+        u = motion.clamp((now - self.began) / self.seconds) if self.seconds > 0 else 1.0
+        e = motion.smoothstep(u)
+        a, b, c = (1 - e) ** 2, 2 * (1 - e) * e, e * e
+        tip = self.start * a + self.control * b + self.end * c
+        tangent = (self.control - self.start) * (2 * (1 - e)) + (self.end - self.control) * (2 * e)
+        lift = math.sin(math.pi * u)
+        if tangent.manhattanLength() < 1e-6:
+            return tip, 0.0, 1 + 0.3 * lift
+        # The kite's tip points up and to the left (-135 degrees) at rest.
+        turn = (math.degrees(math.atan2(tangent.y(), tangent.x())) + 135 + 180) % 360 - 180
+        return tip, turn * min(1.0, 3 * lift), 1 + 0.3 * lift
 
 
 def region_point(region, target):
@@ -76,39 +131,150 @@ def injected():
     return ctypes.windll.user32.GetMessageExtraInfo() == EVENT_TAG
 
 
+WM_INPUT, RIDEV_REMOVE, RIDEV_INPUTSINK = 0x00FF, 0x1, 0x100
+
+
+class RAWINPUTDEVICE(ctypes.Structure):
+    _fields_ = [
+        ("usUsagePage", wintypes.USHORT),
+        ("usUsage", wintypes.USHORT),
+        ("dwFlags", wintypes.DWORD),
+        ("hwndTarget", wintypes.HWND),
+    ]
+
+
+def watch_pointer(hwnd):
+    """Have Windows post WM_INPUT to hwnd for each mouse move, even while another app is in front; None stops it.
+
+    Posted messages, not a hook: the user's pointer never waits for Kitewake. True when Windows agreed."""
+    device = RAWINPUTDEVICE(0x01, 0x02, RIDEV_INPUTSINK if hwnd else RIDEV_REMOVE, hwnd)  # the generic mouse
+    return bool(ctypes.windll.user32.RegisterRawInputDevices(ctypes.byref(device), 1, ctypes.sizeof(device)))
+
+
 class Kite(QWidget):
-    """The kite and its trail. Never takes a click or focus."""
+    """The kite and its trail. Never takes a click or focus. moved(): a mouse moved, while the companion asked."""
 
     SIZE = 160  # the trail is drawn inside this square around the tip
 
-    def __init__(self):
+    def __init__(self, moved=lambda: None):
         flags = Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowTransparentForInput
         super().__init__(None, flags | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.resize(self.SIZE, self.SIZE)
         self.picture = kite(56)
+        self.moved = moved
         self.tip = QPointF()
         self.trail = []
+        self.angle, self.scale = 0.0, 1.0
 
-    def place(self, tip, trail):
-        self.tip, self.trail = QPointF(tip), list(trail)
+    def place(self, tip, trail, angle=0.0, scale=1.0):
+        if self.isVisible() and (tip, trail, angle, scale) == (self.tip, self.trail, self.angle, self.scale):
+            return
+        self.tip, self.trail, self.angle, self.scale = QPointF(tip), list(trail), angle, scale
         self.move(round(tip.x()) - self.SIZE // 2, round(tip.y()) - self.SIZE // 2)
         self.update()
 
+    def nativeEvent(self, kind, message):
+        if wintypes.MSG.from_address(int(message)).message == WM_INPUT:
+            self.moved()
+        return super().nativeEvent(kind, message)  # unhandled, so Windows frees the raw input
+
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        origin = self.tip - QPointF(self.SIZE / 2, self.SIZE / 2)
-        for i, dot in enumerate(self.trail):
-            share = (i + 1) / (len(self.trail) + 1)
-            color = QColor(CANOPY)
-            color.setAlphaF(0.45 * share)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            origin = self.tip - QPointF(self.SIZE / 2, self.SIZE / 2)
             painter.setPen(Qt.NoPen)
-            painter.setBrush(color)
-            painter.drawEllipse(dot - origin, 2 + 3 * share, 2 + 3 * share)
-        painter.drawPixmap(QRect(self.SIZE // 2, self.SIZE // 2, 28, 28), self.picture)
-        painter.end()
+            for i, dot in enumerate(self.trail):
+                share = (i + 1) / (len(self.trail) + 1)
+                color = QColor(CANOPY)
+                color.setAlphaF(0.45 * share)
+                painter.setBrush(color)
+                painter.drawEllipse(dot - origin, 2 + 3 * share, 2 + 3 * share)
+            painter.translate(self.SIZE // 2, self.SIZE // 2)  # the tip: the kite turns and grows around it
+            if self.angle or self.scale != 1:
+                painter.setRenderHint(QPainter.SmoothPixmapTransform)
+                painter.rotate(self.angle)
+                painter.scale(self.scale, self.scale)
+            if self.scale > 1:  # in flight: a glow that swells as the kite does
+                glow = QColor(CANOPY)
+                glow.setAlphaF(min(1.0, (self.scale - 1) / 0.3) * 0.35)
+                halo = QRadialGradient(QPointF(14, 14), 30)
+                halo.setColorAt(0, glow)
+                halo.setColorAt(1, Qt.transparent)
+                painter.setBrush(halo)
+                painter.drawEllipse(QPointF(14, 14), 30, 30)
+            painter.drawPixmap(QRect(0, 0, 28, 28), self.picture)
+
+
+class Bubble(QWidget):
+    """A Guide point's label beside the kite: it springs up from half size with a glow and types out. Plain text only:
+    the model wrote it. Never takes a click or focus, since Drive's pointer can land on it."""
+
+    GLOW = 16  # room around the box for its glow
+    PAD = QSizeF(10, 6)
+
+    def __init__(self):
+        flags = Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowTransparentForInput
+        super().__init__(None, flags | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.font = QFont(self.font())
+        self.font.setPixelSize(13)
+        self.font.setWeight(QFont.DemiBold)
+        self.metrics = QFontMetricsF(self.font)
+        self.text = QStaticText()
+        self.text.setTextFormat(Qt.PlainText)
+        self.full = ""
+        self.chars, self.grow, self.opacity = 0, 1.0, 1.0
+        self.left = False  # the box opens to the kite's left
+
+    def say(self, text):
+        self.full = text
+        self.chars = -1
+        box = self.box_size(text)
+        self.resize(round(box.width()) + 2 * self.GLOW, round(box.height()) + 2 * self.GLOW)
+
+    def box_size(self, text):
+        return QSizeF(
+            self.metrics.horizontalAdvance(text) + 2 * self.PAD.width(), self.metrics.height() + 2 * self.PAD.height()
+        )
+
+    def pose(self, chars, grow, opacity, left):
+        if (chars, grow, opacity, left) == (self.chars, self.grow, self.opacity, self.left):
+            return
+        if chars != self.chars:
+            self.text.setText(self.full[:chars])
+        self.chars, self.grow, self.opacity, self.left = chars, grow, opacity, left
+        self.update()
+
+    def paintEvent(self, event):
+        shown = self.full[: self.chars]
+        box = QRectF(self.GLOW, self.GLOW, *self.box_size(shown).toTuple())
+        if self.left:
+            box.moveRight(self.width() - self.GLOW)
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setOpacity(self.opacity)
+            if self.grow != 1:  # spring out of the side next to the kite
+                anchor = QPointF(box.right() if self.left else box.left(), box.center().y())
+                painter.translate(anchor)
+                painter.scale(self.grow, self.grow)
+                painter.translate(-anchor)
+            outline = QPainterPath()
+            outline.addRoundedRect(box, 8, 8)
+            # Clicky's glow: brighter and wider while the label is still small.
+            bloom = motion.clamp(1 - self.grow)
+            radius = 6 + 16 * bloom
+            for share in (1.0, 0.6, 0.3):
+                glow = QColor(CANOPY)
+                glow.setAlphaF(min(1.0, 0.25 + 0.5 * bloom) * 0.35)
+                painter.strokePath(outline, QPen(glow, radius * share, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.fillPath(outline, QColor(32, 35, 48, 240))
+            painter.strokePath(outline, QPen(QColor(CANOPY), 1.5))
+            painter.setPen(Qt.white)
+            painter.setFont(self.font)
+            painter.drawStaticText(box.topLeft() + QPointF(self.PAD.width(), self.PAD.height()), self.text)
 
 
 class StopButton(QPushButton):
@@ -163,7 +329,8 @@ class Pill(QWidget):
 
 
 class Companion:
-    """The kite and the pill, moved together at 60 Hz while either shows.
+    """The kite, its label and the pill. Frames come 60 times a second only while something moves; otherwise the timer
+    waits for the next deadline (a hold ends, a label fades, Done clears) or stops, and a mouse move wakes the kite.
 
     follow: rest next to the pointer when no task runs. speed: a SPEEDS name. While a task runs the kite
     rests next to the pointer between flights. stoppable: the task's Stop is offered on the pill; Drive
@@ -171,7 +338,8 @@ class Companion:
     """
 
     def __init__(self, on_stop, cursor=QCursor.pos, clock=time.monotonic):
-        self.kite = Kite()
+        self.kite = Kite(self.pointer_moved)
+        self.bubble = Bubble()
         self.pill = Pill(on_stop)
         self.cursor, self.clock = cursor, clock
         self.enabled = True  # Settings: Show the companion
@@ -183,9 +351,18 @@ class Companion:
         self.stoppable = False
         self.reset_at = None
         self.tip = QPointF(self.cursor() + REST)
-        self.flight = None  # (start, end, began, seconds)
-        self.hold_until = 0.0  # a landed kite stays on its target this long
+        self.velocity = QPointF()
+        self.angle, self.scale = 0.0, 1.0
+        self.flight = None
+        self.visits = deque(maxlen=8)  # Guide drawings and points still to fly to, with their labels
+        self.label = ""  # the label of the place the kite flies to or rests on
+        self.said_at = None  # when the kite landed with that label
+        self.landed_at = 0.0
+        self.hold_until = 0.0  # a landed kite stays on its target until then
+        self.away = False  # on a target, not beside the pointer
         self.trail = []
+        self.last = None  # the clock at the last frame
+        self.watching = False  # Windows posts the kite each mouse move
         self.timer = QTimer()
         self.timer.timeout.connect(self.tick)
 
@@ -218,15 +395,51 @@ class Companion:
         self.refresh()
 
     def fly(self, point):
-        """Fly the kite's tip to a logical desktop point, then stay there a moment."""
+        """An action's target: fly the kite's tip there now, ahead of any Guide places waiting, then stay a moment."""
         if point is None or not self.enabled:
             return
-        start = QPointF(self.tip)
-        end = QPointF(point)
-        seconds = flight_seconds(math.hypot(end.x() - start.x(), end.y() - start.y()), self.factor)
-        self.flight = (start, end, self.clock(), seconds)
-        self.hold_until = self.clock() + seconds + 1.6
+        self.visits.clear()
+        self.start(QPointF(point), "", self.clock())
         self.refresh()
+
+    def visit(self, point, label=""):
+        """A Guide drawing or point: fly there after the places before it, and type the label beside the kite."""
+        if point is None or not self.enabled:
+            return
+        now = self.clock()
+        if (self.flight and not self.flight.home) or now < self.hold_until:
+            self.visits.append((QPointF(point), label))
+            if not self.flight and not self.label:  # resting on a drawing: the next one need not wait the whole stay
+                self.hold_until = min(self.hold_until, self.landed_at + DWELL)
+        else:
+            self.start(QPointF(point), label, now)
+        self.refresh()
+
+    def start(self, point, label, now):
+        self.label, self.said_at = label, None
+        distance = math.hypot(point.x() - self.tip.x(), point.y() - self.tip.y())
+        seconds = 0.0 if motion.reduced() else flight_seconds(distance, self.factor)
+        self.flight = Flight(self.tip, point, now, seconds)
+        self.hold_until = 0.0
+        self.away = False
+
+    def land(self, now):
+        flight, self.flight = self.flight, None
+        self.tip, self.angle, self.scale = QPointF(flight.end), 0.0, 1.0
+        if flight.home:
+            return
+        self.away, self.landed_at = True, now
+        if self.label:
+            self.said_at = now
+            self.bubble.say(self.label)
+            self.hold_until = now + self.said_for(self.label)
+        else:
+            self.hold_until = now + (DWELL if self.visits else STAY)
+
+    @staticmethod
+    def said_for(label):
+        """Seconds from landing until a label has typed out, stayed and faded."""
+        return (len(label) - 1) * TYPE + SAY + FADE
 
     @property
     def showing(self):
@@ -234,41 +447,39 @@ class Companion:
 
     def refresh(self):
         if self.showing:
-            self.timer.start(16)
             self.tick()
         else:
             self.timer.stop()
+            self.watch(False)
             self.flight = None
+            self.visits.clear()
+            self.label, self.said_at = "", None
+            self.hold_until = 0.0
             self.trail = []
+            self.velocity = QPointF()
+            self.last = None
             self.kite.hide()
+            self.bubble.hide()
             self.pill.hide()
+
+    def pointer_moved(self):
+        """Windows posted a mouse move while the kite slept."""
+        if self.watching and not self.timer.isActive():
+            self.tick()
 
     def tick(self):
         now = self.clock()
+        dt = 0.0 if self.last is None else min(0.05, max(0.0, now - self.last))
+        self.last = now
         if self.reset_at is not None and now >= self.reset_at:
             self.reset_at = None
             self.state, self.text = State.IDLE, ""
             if not self.showing:
                 return self.refresh()
-        moved = bool(self.trail) or not self.kite.isVisible()
-        if self.flight:
-            start, end, began, seconds = self.flight
-            u = min(1.0, (now - began) / seconds)
-            self.tip = flight_point(start, end, u)
-            self.trail = (self.trail + [QPointF(self.tip)])[-TRAIL:]
-            moved = True
-            if u >= 1:
-                self.flight = None
-        elif now >= self.hold_until:
-            step = (QPointF(self.cursor() + REST) - self.tip) * 0.35  # catch up with the pointer, smoothly
-            moved |= abs(step.x()) + abs(step.y()) >= 0.25
-            self.tip += step
-            self.trail = self.trail[1:]
-        else:
-            self.trail = self.trail[1:]
-        if moved:  # at rest, nothing is redrawn
-            self.kite.place(self.tip, self.trail)
-            self.kite.show()
+        moving = self.advance(now, dt)
+        talking, word_at = self.speak(now)
+        self.kite.place(self.tip, self.trail, self.angle, self.scale)
+        self.kite.show()
         if self.state == State.IDLE:
             self.pill.hide()
         else:
@@ -278,7 +489,101 @@ class Companion:
                 x = round(self.tip.x()) - 6 - self.pill.width()  # no room on the right: show it on the kite's left
             self.pill.move(x, round(self.tip.y()) + 22)
             self.pill.show()
+        if moving or talking:
+            self.watch(False)
+            self.wake_in(FRAME)
+            return None
+        deadlines = [t for t in (self.reset_at, self.hold_until, word_at) if t is not None and t > now]
+        if deadlines:
+            self.watch(False)
+            self.wake_in(max(FRAME, math.ceil((min(deadlines) - now) * 1000)))
+        else:
+            self.timer.stop()
+            self.last = None
+            if not self.watch(True):
+                self.wake_in(100)  # no word from Windows on mouse moves: look for the pointer ten times a second
         return None
+
+    def wake_in(self, ms):
+        if ms != self.timer.interval() or not self.timer.isActive():
+            self.timer.setTimerType(Qt.CoarseTimer if ms <= FRAME else Qt.PreciseTimer)  # a coarse long wait drifts
+            self.timer.start(ms)
+
+    def watch(self, on):
+        """Whether Windows wakes the kite when the mouse moves. True while it does."""
+        on = on and self.kite.isVisible()
+        if on != self.watching:
+            self.watching = watch_pointer(int(self.kite.winId()) if on else None) and on
+        return self.watching
+
+    def advance(self, now, dt):
+        """Move the kite one frame. True while it moves."""
+        if self.flight is None and now >= self.hold_until:
+            if self.said_at is not None:  # its label has had its time
+                self.label, self.said_at = "", None
+            if self.visits:
+                self.start(*self.visits.popleft(), now)
+            elif self.away:
+                self.away = False
+                home = QPointF(self.cursor() + REST)
+                if (home - self.tip).manhattanLength() > RETURN_FLIGHT and not motion.reduced():
+                    distance = math.hypot(home.x() - self.tip.x(), home.y() - self.tip.y())
+                    self.flight = Flight(self.tip, home, now, flight_seconds(distance, self.factor), home=True)
+        if self.flight:
+            if self.flight.done(now):
+                self.land(now)
+            else:
+                self.tip, self.angle, self.scale = self.flight.pose(now)
+                self.trail = (self.trail + [QPointF(self.tip)])[-TRAIL:]
+            return True
+        self.trail = self.trail[1:]
+        if now < self.hold_until:
+            return bool(self.trail)
+        return self.follow_pointer(dt) or bool(self.trail)
+
+    def follow_pointer(self, dt):
+        """Spring toward the pointer. True until the kite comes to rest."""
+        target = QPointF(self.cursor() + REST)
+        if not motion.reduced():
+            steps = max(1, math.ceil(dt * 240))
+            for _ in range(steps):
+                pull = (target - self.tip) * STIFFNESS - self.velocity * DAMPING
+                self.velocity += pull * (dt / steps)
+                self.tip += self.velocity * (dt / steps)
+            if (target - self.tip).manhattanLength() > 0.5 or self.velocity.manhattanLength() > 5:
+                return True
+        self.tip, self.velocity = target, QPointF()
+        return False
+
+    def speak(self, now):
+        """Show the label typed out beside the kite. (True while it changes, when it next changes)."""
+        if not self.label or self.said_at is None:
+            self.bubble.hide()
+            return False, None
+        t = now - self.said_at
+        fade_at = (len(self.label) - 1) * TYPE + SAY
+        if t >= fade_at + FADE:
+            self.label, self.said_at = "", None
+            self.bubble.hide()
+            return False, None
+        still = motion.reduced()
+        chars = len(self.label) if still else min(len(self.label), 1 + int(t / TYPE))
+        grow = 1.0 if still else motion.pop(t)
+        opacity = 1.0 if t < fade_at else 1 - motion.ease_out((t - fade_at) / FADE)
+        box = self.bubble.box_size(self.label)
+        x = round(self.tip.x()) + 34
+        screen = QApplication.screenAt(self.tip.toPoint())
+        left = bool(screen and x + box.width() > screen.geometry().right())
+        if left:
+            x = round(self.tip.x()) - 8 - round(box.width())  # no room on the right: on the kite's left
+        top = round(self.tip.y()) + 18 - round(box.height())  # just above the pill
+        if screen:
+            top = max(top, screen.geometry().top())
+        self.bubble.pose(chars, grow, opacity, left)
+        self.bubble.move(x - Bubble.GLOW, top - Bubble.GLOW)
+        self.bubble.show()
+        changing = chars < len(self.label) or grow != 1 or t >= fade_at
+        return changing, self.said_at + fade_at
 
     def hide(self):
         self.task = False

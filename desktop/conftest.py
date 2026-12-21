@@ -44,6 +44,16 @@ def sapi(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def full_motion(monkeypatch):
+    """Windows' Animation effects on, whatever this PC's setting. A test turns them off with `reduced[0] = True`."""
+    import motion
+
+    reduced = [False]
+    monkeypatch.setattr(motion, "reduced", lambda: reduced[0])
+    return reduced
+
+
+@pytest.fixture(autouse=True)
 def sign_in(monkeypatch):
     """The Run key that opens Kitewake at sign-in, moved to a key of its own so no test touches the real one."""
     import uuid

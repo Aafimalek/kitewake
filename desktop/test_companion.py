@@ -6,7 +6,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from companion import HOLD_AFTER, REST, TRAIL, Companion, State, flight_point, flight_seconds
+from companion import FADE, HOLD_AFTER, REST, SAY, STAY, TRAIL, TYPE, Companion, Flight, State, flight_seconds
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
@@ -29,18 +29,40 @@ class Clock:
 
 
 @pytest.fixture
-def kite(app):
+def watched(monkeypatch):
+    """Each window Windows was asked to post mouse moves to (None: stop), instead of asking it."""
+    import companion
+
+    asked = []
+    monkeypatch.setattr(companion, "watch_pointer", lambda hwnd: asked.append(hwnd) or True)
+    return asked
+
+
+@pytest.fixture
+def kite(app, watched):
     """A companion with a fixed pointer and a clock the test moves."""
     pointer, clock, stops = [QPoint(400, 300)], Clock(), []
     c = Companion(lambda: stops.append(True), cursor=lambda: pointer[0], clock=clock)
-    c.pointer, c.time, c.stops = pointer, clock, stops
+    c.pointer, c.time, c.stops, c.watched = pointer, clock, stops, watched
     yield c
     c.configure(False, False, "Normal")
 
 
-def settle(c, ticks=40):
-    for _ in range(ticks):
+def settle(c, seconds=2.0):
+    """Run the companion's frames for `seconds`, 60 a second."""
+    for _ in range(round(seconds * 60)):
+        c.time.t += 1 / 60
         c.tick()
+
+
+def until(c, seconds):
+    """Run frames until `seconds` have passed, then one more frame exactly then."""
+    end = c.time.t + seconds
+    while c.time.t + 1 / 60 < end:
+        c.time.t += 1 / 60
+        c.tick()
+    c.time.t = end
+    c.tick()
 
 
 def test_the_pill_names_what_the_brain_says():
@@ -56,43 +78,145 @@ def test_the_pill_names_what_the_brain_says():
     assert len({State.ERROR.dot, State.DONE.dot, State.WORKING.dot}) == 3
 
 
-def test_a_flight_arcs_from_start_to_end_and_takes_longer_when_further():
-    start, end = QPointF(0, 500), QPointF(800, 500)
-    assert flight_point(start, end, 0) == start and flight_point(start, end, 1) == end
-    assert flight_point(start, end, 0.5).y() < 500  # lifted into an arc on the way
-    assert flight_seconds(10) == 0.55 and flight_seconds(5000) == 1.2
-    assert flight_seconds(900, factor=1.6) < flight_seconds(900) < flight_seconds(900, factor=0.65)
+def test_a_flight_takes_clickys_time_and_curves_up_the_screen():
+    assert flight_seconds(100) == 0.6 and flight_seconds(800) == 1.0 and flight_seconds(5000) == 1.4
+    assert flight_seconds(800, factor=1.6) < flight_seconds(800) < flight_seconds(800, factor=0.65)
+    flight = Flight(QPointF(0, 500), QPointF(800, 500), began=10.0, seconds=1.0)
+    assert flight.pose(10.0) == (QPointF(0, 500), 0.0, 1.0)
+    tip, angle, scale = flight.pose(10.5)
+    # The control point rises min(0.2 d, 80) = 80 px, so the curve's middle is 40 px up.
+    assert (tip - QPointF(400, 460)).manhattanLength() < 1e-6
+    assert angle == pytest.approx(135) and scale == pytest.approx(1.3)  # tip turned to face right, grown 1.3x
+    assert flight.pose(10.25)[0].x() < 200  # eased in: a quarter of the time covers less than a quarter of the way
+    end, angle, scale = flight.pose(11.0)
+    assert end == QPointF(800, 500) and abs(angle) < 1e-9 and scale == pytest.approx(1)
+    short = Flight(QPointF(0, 100), QPointF(100, 100), began=0.0, seconds=0.6)
+    assert short.pose(0.3)[0].y() == pytest.approx(100 - 0.2 * 100 / 2)  # a short hop arcs less
+    down = Flight(QPointF(400, 0), QPointF(400, 800), began=0.0, seconds=1.0)
+    tip, angle, _ = down.pose(0.5)
+    assert tip.x() != pytest.approx(400) and angle == pytest.approx(-135, abs=20)  # curves, tip pointing down
 
 
-def test_the_kite_follows_the_pointer_when_idle_and_hides_when_told_not_to(kite):
+def test_the_kite_follows_the_pointer_on_a_spring_and_hides_when_told_not_to(kite):
     kite.configure(True, True, "Normal")
     settle(kite)
     assert kite.kite.isVisible() and not kite.pill.isVisible()
-    assert (kite.tip - QPointF(kite.pointer[0] + REST)).manhattanLength() < 1
-    kite.pointer[0] = QPoint(100, 100)
-    settle(kite)
-    assert (kite.tip - QPointF(QPoint(100, 100) + REST)).manhattanLength() < 1
+    assert kite.tip == QPointF(kite.pointer[0] + REST)
+    kite.pointer[0] = QPoint(600, 300)  # 200 px to the right
+    target = QPointF(kite.pointer[0] + REST)
+    kite.tick()
+    xs = []
+    for _ in range(60):
+        kite.time.t += 1 / 60
+        kite.tick()
+        xs.append(kite.tip.x())
+    assert 400 + REST.x() < xs[0] < target.x() - 100  # it chases the pointer, not jumps to it
+    assert max(xs) > target.x() + 2  # and swings a little past it, as a spring does
+    assert kite.tip == target and not kite.timer.isActive()  # then comes to rest, and its frames stop
     kite.configure(True, False, "Normal")  # no task and no following: nothing on screen
     assert not kite.kite.isVisible() and not kite.timer.isActive()
 
 
-def test_the_kite_flies_to_a_target_leaves_a_trail_then_returns(kite):
+def test_an_idle_kite_sleeps_until_the_mouse_moves(kite):
+    from companion import WM_INPUT
+
+    kite.configure(True, True, "Normal")
+    settle(kite)
+    assert not kite.timer.isActive() and kite.watched == [int(kite.kite.winId())]
+    kite.pointer[0] = QPoint(300, 200)
+    ctypes.windll.user32.PostMessageW(ctypes.c_void_p(int(kite.kite.winId())), WM_INPUT, 0, 0)  # a mouse moved
+    QApplication.processEvents()
+    assert kite.timer.isActive() and kite.timer.interval() == 16 and kite.watched[-1] is None
+    settle(kite, 1)
+    assert kite.tip == QPointF(QPoint(300, 200) + REST) and not kite.timer.isActive()
+    assert kite.watched[-1] == int(kite.kite.winId())
+    kite.configure(True, False, "Normal")
+    assert kite.watched[-1] is None
+
+
+def test_the_kite_flies_to_a_target_turning_and_growing_then_returns(kite):
     kite.configure(True, False, "Normal")
     kite.begin(State.THINKING, stoppable=True)
     settle(kite)
-    kite.fly(QPoint(50, 60))
-    kite.time.t += 0.2
+    kite.fly(QPoint(800, 300))  # 376 px: a 0.6 s flight
+    kite.time.t += 0.3
     kite.tick()
     assert 0 < len(kite.trail) <= TRAIL
-    kite.time.t += 0.5  # a 0.55 s flight
+    assert kite.kite.scale == pytest.approx(1.3) and kite.kite.angle == pytest.approx(135, abs=25)
+    kite.time.t += 0.31
     kite.tick()
-    assert kite.tip == QPointF(50, 60) and kite.flight is None
-    kite.time.t += 1  # it stays on the target a moment (1.6 s)
-    settle(kite, 3)
-    assert (kite.tip - QPointF(50, 60)).manhattanLength() < 1
-    kite.time.t += 2
+    assert kite.tip == QPointF(800, 300) and kite.flight is None and (kite.kite.angle, kite.kite.scale) == (0, 1)
+    settle(kite, STAY - 0.1)  # it stays on the target a moment
+    assert kite.tip == QPointF(800, 300) and not kite.trail
+    assert kite.timer.isActive() and kite.timer.interval() > 16  # asleep until the stay ends
+    settle(kite, 0.2)
+    assert kite.flight is not None and kite.flight.home  # then flies home
+    settle(kite, 2)
+    assert kite.tip == QPointF(kite.pointer[0] + REST) and not kite.trail and not kite.timer.isActive()
+
+
+def test_guide_places_wait_their_turn_and_an_action_goes_first(kite):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=True)
     settle(kite)
-    assert (kite.tip - QPointF(kite.pointer[0] + REST)).manhattanLength() < 1 and not kite.trail
+    kite.visit(QPoint(100, 100))
+    kite.visit(QPoint(700, 100))
+    until(kite, kite.flight.seconds)
+    assert kite.tip == QPointF(100, 100)
+    settle(kite, 0.5)
+    assert kite.tip == QPointF(100, 100)  # a moment on the first drawing
+    until(kite, 0.2 + flight_seconds(600))
+    assert kite.tip == QPointF(700, 100)  # then the next
+    kite.visit(QPoint(100, 500))
+    kite.fly(QPoint(400, 400))  # what the agent does now goes ahead of what it showed
+    until(kite, kite.flight.seconds)
+    assert kite.tip == QPointF(400, 400) and not kite.visits
+
+
+def test_a_point_types_its_label_beside_the_kite_then_fades(kite):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=True)
+    settle(kite)
+    kite.visit(QPoint(800, 300), "Click Save")
+    kite.time.t += 0.3
+    kite.tick()
+    assert not kite.bubble.isVisible()  # not before it lands
+    until(kite, kite.flight.seconds - 0.3)
+    shown = []
+    for t in (0.01, 0.13, 0.21, 0.37, 1.0):
+        until(kite, kite.said_at + t - kite.time.t)
+        shown.append(kite.bubble.full[: kite.bubble.chars])
+    assert shown == ["C", "Clic", "Click ", "Click Save", "Click Save"]  # 40 ms a character
+    assert kite.bubble.isVisible() and kite.bubble.text.textFormat() == Qt.PlainText
+    assert kite.bubble.x() > kite.tip.x() and kite.bubble.geometry().bottom() < kite.pill.geometry().bottom()
+    assert kite.bubble.grow == 1 and kite.bubble.opacity == 1
+    assert kite.timer.interval() > 2000  # it sleeps while the label stays
+    fade_at = kite.said_at + 9 * TYPE + SAY
+    kite.time.t = fade_at + FADE / 2
+    kite.tick()
+    assert 0 < kite.bubble.opacity < 0.5 and kite.tip == QPointF(800, 300)  # eased out, the kite still there
+    kite.time.t = fade_at + FADE
+    kite.tick()
+    assert not kite.bubble.isVisible() and kite.flight is not None and kite.flight.home
+
+
+def test_a_label_springs_up_from_half_size():
+    from motion import pop
+
+    sizes = [pop(t / 100) for t in range(0, 100)]
+    assert sizes[0] == 0.5 and max(sizes) > 1.02 and pop(0.9) == 1  # overshoots, then settles exactly
+
+
+def test_with_less_motion_the_kite_jumps_and_the_label_shows_whole(kite, full_motion):
+    full_motion[0] = True
+    kite.configure(True, True, "Normal")
+    kite.tick()
+    kite.pointer[0] = QPoint(100, 100)
+    kite.tick()
+    assert kite.tip == QPointF(QPoint(100, 100) + REST)  # no spring
+    kite.visit(QPoint(700, 500), "Open the menu")
+    assert kite.tip == QPointF(700, 500) and kite.flight is None  # no flight
+    assert kite.bubble.full[: kite.bubble.chars] == "Open the menu" and kite.bubble.grow == 1
 
 
 def test_the_pill_offers_stop_except_in_drive_and_holds_the_result(kite, monkeypatch):
@@ -152,49 +276,64 @@ def test_ink_shown_before_its_first_drawing_paints_nothing(ink):
 
 
 def test_stationary_ink_waits_for_the_earliest_fade(ink, monkeypatch):
+    from ink import FADE, INTRO
+
     clock = Clock()
     monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
-    ink.draw(REGION, "label", dict(x=20, y=20, text="First"))
+    ink.draw(REGION, "label", dict(x=20, y=20, text="First"))  # fades from 105.6
+    ink.grab()
+    assert ink.clock.interval() == 16  # appearing
+    clock.t += INTRO
+    ink.tick()
     first = ink.grab().toImage()
-    assert ink.clock.isActive() and 5600 <= ink.clock.interval() <= 5700
+    assert ink.clock.isActive() and 5370 <= ink.clock.interval() <= 5390
 
     clock.t += 1
-    ink.draw(REGION, "box", dict(x=240, y=150, w=60, h=40), ttl=1)
+    ink.draw(REGION, "box", dict(x=240, y=150, w=60, h=40), ttl=1)  # fades from 101.82
+    clock.t += INTRO
+    ink.tick()
     both = ink.grab().toImage()
-    assert both != first and 600 <= ink.clock.interval() <= 700
-    clock.t += 0.8
+    assert both != first and 370 <= ink.clock.interval() <= 390
+    clock.t += 0.5
     ink.tick()
-    assert ink.grab().toImage() != both and ink.clock.interval() == 33
-    clock.t += 0.3
+    assert ink.grab().toImage() != both and ink.clock.interval() == 16  # fading
+    clock.t += FADE
     ink.tick()
-    assert ink.grab().toImage() == first and 3500 <= ink.clock.interval() <= 3600
+    assert ink.grab().toImage() == first and 3250 <= ink.clock.interval() <= 3270
 
     ink.draw(REGION, "stroke", dict(pts=[[0, 200], [200, 200]], speed=200, keep=True))
     ink.grab()
-    assert ink.clock.interval() == 33
+    assert ink.clock.interval() == 33  # a stroke draws on at its own pace
     clock.t += 1.1
     ink.tick()
     ink.grab()
-    assert 2400 <= ink.clock.interval() <= 2500
+    assert 2150 <= ink.clock.interval() <= 2170
     ink.clear()
     assert not ink.clock.isActive() and not ink.isVisible()
 
 
 def test_idle_ink_wakes_for_fades_and_strokes(ink, monkeypatch):
+    from ink import INTRO
+
     clock = Clock()
     monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
     ink.draw(REGION, "label", dict(x=10, y=10, text="Keep", keep=True))
+    ink.grab()
+    clock.t += INTRO
+    ink.tick()
     still = ink.grab().toImage()
     assert not ink.clock.isActive()
 
     ink.draw(REGION, "box", dict(x=200, y=100, w=50, h=50), ttl=1)
+    clock.t += INTRO
+    ink.tick()
     full = ink.grab().toImage()
     assert ink.clock.isActive()
-    clock.t += 0.85
+    clock.t += 0.55
     ink.tick()
     fading = ink.grab().toImage()
     assert full != fading and fading != still and ink.clock.isActive()
-    clock.t += 0.2
+    clock.t += 0.25
     ink.tick()
     assert ink.grab().toImage() == still and not ink.clock.isActive()
 
@@ -204,6 +343,76 @@ def test_idle_ink_wakes_for_fades_and_strokes(ink, monkeypatch):
     assert partial != still and ink.clock.isActive()
     clock.t += 1
     assert ink.grab().toImage() != partial and not ink.clock.isActive()
+
+
+@pytest.mark.parametrize(
+    "shape, params",
+    [
+        ("box", dict(x=200, y=100, w=80, h=50)),
+        ("highlight", dict(x=200, y=100, w=80, h=50)),
+        ("circle", dict(x=240, y=150, r=40)),
+        ("arrow", dict(x1=100, y1=250, x2=300, y2=150)),
+        ("step", dict(n=2, x=240, y=150)),
+        ("card", dict(x=150, y=120, text="Save here")),
+    ],
+)
+def test_a_drawing_appears_in_a_fifth_of_a_second_then_sleeps(ink, monkeypatch, full_motion, shape, params):
+    from ink import FADE, INTRO, Ink
+
+    clock = Clock()
+    monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
+    assert ink.draw(REGION, shape, dict(params))
+    frames = []
+    for t in (0.0, 0.07, 0.14):
+        clock.t = 100 + t
+        ink.tick()
+        frames.append(ink.grab().toImage())
+        assert ink.clock.interval() == 16
+    clock.t = 100 + INTRO
+    ink.tick()
+    frames.append(ink.grab().toImage())
+    assert all(a != b for a, b in zip(frames, frames[1:]))  # each frame shows a little more
+    assert ink.clock.isActive() and ink.clock.interval() == round((6 - FADE - INTRO) * 1000)  # then it sleeps
+    full_motion[0] = True  # with less motion the same drawing shows whole at once
+    still = Ink()
+    still.resize(480, 300)
+    try:
+        still.draw(REGION, shape, dict(params))
+        assert still.grab().toImage() == frames[-1]
+    finally:
+        still.clear()
+
+
+def test_a_drawing_fades_out_eased(ink, monkeypatch):
+    from ink import FADE, INTRO
+
+    clock = Clock()
+    monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
+    ink.draw(REGION, "box", dict(x=200, y=100, w=80, h=50), ttl=2)
+
+    def alpha():
+        ink.tick()
+        return ink.grab().toImage().pixelColor(200, 125).alphaF()  # on the box's left side, one frame pixel a dot
+
+    clock.t += INTRO
+    full = alpha()
+    clock.t = 102 - FADE * 0.75  # a quarter of the way into the fade
+    early = alpha() / full
+    clock.t = 102 - FADE * 0.25  # three quarters of the way
+    late = alpha() / full
+    assert early > 0.8 and late < 0.2  # a straight fade would show 0.75 and 0.25
+
+
+def test_a_redrawn_drawing_does_not_appear_again(ink, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
+    ink.draw(REGION, "card", dict(x=100, y=100, text="One", id="answer", keep=True))
+    clock.t += 1
+    ink.tick()
+    ink.grab()
+    ink.draw(REGION, "card", dict(x=100, y=100, text="Two", id="answer", keep=True))
+    ink.grab()
+    assert not ink.clock.isActive()
 
 
 @pytest.mark.parametrize("order", [(100, 120), (120, 100)])
@@ -315,7 +524,8 @@ def test_the_model_sees_drawings_or_kitewake_only_when_allowed(app, tmp_path, mo
     )
     panel = Panel(testing=True)
     panel.library.path = tmp_path / "library"
-    windows = {"ink": panel.ink, "kite": panel.companion.kite, "pill": panel.companion.pill, "panel": panel}
+    c = panel.companion
+    windows = {"ink": panel.ink, "kite": c.kite, "bubble": c.bubble, "pill": c.pill, "panel": panel}
     try:
 
         def seen():
@@ -323,15 +533,15 @@ def test_the_model_sees_drawings_or_kitewake_only_when_allowed(app, tmp_path, mo
                 w.show()
             return {name: affinity[int(w.winId())] == 0 for name, w in windows.items()}
 
-        assert seen() == dict(ink=False, kite=False, pill=False, panel=False)
+        assert seen() == dict(ink=False, kite=False, bubble=False, pill=False, panel=False)
         panel.prefs["ink_seen"] = True
         panel.load()
-        assert seen() == dict(ink=True, kite=False, pill=False, panel=False)
+        assert seen() == dict(ink=True, kite=False, bubble=False, pill=False, panel=False)
         panel.prefs["self_seen"] = True
         panel.prefs["ink_seen"] = False
         panel.load()
         assert affinity[int(panel.winId())] == 0  # a window already open changes at once
-        assert seen() == dict(ink=False, kite=True, pill=True, panel=True)
+        assert seen() == dict(ink=False, kite=True, bubble=True, pill=True, panel=True)
     finally:
         for w in windows.values():
             w.hide()
@@ -572,7 +782,11 @@ def test_an_app_name_on_the_pill_is_one_short_line(task_panel):
     assert said.isprintable() and len(said) <= len("Clicking ") + 40
 
 
-def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink):
+def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink, monkeypatch):
+    from ink import INTRO
+
+    clock = Clock()
+    monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
     font = QFont(ink.font())
     font.setPixelSize(16)
     # A card one and a half words wide, so each "Continue" needs a line of its own.
@@ -580,6 +794,7 @@ def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink):
 
     def card(text):
         assert ink.draw((0, 0, width, 300, width, 300), "card", dict(x=0, y=0, text=text, keep=True, id="card"))
+        clock.t += INTRO
         return ink.grab().toImage(), ink.boxes[id(ink.marks[-1])]
 
     assert card("Continue Continue Continue") == card("Continue\nContinue\nContinue")
@@ -619,3 +834,71 @@ def test_keep_lower_card_position_if_both_sides_are_blocked(ink):
         assert ink.draw(REGION, "box", dict(x=220, y=y, w=40, h=18, label=str(y), keep=True))
     ink.grab()
     assert ink.boxes[id(ink.marks[0])].top() == 127
+
+
+def test_the_kite_visits_guide_drawings_and_points_with_their_labels(app, task_panel):
+    task_panel.prefs["model"] = "anthropic:claude-sonnet-4-6"  # not the Demo, whose places are on its sample screen
+    task_panel.load()
+    c = task_panel.companion
+    visits, flights = [], []
+    c.visit = lambda point, label="": point is None or visits.append((point, label))  # None: nowhere to go
+    c.fly = lambda point: point is None or flights.append(point)
+    resolved = []
+    session = SimpleNamespace(resolve=lambda cmd_id, reply: resolved.append(reply["ok"]))
+    task_panel.job = SimpleNamespace(
+        cancelled=threading.Event(),
+        post=lambda fn, *a: fn(*a),
+        engine=SimpleNamespace(req=SimpleNamespace(drawing=True), session=session),
+    )
+    screen = app.primaryScreen().geometry()
+    ratio = app.primaryScreen().devicePixelRatio()
+    region = (screen.x(), screen.y(), 1000, 500, 1000, 500)
+
+    def at(x, y):
+        return QPoint(screen.x() + round(x / ratio), screen.y() + round(y / ratio))
+
+    try:
+        for shape, params in [
+            ("box", dict(x=100, y=100, w=40, h=20, keep=True)),
+            ("arrow", dict(x1=10, y1=10, x2=300, y2=200, keep=True)),  # where it points, not where it starts
+            ("stroke", dict(pts=[[10, 300], [90, 310], [200, 320]], keep=True)),
+            ("erase", dict(id="nothing")),
+            ("clear", {}),
+        ]:
+            cmd = {"cmd_id": "c_1", "line": shape, "drawing": {"shape": shape, "params": params}}
+            task_panel.event_received("desktop.draw", {"cmds": [cmd], "desktop_region": region})
+        assert visits == [(at(120, 110), ""), (at(300, 200), ""), (at(200, 320), "")] and all(resolved)
+        visits.clear()
+        lines = [
+            dict(line='point 640 360 "Click Save"', target=dict(x=640, y=360)),
+            dict(line="point 20 30", target=dict(x=20, y=30)),
+            dict(line="point #4", element=dict(table="t1", n=4), name="Save", target=dict(x=50, y=60)),
+            dict(line="point #5", element=dict(table="t1", n=5), name="x.com/r?token=1", target=dict(x=50, y=60)),
+            dict(line=f'point 10 10 "{"Open the menu " * 7}"', target=dict(x=10, y=10)),  # 98 characters
+            dict(line='type "hunter2"'),
+            dict(line="click 640 360", target=dict(x=640, y=360)),
+        ]
+        for i, line in enumerate(lines):
+            task_panel.event_received(
+                "computer.commands", {"cmds": [dict(cmd_id=f"c_{i}", **line)], "desktop_region": region}
+            )
+        assert (
+            visits
+            == [
+                (at(640, 360), "Click Save"),
+                (at(20, 30), ""),
+                (at(50, 60), "Save"),  # a point at an element without a label names it, when the name is plain
+                (at(50, 60), ""),
+                (at(10, 10), ("Open the menu " * 6)[:79].rstrip() + "…"),  # at most 80 characters
+            ]
+        )
+        assert flights == [at(640, 360)]  # typing has no place and no label; a click is an action
+    finally:
+        task_panel.job = None
+
+
+def test_a_label_shows_markup_as_written(kite):
+    kite.configure(True, False, "Normal")
+    kite.visit(QPoint(700, 300), "<b>Save</b>")
+    until(kite, kite.flight.seconds + 1)
+    assert kite.bubble.text.text() == "<b>Save</b>" and kite.bubble.text.textFormat() == Qt.PlainText

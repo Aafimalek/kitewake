@@ -325,11 +325,11 @@ def test_every_window_is_hidden_from_capture(app, monkeypatch, tmp_path):
         close_next_dialog()
         panel.event_received("confirm.request", {"confirm_id": "a", "cmd_id": "c_1", "summary": "press enter"})
         panel.job = None
-        for overlay in (panel.ink, panel.companion.kite, panel.companion.pill):
+        for overlay in (panel.ink, panel.companion.kite, panel.companion.bubble, panel.companion.pill):
             overlay.show()
             check(overlay)
             overlay.hide()
-        assert len(shown) == 10
+        assert len(shown) == 11
         assert [title for title, hidden in shown if not hidden] == []
     finally:
         panel.deleteLater()
