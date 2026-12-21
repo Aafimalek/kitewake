@@ -204,7 +204,8 @@ def test_a_label_springs_up_from_half_size():
     from motion import pop
 
     sizes = [pop(t / 100) for t in range(0, 100)]
-    assert sizes[0] == 0.5 and max(sizes) > 1.02 and pop(0.9) == 1  # overshoots, then settles exactly
+    settled = pop(0.9)
+    assert sizes[0] == 0.5 and max(sizes) > 1.02 and settled == 1  # overshoots, then settles exactly
 
 
 def test_a_resting_kite_wakes_to_clear_done_and_still_follows_the_pointer(kite):
