@@ -26,6 +26,7 @@ SILENT_STOP = 8.0
 class Job(QThread):
     event = Signal(str, object)
     planner = None
+    making_planner = threading.Lock()  # the panel's thread warms it while a job's thread may run a task
     idle_seconds = 90
 
     @classmethod
@@ -33,6 +34,25 @@ class Job(QThread):
         if cls.planner:
             cls.planner.close()
             cls.planner = None
+
+    @classmethod
+    def chatgpt_planner(cls):
+        """The one planner that ChatGPT tasks and warm-ups share, made on first use."""
+        from planner import Planner
+
+        with cls.making_planner:
+            if cls.planner is None:
+                cls.planner = Planner()
+            return cls.planner
+
+    @classmethod
+    def warm(cls, model):
+        """Start the Store Codex for a ChatGPT planner while the user still speaks or types, so the task does not
+        wait for it. Returns at once. Only the local app-server starts: nothing about the screen or task is sent."""
+        from freefall.providers import _store
+
+        if _store.store_codex():
+            cls.chatgpt_planner().warm(model, cls.idle_seconds)
 
     def __init__(self, req, speech=None, clock=time.monotonic):
         super().__init__()
@@ -54,11 +74,7 @@ class Job(QThread):
         try:
             r = self.engine.req
             if not self.speech and r.plans_with_chatgpt():
-                from planner import Planner
-
-                if Job.planner is None:
-                    Job.planner = Planner()
-                Job.planner.run(self)
+                self.chatgpt_planner().run(self)
             else:
                 asyncio.run(self.work())
         except (asyncio.CancelledError, concurrent.futures.CancelledError):
