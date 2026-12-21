@@ -145,6 +145,12 @@ def ink(app):
     ink.clear()
 
 
+def test_ink_shown_before_its_first_drawing_paints_nothing(ink):
+    # It used to raise with its QPainter open; freeing that traceback after the window went crashed the process.
+    ink.show()
+    assert ink.grab().toImage().pixelColor(10, 10).alpha() == 0
+
+
 def test_stationary_ink_waits_for_the_earliest_fade(ink, monkeypatch):
     clock = Clock()
     monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))

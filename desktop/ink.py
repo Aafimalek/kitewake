@@ -208,6 +208,8 @@ class Ink(QWidget):
         return True
 
     def paintEvent(self, event):
+        if not self.region:
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         fw, fh = self.region[-2:]
