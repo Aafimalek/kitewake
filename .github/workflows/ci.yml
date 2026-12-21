@@ -121,6 +121,16 @@ jobs:
           echo "FREEFALL_PYTHON=$FREEFALL_PYTHON" >> "$GITHUB_ENV"
           rustup run "$RUST_TOOLCHAIN" cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings
           rustup run "$RUST_TOOLCHAIN" cargo test --locked --manifest-path clients/Cargo.toml
+      # A crash in an end to end test leaves a minidump to upload below, so the
+      # next one can be read instead of guessed at from an exit code.
+      - name: Keep a minidump of any crashing process (Windows Error Reporting)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value "$env:RUNNER_TEMP\dumps" -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 1 -Force | Out-Null
       - name: Windows end to end on the runner's desktop (fixture app, UI Automation, capture, hooks)
         if: runner.os == 'Windows'
         env:
@@ -136,6 +146,13 @@ jobs:
             echo "== $t"
             e2e --exact "$t" --test-threads=1 --nocapture
           done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: failure() && runner.os == 'Windows'
+        with:
+          name: e2e-windows-crash-dumps
+          path: ${{ runner.temp }}/dumps
+          if-no-files-found: ignore
+          retention-days: 14
 
   # The Linux client's real backends against a virtual display, and the
   # AppImage build (never uploaded). Linux only, so no make target.
