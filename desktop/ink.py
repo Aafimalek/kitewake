@@ -296,6 +296,7 @@ class Ink(QWidget):
                     path = QPainterPath()
                     path.addRoundedRect(rect, 7, 7)
                     painter.fillPath(path, painter.brush())
+                    painter.setBrush(Qt.NoBrush)  # the outline drawn so far is open: never fill it
                     painter.drawPath(path.trimmed(0, shown))
                 else:
                     painter.drawRoundedRect(rect, 7, 7)

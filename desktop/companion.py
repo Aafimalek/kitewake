@@ -109,7 +109,7 @@ class Flight:
             return tip, 0.0, 1 + 0.3 * lift
         # The kite's tip points up and to the left (-135 degrees) at rest.
         turn = (math.degrees(math.atan2(tangent.y(), tangent.x())) + 135 + 180) % 360 - 180
-        return tip, turn * min(1.0, 3 * lift), 1 + 0.3 * lift
+        return tip, turn * min(1.0, 1.6 * lift), 1 + 0.3 * lift  # turned for all but a fifth at each end
 
 
 def region_point(region, target):

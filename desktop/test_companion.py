@@ -372,6 +372,9 @@ def test_a_drawing_appears_in_a_fifth_of_a_second_then_sleeps(ink, monkeypatch, 
     ink.tick()
     frames.append(ink.grab().toImage())
     assert all(a != b for a, b in zip(frames, frames[1:]))  # each frame shows a little more
+    if shape == "highlight":  # its fill comes up once, never darker than where it settles
+        inside = [frame.pixelColor(240, 125).alpha() for frame in frames]
+        assert inside == sorted(inside) and inside[-1] > 0
     assert ink.clock.isActive() and ink.clock.interval() == round((6 - FADE - INTRO) * 1000)  # then it sleeps
     full_motion[0] = True  # with less motion the same drawing shows whole at once
     still = Ink()
