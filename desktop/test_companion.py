@@ -134,6 +134,35 @@ def ink(app):
     ink.clear()
 
 
+def test_stationary_ink_waits_for_the_earliest_fade(ink, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
+    ink.draw(REGION, "label", dict(x=20, y=20, text="First"))
+    first = ink.grab().toImage()
+    assert ink.clock.isActive() and 5600 <= ink.clock.interval() <= 5700
+
+    clock.t += 1
+    ink.draw(REGION, "box", dict(x=240, y=150, w=60, h=40), ttl=1)
+    both = ink.grab().toImage()
+    assert both != first and 600 <= ink.clock.interval() <= 700
+    clock.t += 0.8
+    ink.tick()
+    assert ink.grab().toImage() != both and ink.clock.interval() == 33
+    clock.t += 0.3
+    ink.tick()
+    assert ink.grab().toImage() == first and 3500 <= ink.clock.interval() <= 3600
+
+    ink.draw(REGION, "stroke", dict(pts=[[0, 200], [200, 200]], speed=200, keep=True))
+    ink.grab()
+    assert ink.clock.interval() == 33
+    clock.t += 1.1
+    ink.tick()
+    ink.grab()
+    assert 2400 <= ink.clock.interval() <= 2500
+    ink.clear()
+    assert not ink.clock.isActive() and not ink.isVisible()
+
+
 def test_idle_ink_wakes_for_fades_and_strokes(ink, monkeypatch):
     clock = Clock()
     monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
