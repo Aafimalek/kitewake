@@ -468,7 +468,8 @@ def test_a_click_dismisses_one_drawing_and_the_last_clears_them(ink, monkeypatch
 
 
 @pytest.mark.parametrize("y, height, placement", [(278, 18, "above"), (128, 18, "below"), (12, 280, "bounded")])
-def test_card_keeps_its_target_visible_when_space_allows(ink, monkeypatch, y, height, placement):
+def test_card_keeps_its_target_visible_when_space_allows(ink, monkeypatch, full_motion, y, height, placement):
+    full_motion[0] = True  # the pixels checked are the settled card's
     monkeypatch.setattr("ink.injected", lambda: False)
     assert ink.draw(REGION, "box", dict(x=220, y=y, w=40, h=height, label="Continue", keep=True))
     ink.resize(480, 300)
@@ -828,7 +829,8 @@ def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink, 
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("dismiss, remain", [("Continue", "Cancel"), ("Cancel", "Continue")])
-def test_adjacent_cards_leave_both_targets_visible(ink, monkeypatch, reverse, dismiss, remain):
+def test_adjacent_cards_leave_both_targets_visible(ink, monkeypatch, full_motion, reverse, dismiss, remain):
+    full_motion[0] = True  # the pixels checked are the settled cards'
     monkeypatch.setattr("ink.injected", lambda: False)
     targets = [(100, "Continue"), (120, "Cancel")]
     for y, label in reversed(targets) if reverse else targets:
