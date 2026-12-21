@@ -381,9 +381,7 @@ class Companion:
         state = {"Done": State.DONE, "Failed": State.ERROR}.get(result, State.IDLE)
         self.set_state(state, "Stopped" if result == "Stopped" else None)
         self.reset_at = self.clock() + HOLD_AFTER if state != State.IDLE else None
-        if state == State.IDLE:
-            self.state = State.IDLE
-            self.refresh()
+        self.refresh()  # again, now that there is a time to clear the pill at
 
     def set_label(self, label):
         self.set_state(State.from_label(label))
@@ -463,9 +461,13 @@ class Companion:
             self.pill.hide()
 
     def pointer_moved(self):
-        """Windows posted a mouse move while the kite slept."""
-        if self.watching and not self.timer.isActive():
+        """Windows posted a mouse move while the kite rested."""
+        if self.watching:
             self.tick()
+
+    def forget(self):
+        """The drawings are gone: no Guide places left to visit."""
+        self.visits.clear()
 
     def tick(self):
         now = self.clock()
@@ -494,14 +496,14 @@ class Companion:
             self.wake_in(FRAME)
             return None
         deadlines = [t for t in (self.reset_at, self.hold_until, word_at) if t is not None and t > now]
+        # Resting beside the pointer, a mouse move wakes it; staying on a target, nothing the pointer does matters.
+        if not self.watch(now >= self.hold_until) and now >= self.hold_until:
+            deadlines.append(now + 0.1)  # no word from Windows on mouse moves: look for the pointer ten times a second
         if deadlines:
-            self.watch(False)
             self.wake_in(max(FRAME, math.ceil((min(deadlines) - now) * 1000)))
         else:
             self.timer.stop()
             self.last = None
-            if not self.watch(True):
-                self.wake_in(100)  # no word from Windows on mouse moves: look for the pointer ten times a second
         return None
 
     def wake_in(self, ms):

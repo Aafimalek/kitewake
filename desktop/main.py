@@ -647,6 +647,7 @@ class Panel(QWidget):
     def erase(self):
         self.ink.clear()
         self.clear_ink.hide()
+        self.companion.forget()
         if self.job and hasattr(self.job.engine, "session"):
             self.job.post(self.job.engine.session.draw_event, {"kind": "cleared", "by": "user"})
 
@@ -954,6 +955,8 @@ class Panel(QWidget):
                     data.get("desktop_region"), drawing["shape"], drawing["params"], data.get("ttl_ms", 6000) / 1000
                 )
                 self.clear_ink.setVisible(bool(self.ink.marks))
+                if drawing["shape"] == "clear":
+                    self.companion.forget()
                 if ok and self.planner != DEMO:  # the kite goes to see it too
                     region = data.get("desktop_region")
                     self.companion.visit(region_point(region, anchor(drawing["shape"], drawing["params"], region)))

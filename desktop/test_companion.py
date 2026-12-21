@@ -207,6 +207,25 @@ def test_a_label_springs_up_from_half_size():
     assert sizes[0] == 0.5 and max(sizes) > 1.02 and pop(0.9) == 1  # overshoots, then settles exactly
 
 
+def test_a_resting_kite_wakes_to_clear_done_and_still_follows_the_pointer(kite):
+    from companion import WM_INPUT
+
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=True)
+    settle(kite)
+    assert not kite.timer.isActive()  # at rest beside the pointer: no frames
+    kite.end("Done")
+    assert kite.timer.isActive() and kite.timer.interval() == round(HOLD_AFTER * 1000)  # it wakes to clear Done
+    assert kite.watched[-1] == int(kite.kite.winId())  # and a mouse move wakes it before then
+    kite.pointer[0] = QPoint(250, 250)
+    ctypes.windll.user32.PostMessageW(ctypes.c_void_p(int(kite.kite.winId())), WM_INPUT, 0, 0)
+    QApplication.processEvents()
+    assert kite.timer.interval() == 16
+    kite.time.t += HOLD_AFTER
+    kite.timer.timeout.emit()  # the timer's wake
+    assert kite.state == State.IDLE and not kite.pill.isVisible() and not kite.kite.isVisible()
+
+
 def test_with_less_motion_the_kite_jumps_and_the_label_shows_whole(kite, full_motion):
     full_motion[0] = True
     kite.configure(True, True, "Normal")
@@ -847,7 +866,7 @@ def test_the_kite_visits_guide_drawings_and_points_with_their_labels(app, task_p
     c.visit = lambda point, label="": point is None or visits.append((point, label))  # None: nowhere to go
     c.fly = lambda point: point is None or flights.append(point)
     resolved = []
-    session = SimpleNamespace(resolve=lambda cmd_id, reply: resolved.append(reply["ok"]))
+    session = SimpleNamespace(resolve=lambda cmd_id, reply: resolved.append(reply["ok"]), draw_event=lambda e: None)
     task_panel.job = SimpleNamespace(
         cancelled=threading.Event(),
         post=lambda fn, *a: fn(*a),
@@ -868,9 +887,15 @@ def test_the_kite_visits_guide_drawings_and_points_with_their_labels(app, task_p
             ("erase", dict(id="nothing")),
             ("clear", {}),
         ]:
+            if shape == "clear":
+                c.visits.append((QPointF(1, 1), ""))  # a place still waiting its turn
             cmd = {"cmd_id": "c_1", "line": shape, "drawing": {"shape": shape, "params": params}}
             task_panel.event_received("desktop.draw", {"cmds": [cmd], "desktop_region": region})
         assert visits == [(at(120, 110), ""), (at(300, 200), ""), (at(200, 320), "")] and all(resolved)
+        assert not c.visits  # cleared drawings are not toured
+        c.visits.append((QPointF(1, 1), ""))
+        task_panel.erase()  # the user's Esc
+        assert not c.visits
         visits.clear()
         lines = [
             dict(line='point 640 360 "Click Save"', target=dict(x=640, y=360)),
