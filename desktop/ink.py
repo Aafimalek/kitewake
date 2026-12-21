@@ -201,6 +201,7 @@ class Ink(QWidget):
         now = time.monotonic()
         self.marks.append((shape, params, rect, points, now, math.inf if params.get("keep") else now + ttl))
         self.escape.watch(True)
+        self.clock.setTimerType(Qt.CoarseTimer)
         self.clock.start(33)
         self.show()
         self.update()
@@ -211,6 +212,7 @@ class Ink(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         fw, fh = self.region[-2:]
         painter.scale(self.width() / fw, self.height() / fh)
+        next_fade = math.inf
         now = time.monotonic()
         # Reserve every box target before placing cards, regardless of drawing order.
         occupied = QRegion()
@@ -220,7 +222,7 @@ class Ink(QWidget):
         needs_tick = False
         for mark in self.marks:
             shape, a, rect, points, started, end = mark
-            needs_tick |= math.isfinite(end)
+            next_fade = min(next_fade, end - 1 / 3)  # Opacity starts changing here.
             painter.save()
             painter.setOpacity(min(1, max(0, (end - now) * 3)))
             name = a.get("color", "#fc5424")
@@ -285,5 +287,11 @@ class Ink(QWidget):
                 painter.drawText(box.adjusted(12, 8, -12, -8), text, wrap)
             painter.restore()
         painter.end()
-        if not needs_tick:
-            self.clock.stop()  # Static ink still repaints on expose or when marks change.
+        if not needs_tick and math.isinf(next_fade):
+            self.clock.stop()
+        else:
+            delay = 33 if needs_tick else max(33, math.ceil((next_fade - time.monotonic()) * 1000))
+            if delay != self.clock.interval() or not self.clock.isActive():
+                # A coarse multi-second timer can miss most of the fade.
+                self.clock.setTimerType(Qt.PreciseTimer if delay > 33 else Qt.CoarseTimer)
+                self.clock.start(delay)
