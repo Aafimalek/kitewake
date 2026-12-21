@@ -222,6 +222,56 @@ def test_a_takeover_while_done_is_judged_pauses_instead_of_ending_the_task(monke
     asyncio.run(run())
 
 
+def test_no_frame_goes_to_the_decider_while_paused(monkeypatch):
+    more = asyncio.Event()
+    paused_at, seen = {}, []  # the session, and whether it was paused at each decider call with a frame
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, **kw):
+            self.calls.append({"messages": messages})
+            if len(self.calls) == 1:
+                yield "click 4 6\n"
+                await more.wait()  # a reasoning model: its next chunk is a while away
+                yield "click 8 9\n"
+            else:
+                yield 'done "ok"\n'
+
+    class Decider(FakeDecider):
+        async def decide(self, questions, **kw):
+            if kw.get("images"):
+                seen.append(bool(paused_at["s"].paused))
+            return await super().decide(questions, **kw)
+
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: Decider({"needs_replan": 0.1}))
+    planner_for(monkeypatch, Planner())
+    # Drive and Background run the replan watch; the scripted planner runs in dry-run, so turn it on as they do.
+    import functools
+
+    from freefall.server import session as S
+
+    monkeypatch.setattr(S, "BrainConfig", functools.partial(S.BrainConfig, replan_check=True))
+
+    async def run():
+        async with client(capabilities=["pause"]) as (ws, s):
+            paused_at["s"] = s
+            await send(ws, "input.text.append", text="click both squares")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], at=1, ok=True)])
+            await asyncio.sleep(0.1)
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+            await until(ws, "computer.label.updated", label="Paused")
+            await asyncio.sleep(1.2)  # the user works on their own screen, past the agent's last line
+            for seq, color in ((18, "black"), (19, "red"), (20, "blue")):
+                await ws.send(frame(seq, color))
+                await send(ws, "media.frame.meta", seq=seq, display=7)
+                await asyncio.sleep(0.4)
+            more.set()
+            await s.stop()
+            assert True not in seen, "the decider got the user's screen while the task was paused"
+
+    asyncio.run(run())
+
+
 def test_the_time_limit_stops_counting_while_paused(monkeypatch):
     planner_for(monkeypatch, FakeProvider(script=["click 4 6\n", 'done "ok"\n']))
 

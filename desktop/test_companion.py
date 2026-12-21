@@ -452,6 +452,27 @@ def test_a_paused_task_offers_resume_on_the_panel_and_its_history_says_paused_an
         panel.deleteLater()
 
 
+def test_resume_from_the_panel_in_drive_puts_the_panel_away(app, tmp_path):
+    from engine import Request
+    from job import Job
+    from main import Panel
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    job = Job(Request("rename the file", "anthropic:claude-sonnet-4-6", "drive"))
+    job.run = lambda: None
+    job.post = lambda fn, *args: None
+    try:
+        panel.prefs["drive"] = True
+        panel.start(job, "Permission")
+        panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
+        panel.show()  # the user brought the panel forward to press Resume
+        panel.resume.click()
+        assert panel.isMinimized()  # the agent's clicks and keys must not land on it
+    finally:
+        panel.deleteLater()
+
+
 def test_a_stop_says_paused_too_but_offers_no_resume(task_panel):
     task_panel.event_received("computer.label.updated", {"label": "Paused", "paused": False})
     assert task_panel.resume.isHidden() and task_panel.companion.state == State.PAUSED

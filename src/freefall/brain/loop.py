@@ -2112,6 +2112,8 @@ class Brain:
         base = self.ring.newest()  # what the planner was shown
         while True:
             await asyncio.sleep(0.1)
+            if self.interrupted.is_set():
+                return  # this turn is over (a takeover, a stop): its plan is moot, and no frame goes to a model
             f = self.ring.newest()
             if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
                 continue
@@ -2130,6 +2132,8 @@ class Brain:
                 self.replans_skipped += 1
                 self._log("replan_skipped", frame_seq=f.seq, why="same elements, area already changing")
                 continue
+            if self.interrupted.is_set():
+                return  # the user took over while the checks above ran: the frame is theirs now
             plan = "; ".join(self.confirmed[-6:]) or self.task
             answers = await self._decide(
                 [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]

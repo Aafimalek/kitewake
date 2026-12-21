@@ -917,6 +917,10 @@ class Panel(QWidget):
     def resume_task(self):
         """Resume, on the pill or the panel: hand the paused task back. The brain says Resuming, then Thinking."""
         if self.job and self.paused:
+            if self.job.engine.req.mode == "drive" and self.isVisible() and not self.isMinimized():
+                # Drive acts on the screen and the panel is hidden from its frames: never leave it in the way.
+                self.restore_after_drive = True
+                self.showMinimized()
             self.job.post(self.job.engine.resume)
 
     def review_transcript(self, job, text):
