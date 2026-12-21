@@ -286,7 +286,7 @@ class Panel(QWidget):
         footer.addWidget(note("Esc twice to stop"))
         self.tray = Tray(
             self,
-            self.reveal,
+            self.summon,
             self.open_settings,
             lambda: self.check_updates(),  # the menu would hand a QAction's checked flag to `daily`
             self.erase,
@@ -366,6 +366,18 @@ class Panel(QWidget):
         self.activateWindow()
         self.ask.setFocus()
 
+    def summon(self):
+        """The user asked for the panel (tray, Open shortcut, launching it again): show it, and start Codex while
+        they type. Kitewake's own reveals (Settings, the first-run window, after Drive) start nothing."""
+        self.reveal()
+        if not self.wizard:
+            self.warm_planner()
+
+    def warm_planner(self):
+        """A request is on its way: start Codex for a ChatGPT planner while the user speaks or types it."""
+        if not self.testing and not self.job and self.planner.startswith("chatgpt:"):
+            Job.warm(self.planner)
+
     def answer_launches(self, name):
         """Come forward whenever Kitewake is launched again. The pipe carries nothing else."""
         server = QLocalServer(self)
@@ -373,7 +385,7 @@ class Panel(QWidget):
 
         def launched():
             server.nextPendingConnection().deleteLater()
-            self.reveal()
+            self.summon()
 
         server.newConnection.connect(launched)
         server.listen(name)
@@ -439,7 +451,7 @@ class Panel(QWidget):
         """Bring Kitewake forward, but never in the middle of Drive: it would take the focus from the target."""
         if self.job and self.job.engine.req.mode == "drive":
             return False
-        self.reveal()
+        self.summon()
         return True
 
     def stop_shortcut(self):
@@ -698,6 +710,7 @@ class Panel(QWidget):
 
     def talk(self, *, shortcut=False):
         if not self.job and not self.wizard:
+            self.warm_planner()
             self.dictation = Dictation(shortcut=shortcut)
             self.start(
                 Job(

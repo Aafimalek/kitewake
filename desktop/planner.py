@@ -1,11 +1,14 @@
-"""Keep the local Codex connection on one event loop between desktop jobs."""
+"""Keep the local Codex connection on one event loop between desktop jobs, and start it while the user still asks."""
 
 import asyncio
 import os
 import threading
 from pathlib import Path
 
-from freefall.providers import chatgpt
+from logs import log
+
+from freefall.config import Config
+from freefall.providers import chatgpt, get_provider
 
 
 def profile():
@@ -31,39 +34,82 @@ class Planner:
         self.idle = None
         self.closing = None
         self.profile = None
+        self.warming = None  # warm()'s start of Codex, until it ends
+        self.busy = False  # a job is executing
 
     def run(self, job):
         # The panel starts one job at a time. Its QThread still owns completion
         # and cancellation, while the Codex pipes stay on their original loop.
         asyncio.run_coroutine_threadsafe(self.execute(job), self.loop).result()
 
+    def warm(self, model, idle_seconds):
+        """Start Codex for the next job without waiting for it. Only the local app-server starts: nothing about
+        the screen or the task is sent. A job that starts meanwhile waits for this start instead of a second one."""
+        asyncio.run_coroutine_threadsafe(self.prepare(model, idle_seconds), self.loop)
+
     async def clear_idle(self):
         if self.idle:
             self.idle.cancel()
             self.idle = None
         if self.closing:
-            await self.closing
+            await asyncio.shield(self.closing)  # a cancelled warm-up waiting here must not stop the close
             self.closing = None
 
-    async def execute(self, job):
-        await self.clear_idle()
+    def rest(self, seconds):
+        # One timer at a time: a forgotten one would close Codex under a later job.
+        if self.idle:
+            self.idle.cancel()
+        self.idle = self.loop.call_later(seconds, self.expire)
+
+    async def prepare(self, model, idle_seconds):
+        if self.busy or self.warming:
+            return
+        self.warming = asyncio.current_task()
         try:
+            await self.clear_idle()
             current = profile()
             if self.profile != current:
+                # A task that starts now cancels this warm-up: the old login's process must still finish closing.
+                await asyncio.shield(chatgpt.close_all())
+            self.profile = current
+            await get_provider(model, Config(provider=model, codex_bin="windows-store")).warm()
+        except Exception as exc:
+            log.info("Codex warm-up skipped: %s", type(exc).__name__)  # the job reports the problem itself
+        finally:
+            self.warming = None
+        if not self.busy:  # a running job sets the idle timer when it ends
+            self.rest(idle_seconds)
+
+    async def execute(self, job):
+        self.busy = True
+        try:
+            await self.clear_idle()
+            current = profile()
+            if self.profile != current:
+                await self.stop_warming()  # it may be starting Codex with the old login
                 await chatgpt.close_all()
             self.profile = current
             await job.work(keep_chatgpt=True)
         finally:
+            self.busy = False
             if job.result == "Done":
-                self.idle = self.loop.call_later(job.idle_seconds, self.expire)
+                self.rest(job.idle_seconds)
             else:
+                await self.stop_warming()
                 await chatgpt.close_all()
+
+    async def stop_warming(self):
+        # close_all() misses a process that is still starting, so cancel its start first.
+        if warming := self.warming:
+            warming.cancel()
+            await asyncio.wait([warming])  # a cancelled start closes its own process
 
     def expire(self):
         self.idle = None
         self.closing = self.loop.create_task(chatgpt.close_all())
 
     async def shutdown(self):
+        await self.stop_warming()
         await self.clear_idle()
         await chatgpt.close_all()
 
