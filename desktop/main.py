@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -109,6 +109,7 @@ class Dictation:
     shortcut: bool = False
     point: tuple[int, int] | None = None
     text: str = ""
+    notes: list[str] = field(default_factory=list)  # what the recording said, kept for the task it starts
 
 
 class Panel(QWidget):
@@ -119,6 +120,7 @@ class Panel(QWidget):
         self.testing = testing
         self.job = None
         self.dictation = Dictation()
+        self.tip = ""  # advice for a hidden panel, said with the next task's result
         self.chatgpt = False  # Codex signed in with ChatGPT, once pick_first_model has asked
         self.wizard = None  # the first-run window, while it is open: no task starts meanwhile
         self.questions = []  # nested: a new request can arrive while an older box is open
@@ -364,6 +366,21 @@ class Panel(QWidget):
         self.raise_()
         self.activateWindow()
         self.ask.setFocus()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.seen()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            self.seen()
+
+    def seen(self):
+        """However the panel came up (the tray, the taskbar, Alt+Tab), its activity shows the tip now, so no tray
+        message says it again."""
+        if self.isVisible() and not self.isMinimized():
+            self.tip = ""
 
     def summon(self):
         """The user asked for the panel (tray, Open shortcut, launching it again): show it, and start Codex while
@@ -952,8 +969,17 @@ class Panel(QWidget):
         self.append(data["message"])
 
     def show_notice(self, job, text):
-        """A line about this recording: the microphone or the speech service was not the one you chose."""
+        """A line about this recording: its speed, or the microphone or speech service was not the one you chose."""
         self.append(text)
+        if job.speech and self.dictation.text:  # said after the transcript, so never a passing microphone warning
+            self.dictation.notes.append(text)
+
+    def show_advice(self, job, text):
+        """A tip about this recording, once a session. A hidden panel's tray says it with the task's result, after
+        the task, so it never covers the screen a task is working on."""
+        self.show_notice(job, text)
+        if not self.isVisible() or self.isMinimized():
+            self.tip = text
 
     def confirm(self, job, data):
         box = QMessageBox(QMessageBox.Warning, "Kitewake • Confirm action", "", QMessageBox.Yes | QMessageBox.No)
@@ -1041,6 +1067,7 @@ class Panel(QWidget):
         "ink.draw": lambda self, job, data: self.draw(job, data, None),
         "error": show_error,
         "notice": show_notice,
+        "advice": show_advice,
         "confirm.request": confirm,
         "computer.commands": show_commands,
         "clock.report": show_clocks,
@@ -1119,8 +1146,12 @@ class Panel(QWidget):
         if self.isActiveWindow():
             self.ask.setFocus()
         hidden = not self.isVisible() or self.isMinimized()
+        tip = ""
+        if not autorun:  # no task goes on to carry the tip: say it now or never
+            tip, self.tip = self.tip, ""
         if hidden and not self.testing and not self.restore_after_drive and not autorun:
-            self.tray.showMessage("Kitewake", job.result, QSystemTrayIcon.Information, 2500)
+            message = f"{job.result}. {tip}" if tip else job.result
+            self.tray.showMessage("Kitewake", message, QSystemTrayIcon.Information, 8000 if tip else 2500)
         job.deleteLater()
         if self.quitting:
             QApplication.quit()
@@ -1130,6 +1161,8 @@ class Panel(QWidget):
         elif autorun:
             # Submit this recording before another UI event can replace the text or change the target.
             self.submit(point=voice.point)
+            for note in voice.notes:  # the task's activity, or the reason it could not start, replaced the recording's
+                self.append(note)
         elif self.restore_after_drive:
             self.restore_after_drive = False
             self.reveal()

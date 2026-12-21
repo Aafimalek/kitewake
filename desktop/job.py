@@ -21,6 +21,11 @@ OFFLINE = SPEECH[0]  # "Windows offline": Windows' own recognizer, which never l
 # A microphone that delivers only zero frames, or no frames at all, for this long: a warning, then a stop.
 SILENT_WARNING = 3.0
 SILENT_STOP = 8.0
+# A local Whisper model always transcribes 30 s of audio, so a slower dictation than this points to Parakeet.
+SLOW_SECONDS = 2.0
+FASTER = "Parakeet v3 usually transcribes several times faster on this PC. {} it in Settings > Voice."
+# The languages Parakeet v3 transcribes (its model card). A request set to another language gets no advice.
+PARAKEET_LANGUAGES = set("bg cs da de el en es et fi fr hr hu it lt lv mt nl pl pt ro ru sk sl sv uk".split())
 
 
 class Job(QThread):
@@ -28,6 +33,7 @@ class Job(QThread):
     planner = None
     making_planner = threading.Lock()  # the panel's thread warms it while a job's thread may run a task
     idle_seconds = 90
+    suggested_parakeet = False  # once per app session
 
     @classmethod
     def shutdown(cls):
@@ -61,6 +67,7 @@ class Job(QThread):
         self.clock = clock
         self.release = threading.Event()
         self._recording_released = None
+        self.transcribed_in = None  # seconds a local model took, without loading it
         self.cancelled = threading.Event()
         self.result = "Stopped"
         self.loop = None
@@ -155,12 +162,25 @@ class Job(QThread):
         text, by = await self.speech_to_text(bytes(pcm), rate)
         if not text.strip():
             raise ValueError("No speech detected.")
+        advice = None
         if by != self.speech:
             notes.append(f"{self.speech} could not transcribe this. {by} did.")
+        elif local_speech.is_local(by):
+            seconds = self.transcribed_in
+            notes.append(f"Transcribed in {seconds:.1f} s")
+            log.info("%s transcribed in %.1f s", by, seconds)
+            language = self.engine.req.language.partition("-")[0].lower()
+            slow = local_speech.MODELS[by].kind == "whisper" and seconds > SLOW_SECONDS
+            slow = slow and (not language or language in PARAKEET_LANGUAGES)
+            if slow and not Job.suggested_parakeet:
+                Job.suggested_parakeet = True
+                advice = FASTER.format("Choose" if local_speech.installed(local_speech.DEFAULT) else "Download")
         self.result = "Ready"
         self.event.emit("transcript", text.strip())
         for note in notes:
             self.event.emit("notice", note)
+        if advice:
+            self.event.emit("advice", advice)
 
     async def speech_to_text(self, pcm, rate):
         """The transcript and what produced it. A speech service that fails is retried once with Windows' own
@@ -202,8 +222,12 @@ class Job(QThread):
             raise ValueError("Choose a speech provider in Settings.")
         config = Config(stt_language=self.engine.req.language)
         if local_speech.is_local(self.speech):
-            # The on-device recognizer resamples directly to 16 kHz.
-            return await make_stt(self.speech, config).transcribe(pcm, rate)
+            stt = make_stt(self.speech, config)
+            await stt.warm()  # a model still loading is no part of the time the note reports
+            started = self.clock()
+            text = await stt.transcribe(pcm, rate)  # the on-device recognizer resamples directly to 16 kHz
+            self.transcribed_in = self.clock() - started
+            return text
         with keys(self.speech):
             try:
                 return await make_stt(self.speech, config).transcribe(bytes(resample(pcm, rate, 24000)), 24000)
