@@ -100,11 +100,12 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 
 | Feature | Mac (file:line) | Windows today (file:line or "none") | Verdict | Proof |
 | --- | --- | --- | --- | --- |
-| Companion flies to each action target, with a show toggle | `FreefallApp/SettingsView.swift:87` | `desktop/widgets.py:229`, `desktop/widgets.py:370` | ported | none |
+| Companion flies to each action target, with a show toggle | `FreefallApp/SettingsView.swift:87` | `desktop/widgets.py:229`, `desktop/widgets.py:370`, `desktop/companion.py:397` | ported | `desktop/test_companion.py::test_the_kite_flies_to_a_target_turning_and_growing_then_returns`, `desktop/test_companion.py::test_the_companion_flies_to_the_planners_target` |
 | Companion states (listening, thinking, working, waiting, paused, error, done) and its label pill | `FreefallClient/UI/Theme.swift:120` | `desktop/companion.py:21`, `desktop/companion.py:124`, `desktop/companion.py:114`, `desktop/main.py:573`, `desktop/main.py:770` | ported | `desktop/test_companion.py::test_the_pill_names_what_the_brain_says`, `desktop/test_companion.py::test_the_pill_offers_stop_except_in_drive_and_holds_the_result`, `desktop/test_companion.py::test_stop_ignores_a_press_the_worker_posted`, `desktop/test_companion.py::test_a_task_drives_the_pill_from_start_to_done` |
 | The pill says what each step does ("Clicking Save", "Typing") while a task runs | none | `desktop/narration.py:61`, `desktop/narration.py:81`, `desktop/main.py:994`, `desktop/engine.py:264` | windows-only | `desktop/test_companion.py::test_the_pill_says_what_each_step_of_a_running_task_does`, `desktop/test_companion.py::test_typed_text_never_reaches_the_pill`, `desktop/test_companion.py::test_an_app_name_on_the_pill_is_one_short_line` |
-| Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting | `FreefallApp/SettingsView.swift:88`, `FreefallApp/SettingsView.swift:105`, `FreefallClient/UI/BuddyModel.swift:106` | `desktop/companion.py:52`, `desktop/companion.py:219`, `desktop/companion.py:245`, `desktop/settings/companion.py:14` | ported | `desktop/test_companion.py::test_the_kite_follows_the_pointer_when_idle_and_hides_when_told_not_to`, `desktop/test_companion.py::test_the_kite_flies_to_a_target_leaves_a_trail_then_returns`, `desktop/test_companion.py::test_a_flight_arcs_from_start_to_end_and_takes_longer_when_further`, `desktop/test_companion.py::test_the_companion_flies_to_the_planners_target` |
-| Draw boxes, arrows, steps, notes and answers on screen, with an on and off setting | `FreefallApp/SettingsView.swift:91`, `FreefallCore/Draw.swift:17` | `desktop/ink.py:66`, `desktop/widgets.py:369` | ported | `desktop/test_features.py::test_ink_painting_and_erase` |
+| Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting | `FreefallApp/SettingsView.swift:88`, `FreefallApp/SettingsView.swift:105`, `FreefallClient/UI/BuddyModel.swift:106` | `desktop/companion.py:72`, `desktop/companion.py:82`, `desktop/companion.py:544`, `desktop/settings/companion.py:14` | ported: a spring behind the pointer and curved flights that turn toward where they go, timed as Clicky's buddy; a kite at rest stops its frames until Windows posts a mouse move | `desktop/test_companion.py::test_the_kite_follows_the_pointer_on_a_spring_and_hides_when_told_not_to`, `desktop/test_companion.py::test_an_idle_kite_sleeps_until_the_mouse_moves`, `desktop/test_companion.py::test_a_flight_takes_clickys_time_and_curves_up_the_screen`, `desktop/test_companion.py::test_the_companion_flies_to_the_planners_target` |
+| A Guide point flies the companion there and shows its label; drawings bring the companion too | `FreefallClient/ClientSession.swift:1102`, `FreefallClient/UI/BuddyModel.swift:243` | `desktop/companion.py:405`, `desktop/companion.py:210`, `desktop/narration.py:140`, `desktop/main.py:959`, `desktop/main.py:1043` | windows-equivalent: the label types out beside the kite instead of an ink label under it, and the kite visits each drawing in turn | `desktop/test_companion.py::test_the_kite_visits_guide_drawings_and_points_with_their_labels`, `desktop/test_companion.py::test_a_point_types_its_label_beside_the_kite_then_fades`, `desktop/test_companion.py::test_guide_places_wait_their_turn_and_an_action_goes_first` |
+| Draw boxes, arrows, steps, notes and answers on screen, with an on and off setting | `FreefallApp/SettingsView.swift:91`, `FreefallCore/Draw.swift:17` | `desktop/ink.py:253`, `desktop/widgets.py:369` | ported: each drawing draws on or pops up over 0.22 s and fades out eased, and Windows' Animation effects setting turns that off | `desktop/test_features.py::test_ink_painting_and_erase`, `desktop/test_companion.py::test_a_drawing_appears_in_a_fifth_of_a_second_then_sleeps`, `desktop/test_companion.py::test_a_drawing_fades_out_eased` |
 | Clear all drawings | `FreefallClient/UI/DrawOverlay.swift:56` | `desktop/main.py:276`, `desktop/main.py:301` | ported | none |
 | Clear drawings with one Esc, or dismiss one drawing by clicking it | `FreefallClient/ClientSession.swift:254`, `FreefallClient/UI/DrawOverlay.swift:68` | `desktop/ink.py:30`, `desktop/ink.py:35`, `desktop/ink.py:133`, `desktop/ink.py:114` | ported | `desktop/test_companion.py::test_a_click_dismisses_one_drawing_and_the_last_clears_them`, `desktop/test_companion.py::test_the_workers_own_click_dismisses_nothing`, `desktop/test_companion.py::test_one_user_esc_clears_and_the_workers_esc_does_not`, `desktop/test_companion.py::test_an_esc_clears_the_drawings_and_tells_the_brain`, `desktop/test_companion.py::test_drawings_let_clicks_through_while_drive_runs` |
 | Let the model see its drawings | `FreefallApp/SettingsView.swift:98` | `desktop/main.py:231`, `desktop/settings/companion.py:21` | ported | `desktop/test_companion.py::test_the_model_sees_drawings_or_kitewake_only_when_allowed` |
@@ -161,7 +162,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 
 ## Status
 
-The tables hold 102 rows. Run this from the repository root to recount them.
+The tables hold 103 rows. Run this from the repository root to recount them.
 
 ```powershell
 python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').read().split('## Status')[0];print(c.Counter(r.split(' | ')[3].split(':')[0] for r in t.splitlines() if r.startswith('| ') and not r.startswith(('| Feature','| ---'))))"
@@ -170,7 +171,7 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 | Verdict | Rows |
 | --- | --- |
 | ported | 63 |
-| windows-equivalent | 22 |
+| windows-equivalent | 23 |
 | planned | 0 |
 | macos-only | 1 |
 | divergent | 4 |
