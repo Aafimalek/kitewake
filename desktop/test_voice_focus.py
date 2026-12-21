@@ -5,6 +5,7 @@ import sys
 import pytest
 import win32api
 from job import Job
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
 
@@ -32,6 +33,7 @@ def panel(app, monkeypatch, tmp_path):
     yield panel
     panel.job = None
     panel.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)  # a panel left alive slows each later theme change
 
 
 def test_a_spoken_command_leaves_the_current_app_in_front_through_drive(panel, app):

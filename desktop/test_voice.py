@@ -14,6 +14,7 @@ import pytest
 import voices
 from conftest import VOICES
 from engine import SPEECH, Request
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QProgressBar
 from test_first_model import wait_until
 from test_onboarding import click, words
@@ -42,6 +43,8 @@ def panel(app, tmp_path):
     panel.library.path = tmp_path / "library"
     yield panel
     panel.deleteLater()
+    # Delete it now: every panel left alive slows each later theme change, until one never finishes.
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 class Clock:
