@@ -973,10 +973,10 @@ class ChatGPTProvider:
                 turn_params["effort"] = self.effort
             try:
                 turn = await client.request("turn/start", turn_params)
-            except ProviderError:
-                if not spare or client.closed:
-                    raise
-                # Codex no longer takes the thread started ahead: one fresh thread.
+            except ProviderError as exc:
+                if not spare or client.closed or isinstance(exc.__cause__, TimeoutError):
+                    raise  # an unanswered turn/start may still run: never start a second turn
+                # Codex refused the thread started ahead ("thread not found"): one fresh thread.
                 client.unsubscribe(thread_id)
                 thread_id = await self._start_thread(client, thread_params)
                 queue = client.subscribe(thread_id)
