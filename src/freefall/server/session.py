@@ -23,6 +23,7 @@ from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
+from ..brain.loop import RunState
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
 from ..config import split_spec
@@ -249,6 +250,12 @@ LIVE_TOOL_STOP_WAIT_S = 2.0
 # Longest push to talk transcribed (24 kHz PCM16 in the buffer); also DeepSeek's cap.
 MAX_TALK_S = 120
 
+# A task the user took over waits this long for Resume, then stops (Session.pause).
+MAX_PAUSE_S = 10 * 60
+# After Resume, the wait before the agent plans again: the hand that pressed
+# Resume can leave the mouse without taking over at once (BrainConfig).
+RESUME_GRACE_S = 1.5
+
 
 class Session:
     def __init__(self, cfg, ws=None, task_ids=None):
@@ -366,7 +373,10 @@ class Session:
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
-        self.planning = None  # the Brain of the running task, for draw.event feedback
+        self.planning = None  # the Brain of the running task, for draw.event feedback and a takeover
+        self.budget = None  # the running task's time limit (plan); a pause stops it counting
+        self._budget_left = None  # seconds of it left when the task paused
+        self._pause_expiry = None  # stops a paused task after MAX_PAUSE_S
         self.draw_notes = []  # draw.event feedback that arrived between tasks (next task's hints)
         self.guard_refresh = None
         self.guard_stopped = False
@@ -406,7 +416,14 @@ class Session:
             self.media_seq += 1
             await self.ws.send(HEADER.pack(kind, self.clock.now(), self.media_seq) + payload)
 
+    @property
+    def paused(self):
+        """The user took over the running task and it waits for Resume (pause)."""
+        return self.planning is not None and self.planning.state is RunState.PAUSED
+
     async def label(self, value):
+        if self.paused and value != "Paused":
+            return  # the user has control: nothing says the agent works until they resume
         if value in ("Paused", "Listening"):
             self.held.clear()
         if value != self.status:
@@ -843,7 +860,10 @@ class Session:
                 if d["confirm_id"] != getattr(self, "cmd_id", None):
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
-                await self.stop()
+                # The user took over: a planner task pauses where the client can
+                # resume it, anything else stops. Esc twice always stops.
+                if d.get("scope") == "escape" or not await self.pause():
+                    await self.stop()
                 if d.get("scope") == "escape":
                     await self.live_stop()  # Esc twice ends the live session too
             case "routines.set":
@@ -1025,6 +1045,7 @@ class Session:
                 platform=self.platform,
                 app_client=not self.local,
                 background=self.mode == "background",
+                resume_grace_s=RESUME_GRACE_S,
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
                 # draws (capability `draw`) gets shapes, cards and ink.
@@ -1231,7 +1252,7 @@ class Session:
         try:
             await self.publish_tasks()
             await self.label("Thinking")
-            async with asyncio.timeout(self.cfg.max_seconds):
+            async with asyncio.timeout(self.cfg.max_seconds) as self.budget:
                 await self.fresh(allow_held=True)
                 self.planning = b
                 try:
@@ -1643,11 +1664,58 @@ class Session:
         self.job = asyncio.create_task(run())
         return self.job
 
+    async def pause(self):
+        """The user took over the running planner task: it waits for them to
+        resume it (Brain.pause), its time limit stops counting, and after
+        MAX_PAUSE_S it stops. Only for a client that can resume it
+        (capability `pause`). False when nothing paused: stop instead."""
+        b = self.planning
+        if "pause" not in self.capabilities or b is None:
+            return False
+        if not self.paused:
+            if not b.pause():
+                return False  # no planner turn loop (a routine replay): a takeover still stops it
+            if self.budget is not None and (when := self.budget.when()) is not None:
+                self._budget_left = when - asyncio.get_running_loop().time()
+                self.budget.reschedule(None)
+            if self._pause_expiry is not None:
+                self._pause_expiry.cancel()
+            self._pause_expiry = asyncio.create_task(self._expire_pause(b))
+        await self.label("Paused")  # the client stops treating the user's input as a takeover
+        return True
+
+    async def resume(self):
+        """The user hands the paused task back (the app's Resume). After
+        RESUME_GRACE_S it plans a new turn on a fresh frame, told the user had
+        control. False when nothing is paused."""
+        b = self.planning
+        if not self.paused or not b.resume():
+            return False
+        if self._pause_expiry is not None:
+            self._pause_expiry.cancel()
+        self._pause_expiry = None
+        if self._budget_left is not None:
+            self.budget.reschedule(asyncio.get_running_loop().time() + self._budget_left)
+            self._budget_left = None
+        await self.label("Resuming")
+        return True
+
+    async def _expire_pause(self, b):
+        await asyncio.sleep(MAX_PAUSE_S)
+        if self.planning is b and self.paused and self.current is not None:
+            message = f"Stopped: paused for {MAX_PAUSE_S / 60:g} minutes without Resume"
+            self.tasks.note(message, self.current)
+            log(f"task {self.current} {message.lower()}")
+            await self.stop()
+
     async def stop(self, notify=True):
         self.stopping = True
         try:
             cancelled = []
             tools = []
+            if self._pause_expiry is not None and self._pause_expiry is not asyncio.current_task():
+                self._pause_expiry.cancel()
+            self._pause_expiry = self._budget_left = None
             self.drop_audio()
             self.audio_overflow = False
             if self.live is not None:

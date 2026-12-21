@@ -107,6 +107,53 @@ def test_the_spoken_click_uses_the_release_point_on_the_selected_display(monkeyp
     assert desktop.session.pointer_px(frame) is None
 
 
+@pytest.mark.parametrize(("live", "pausable"), [("", True), ("openai-realtime:gpt-realtime", False)])
+def test_a_task_lets_a_takeover_pause_it_and_live_does_not(live, pausable):
+    """The worker's session.create gains `pause` (Session.pause): a takeover then waits for Resume, not a stop."""
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    async def check():
+        events = []
+        desktop = Desktop(Request("example", "ollama:fixture", live=live), lambda *args: events.append(args))
+        desktop.session = Session(Config(provider="ollama:fixture"), desktop)
+        desktop.approved = asyncio.Event()
+        desktop.writer = Mock(drain=AsyncMock())
+        stream = asyncio.StreamReader()
+        event = json.dumps({"type": "session.create", "data": {"mode": "dry-run"}}).encode()
+        stream.feed_data(struct.pack("<cI", b"J", len(event)) + event)
+        stream.feed_eof()
+        with pytest.raises(asyncio.IncompleteReadError):
+            await desktop.receive(stream)
+        assert ("computer.label.updated", {"label": "Listening", "paused": False}) in events
+        return "pause" in desktop.session.capabilities
+
+    assert asyncio.run(check()) is pausable
+
+
+def test_only_a_task_the_user_took_over_is_paused_for_the_panel():
+    """The brain says Paused after a stop too. The panel learns which one it is; the worker gets the label as is."""
+    from types import SimpleNamespace
+
+    from freefall.brain.loop import RunState
+    from freefall.config import Config
+    from freefall.server.session import Session
+
+    async def check():
+        events = []
+        desktop = Desktop(Request("example"), lambda *args: events.append(args))
+        desktop.writer = Mock(drain=AsyncMock())
+        desktop.session = Session(Config(), desktop)
+        label = json.dumps({"type": "computer.label.updated", "data": {"label": "Paused"}})
+        await desktop.send(label)  # after a stop: no task runs
+        desktop.session.planning = SimpleNamespace(state=RunState.PAUSED)
+        await desktop.send(label)
+        assert [data["paused"] for _, data in events] == [False, True]
+        assert [c.args[0] for c in desktop.writer.write.call_args_list] == [(label + "\n").encode()] * 2
+
+    asyncio.run(check())
+
+
 def test_no_silent_approval():
     async def check():
         events = []
