@@ -160,6 +160,21 @@ def test_idle_ink_wakes_for_fades_and_strokes(ink, monkeypatch):
     assert ink.grab().toImage() != partial and not ink.clock.isActive()
 
 
+@pytest.mark.parametrize("order", [(100, 120), (120, 100)])
+@pytest.mark.parametrize(
+    "x, y, target", [(220, 116, 100), (220, 122, 120), (220, 110, 100), (220, 128, 120), (211, 119, None)]
+)
+def test_box_click_prefers_an_outline_over_padding(ink, monkeypatch, order, x, y, target):
+    monkeypatch.setattr("ink.injected", lambda: False)
+    for top in order:
+        assert ink.draw(REGION, "box", dict(x=220, y=top, w=40, h=18, keep=True))
+    ink.resize(480, 300)
+    ink.grab()
+    QTest.mouseClick(ink, Qt.LeftButton, pos=QPoint(x, y))
+    removed = target if target is not None else order[-1]
+    assert [m[1]["y"] for m in ink.marks] == [top for top in order if top != removed]
+
+
 def test_a_click_dismisses_one_drawing_and_the_last_clears_them(ink, monkeypatch):
     monkeypatch.setattr("ink.injected", lambda: False)
     assert ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))

@@ -126,14 +126,25 @@ class Ink(QWidget):
                 self.show()
 
     def mark_at(self, point):
-        """The newest drawing under a point in widget coordinates, or None."""
+        """Prefer direct hits over a nearby box’s padding, newest first within each group."""
         fw, fh = self.region[-2:]
         at = QPointF(point.x() * fw / self.width(), point.y() * fh / self.height())
+        padded = None
         for mark in reversed(self.marks):
-            area = mark[2].adjusted(-12, -12, 12, 12)
-            if area.contains(at) or (box := self.boxes.get(id(mark))) is not None and box.contains(at):
+            if (box := self.boxes.get(id(mark))) is not None and box.contains(at):
                 return mark
-        return None
+            rect = mark[2]
+            if not rect.adjusted(-12, -12, 12, 12).contains(at):
+                continue
+            if mark[0] not in ("box", "rect", "highlight"):
+                return padded or mark
+            # The pen straddles the rectangle. Keep its outer half clickable too.
+            radius = mark[1].get("width", 3) / 2
+            if rect.adjusted(-radius, -radius, radius, radius).contains(at):
+                return mark
+            if padded is None:
+                padded = mark
+        return padded
 
     def mousePressEvent(self, event):
         if injected() or not self.marks:
