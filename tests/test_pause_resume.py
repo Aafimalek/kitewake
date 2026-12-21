@@ -122,6 +122,37 @@ def test_the_lines_of_a_reply_still_streaming_never_run_after_the_takeover(monke
     asyncio.run(run())
 
 
+def test_nothing_says_the_agent_works_until_the_resumed_task_plans_again(monkeypatch):
+    """Resumed while the cut turn still winds down: a Working label then would
+    turn the client's takeover watch back on during the grace."""
+    more = asyncio.Event()
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, **kw):
+            self.calls.append({"messages": messages})
+            if len(self.calls) == 1:
+                yield "click 4 6\n"
+                await more.wait()  # still writing when the user takes over and resumes
+                yield "click 8 9\n"
+            else:
+                yield 'done "ok"\n'
+
+    planner_for(monkeypatch, Planner())
+
+    async def run():
+        async with client(capabilities=["pause"]) as (ws, s):
+            await send(ws, "input.text.append", text="click both squares")
+            await take_over(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            assert await s.resume()
+            await until(ws, "computer.label.updated", label="Resuming")
+            await s.label("Working")  # what a confirmation answered late says
+            more.set()
+            labels = [(await until(ws, "computer.label.updated"))["label"]]
+            assert labels == ["Thinking"]
+
+    asyncio.run(run())
+
+
 def test_a_takeover_while_the_model_plans_replans_that_turn_without_spending_it(monkeypatch):
     thinking = asyncio.Event()
     answer = asyncio.Event()

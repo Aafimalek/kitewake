@@ -422,8 +422,8 @@ class Session:
         return self.planning is not None and self.planning.state is RunState.PAUSED
 
     async def label(self, value):
-        if self.paused and value != "Paused":
-            return  # the user has control: nothing says the agent works until they resume
+        if self.planning is not None and self.planning.taken_over and value not in ("Paused", "Resuming"):
+            return  # the user has control until the resumed task plans again: nothing says the agent works
         if value in ("Paused", "Listening"):
             self.held.clear()
         if value != self.status:
