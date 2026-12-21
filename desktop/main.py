@@ -904,6 +904,9 @@ class Panel(QWidget):
             self.append(PAUSED_NOTE)
             for box in self.questions:
                 box.reject()  # the line it asks about does not run once the user has control
+            if not self.companion.enabled and not self.testing and (not self.isVisible() or self.isMinimized()):
+                # No pill and no panel on screen: the user would not know the task waits for them.
+                self.tray.showMessage("Kitewake", "Paused: you have control. Open Kitewake to resume or stop it.")
         elif self.paused and data["label"] == "Resuming":
             self.append("Resumed")
         self.paused = paused

@@ -94,8 +94,10 @@ class Kite(QWidget):
         self.paused = False  # amber while the user has control of a paused task
         self.amber = QPixmap(self.picture)
         tint = QPainter(self.amber)
-        tint.setCompositionMode(QPainter.CompositionMode_SourceAtop)  # only over the kite, its facets still show
-        tint.fillRect(self.amber.rect(), QColor(HOLD).lighter(110))
+        tint.setCompositionMode(QPainter.CompositionMode_SourceAtop)  # only over the kite
+        amber = QColor(HOLD)
+        amber.setAlphaF(0.75)  # its facets still show through
+        tint.fillRect(self.amber.rect(), amber)
         tint.end()
         self.tip = QPointF()
         self.trail = []
@@ -282,7 +284,7 @@ class Companion:
             moved = True
             if u >= 1:
                 self.flight = None
-        elif now >= self.hold_until:
+        elif now >= self.hold_until and self.state != State.TAKEN_OVER:  # paused: it stays put, Resume within reach
             step = (QPointF(self.cursor() + REST) - self.tip) * 0.35  # catch up with the pointer, smoothly
             moved |= abs(step.x()) + abs(step.y()) >= 0.25
             self.tip += step

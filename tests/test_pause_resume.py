@@ -13,6 +13,7 @@ import pytest
 from test_server import client, frame, send, until
 
 from freefall.brain.loop import TOOK_OVER
+from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 
 INTERRUPTED = "bad_command: interrupted by the user"  # what the worker answers for a line it dropped
@@ -184,6 +185,39 @@ def test_a_takeover_while_the_model_plans_replans_that_turn_without_spending_it(
             assert TOOK_OVER in context and "no valid command lines" not in context
             assert "Turn 1 of" in context  # the cut turn was not counted
             assert brain.paused_s > 0.25
+
+    asyncio.run(run())
+
+
+def test_a_takeover_while_done_is_judged_pauses_instead_of_ending_the_task(monkeypatch):
+    judging, verdict = asyncio.Event(), asyncio.Event()
+
+    class Decider(FakeDecider):
+        async def decide(self, questions, **kw):
+            if any(q.name == "step_done" for q in questions) and not verdict.is_set():
+                judging.set()
+                await verdict.wait()
+            return await super().decide(questions, **kw)
+
+    monkeypatch.setattr("freefall.server.session.get_decider", lambda *_: Decider({"step_done": 0.99}))
+    planner = planner_for(monkeypatch, FakeProvider(script=['click 4 6\ndone "clicked"\n', 'done "ok"\n']))
+
+    async def run():
+        async with client(capabilities=["pause"]) as (ws, s):
+            await send(ws, "input.text.append", text="click the square")
+            for line in ("click 4 6", 'done "clicked"'):
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                assert cmd["line"] == line
+                await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+            await judging.wait()
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+            await until(ws, "computer.label.updated", label="Paused")
+            verdict.set()  # "done", on a screen the user now controls: not the task's result
+            await quiet(ws, 0.3)
+            assert s.paused and not s.job.done()
+            await resume(ws, s)
+            await finish(ws)
+            assert len(planner.calls) == 2
 
     asyncio.run(run())
 

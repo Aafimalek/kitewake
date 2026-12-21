@@ -385,6 +385,34 @@ def test_a_task_drives_the_pill_from_start_to_done(app, tmp_path):
         panel.deleteLater()
 
 
+def test_a_paused_pill_stays_put_so_resume_can_be_clicked(kite):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.THINKING, stoppable=False)
+    settle(kite)
+    kite.set_label("Paused", paused=True)
+    settle(kite)
+    button = kite.pill.resume
+    target = button.mapToGlobal(button.rect().center())
+    kite.pointer[0] = target  # the user heads for Resume: the pill must not run ahead of the pointer
+    settle(kite)
+    assert button.rect().contains(button.mapFromGlobal(target))
+    kite.set_label("Resuming")
+    settle(kite)
+    assert (kite.tip - QPointF(target + REST)).manhattanLength() < 1  # it follows the pointer again
+
+
+def test_with_the_companion_off_a_pause_says_so_from_the_tray(task_panel):
+    shown = []
+    task_panel.companion.configure(False, False, "Normal")
+    task_panel.tray.showMessage = lambda *args: shown.append(args)
+    task_panel.testing = False
+    try:
+        task_panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
+    finally:
+        task_panel.testing = True
+    assert len(shown) == 1 and shown[0][1].startswith("Paused: you have control")
+
+
 def test_a_paused_task_offers_resume_on_the_panel_and_its_history_says_paused_and_resumed(app, tmp_path):
     from engine import Request
     from job import Job

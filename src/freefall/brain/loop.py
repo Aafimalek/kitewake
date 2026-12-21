@@ -626,6 +626,7 @@ class Brain:
             if self.state is RunState.RESUMED:  # not taken over again during the grace
                 self.state = RunState.RUNNING
         self.interrupted.clear()
+        self._done_summary = None  # a done written, or being judged, before the user changed the screen
         self.feedback.append(TOOK_OVER)
         self._log("resumed", paused_s=round(self.paused_s, 3))
 
@@ -2467,7 +2468,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if p is not None and p >= self.cfg.early_done_threshold and not self.taken_over:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -2537,7 +2538,6 @@ class Brain:
             if self.taken_over:
                 # What was left of this turn never ran, and a done or a question
                 # in it was written for a screen the user has since changed.
-                self._done_summary = None
                 if self._turn_commands == 0:
                     # Nothing of it ran: planned again after the resume, with its feedback.
                     self.feedback, self.extra_images = feedback_before, images_before + self.extra_images
@@ -2561,7 +2561,10 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                if (self.cfg.verify_done or acted) and await self._settle():
+                unchanged = (self.cfg.verify_done or acted) and await self._settle()
+                if self.taken_over:
+                    continue  # taken over while the screen settled: the user's screen is not judged
+                if unchanged:
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
@@ -2580,6 +2583,8 @@ class Brain:
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
+                if self.taken_over:
+                    continue  # taken over while it was judged: the verdict may be on what the user did
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
@@ -2615,7 +2620,7 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
-            if self._after_repeat(changes0, result):
+            if not self.taken_over and self._after_repeat(changes0, result):
                 break
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
