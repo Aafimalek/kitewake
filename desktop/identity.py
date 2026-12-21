@@ -3,7 +3,7 @@
 import sys
 from pathlib import Path
 
-VERSION = "0.6.3"
+VERSION = "0.7.0"
 
 if getattr(sys, "frozen", False):
     import win32api
