@@ -144,7 +144,7 @@ def serve():
         if method == "initialize":
             ok = (params.get("capabilities") or {}).get("experimentalApi") is True
             out(
-                {"id": rid, "result": {"userAgent": "codex-stub/0.0"}}
+                {"id": rid, "result": {"userAgent": "codex-stub/0.179.0 (stub)"}}
                 if ok
                 else {"id": rid, "error": {"code": -32600, "message": "dynamicTools needs experimentalApi"}}
             )

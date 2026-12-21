@@ -347,6 +347,9 @@ def test_a_command_line_keeps_its_numbers_and_loses_its_text():
     assert safe_line("press ctrl+shift+n") == "press ctrl+shift+n"
     assert safe_line("open notepad") == "open notepad"
     assert [safe_line(line) for line in ('type "pw"', "type pw", "type 'pw'", 'type #3 "pw"')] == ["type text"] * 4
+    # Every spelling the brain runs as typing: an alias, any case, no space before the quote.
+    typed = ("write hunter2", 'type"hunter2"', "WRITE 'pw'", "Type pw")
+    assert [safe_line(line) for line in typed] == ["type text"] * 4
     assert safe_line('done "it is open"') == "done"
     assert safe_line("open 'https://example.com/?token=secret'") == "open"
 

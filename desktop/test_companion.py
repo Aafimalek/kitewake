@@ -160,6 +160,21 @@ def test_idle_ink_wakes_for_fades_and_strokes(ink, monkeypatch):
     assert ink.grab().toImage() != partial and not ink.clock.isActive()
 
 
+@pytest.mark.parametrize("order", [(100, 120), (120, 100)])
+@pytest.mark.parametrize(
+    "x, y, target", [(220, 116, 100), (220, 122, 120), (220, 110, 100), (220, 128, 120), (211, 119, None)]
+)
+def test_box_click_prefers_an_outline_over_padding(ink, monkeypatch, order, x, y, target):
+    monkeypatch.setattr("ink.injected", lambda: False)
+    for top in order:
+        assert ink.draw(REGION, "box", dict(x=220, y=top, w=40, h=18, keep=True))
+    ink.resize(480, 300)
+    ink.grab()
+    QTest.mouseClick(ink, Qt.LeftButton, pos=QPoint(x, y))
+    removed = target if target is not None else order[-1]
+    assert [m[1]["y"] for m in ink.marks] == [top for top in order if top != removed]
+
+
 def test_a_click_dismisses_one_drawing_and_the_last_clears_them(ink, monkeypatch):
     monkeypatch.setattr("ink.injected", lambda: False)
     assert ink.draw(REGION, "circle", dict(x=100, y=100, r=20, keep=True))
@@ -349,3 +364,35 @@ def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink):
     assert box.height() > card("Continue")[1].height()
     last_line = round((box.bottom() - 18) * image.height() / 300)  # across the last line of text
     assert any(image.pixelColor(x, last_line).lightness() > 200 for x in range(image.width()))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("dismiss, remain", [("Continue", "Cancel"), ("Cancel", "Continue")])
+def test_adjacent_cards_leave_both_targets_visible(ink, monkeypatch, reverse, dismiss, remain):
+    monkeypatch.setattr("ink.injected", lambda: False)
+    targets = [(100, "Continue"), (120, "Cancel")]
+    for y, label in reversed(targets) if reverse else targets:
+        assert ink.draw(REGION, "box", dict(x=220, y=y, w=40, h=18, label=label, keep=True))
+    ink.resize(480, 300)
+    image = ink.grab().toImage()
+    cards = {mark[1]["label"]: ink.boxes[id(mark)] for mark in ink.marks}
+    assert not cards["Continue"].intersects(cards["Cancel"])
+    scale = image.devicePixelRatio()
+    for y, _ in targets:
+        assert image.pixelColor(round(240 * scale), round((y + 9) * scale)).alpha() == 0
+    QTest.mouseClick(ink, Qt.LeftButton, pos=cards[dismiss].center().toPoint())
+    assert [mark[1]["label"] for mark in ink.marks] == [remain]
+    ink.grab()
+    remaining = ink.boxes[id(ink.marks[0])]
+    if remain == "Continue":
+        assert ink.mark_at(cards[remain].center()) is None
+        assert remaining.top() == 127
+    QTest.mouseClick(ink, Qt.LeftButton, pos=remaining.center().toPoint())
+    assert not ink.isVisible() and ink.cleared_calls == [True]
+
+
+def test_keep_lower_card_position_if_both_sides_are_blocked(ink):
+    for y in (100, 120, 75):
+        assert ink.draw(REGION, "box", dict(x=220, y=y, w=40, h=18, label=str(y), keep=True))
+    ink.grab()
+    assert ink.boxes[id(ink.marks[0])].top() == 127

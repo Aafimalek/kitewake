@@ -11,7 +11,7 @@ import time
 
 from companion import EVENT_TAG, injected
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QTextOption
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRegion, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
 
 WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN, VK_ESCAPE = 13, 0x100, 0x104, 0x1B
@@ -126,14 +126,25 @@ class Ink(QWidget):
                 self.show()
 
     def mark_at(self, point):
-        """The newest drawing under a point in widget coordinates, or None."""
+        """Prefer direct hits over a nearby box’s padding, newest first within each group."""
         fw, fh = self.region[-2:]
         at = QPointF(point.x() * fw / self.width(), point.y() * fh / self.height())
+        padded = None
         for mark in reversed(self.marks):
-            area = mark[2].adjusted(-12, -12, 12, 12)
-            if area.contains(at) or (box := self.boxes.get(id(mark))) is not None and box.contains(at):
+            if (box := self.boxes.get(id(mark))) is not None and box.contains(at):
                 return mark
-        return None
+            rect = mark[2]
+            if not rect.adjusted(-12, -12, 12, 12).contains(at):
+                continue
+            if mark[0] not in ("box", "rect", "highlight"):
+                return padded or mark
+            # The pen straddles the rectangle. Keep its outer half clickable too.
+            radius = mark[1].get("width", 3) / 2
+            if rect.adjusted(-radius, -radius, radius, radius).contains(at):
+                return mark
+            if padded is None:
+                padded = mark
+        return padded
 
     def mousePressEvent(self, event):
         if injected() or not self.marks:
@@ -201,6 +212,11 @@ class Ink(QWidget):
         fw, fh = self.region[-2:]
         painter.scale(self.width() / fw, self.height() / fh)
         now = time.monotonic()
+        # Reserve every box target before placing cards, regardless of drawing order.
+        occupied = QRegion()
+        for mark in self.marks:
+            if mark[0] in ("box", "rect", "highlight"):
+                occupied += mark[2].toAlignedRect()
         needs_tick = False
         for mark in self.marks:
             shape, a, rect, points, started, end = mark
@@ -256,6 +272,11 @@ class Ink(QWidget):
                 above = rect.top() - 9 - box.height()
                 top = above if below + box.height() > fh and above >= 0 else below
                 box.moveTo(max(0, min(fw - box.width(), rect.x())), max(0, min(fh - box.height(), top)))
+                if above >= 0 and below + box.height() <= fh and occupied.intersects(box.toAlignedRect()):
+                    alternate = box.translated(0, above - box.top())
+                    if not occupied.intersects(alternate.toAlignedRect()):
+                        box = alternate
+                occupied += box.toAlignedRect()
                 painter.setPen(QPen(color, 2))
                 painter.setBrush(QColor("#202330"))
                 painter.drawRoundedRect(box, 12, 12)
