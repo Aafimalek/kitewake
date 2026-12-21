@@ -69,7 +69,7 @@ const MAX_DEPTH: usize = 40;
 
 /// UI Automation text as a `String`. An unpaired surrogate becomes U+FFFD, as `BSTR`'s `Display` did
 /// before windows 0.101 dropped it.
-fn text(s: BSTR) -> String {
+fn bstr_string(s: BSTR) -> String {
     String::from_utf16_lossy(&s)
 }
 
@@ -133,13 +133,13 @@ impl WinAx {
             let r = e.CachedBoundingRectangle().unwrap_or_default();
             UiaElement {
                 control_type,
-                name: e.CachedName().map(text).unwrap_or_default(),
-                automation_id: e.CachedAutomationId().map(text).unwrap_or_default(),
-                help_text: e.CachedHelpText().map(text).unwrap_or_default(),
+                name: e.CachedName().map(bstr_string).unwrap_or_default(),
+                automation_id: e.CachedAutomationId().map(bstr_string).unwrap_or_default(),
+                help_text: e.CachedHelpText().map(bstr_string).unwrap_or_default(),
                 is_enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
                 is_password,
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
-                class_name: e.CachedClassName().map(text).unwrap_or_default(),
+                class_name: e.CachedClassName().map(bstr_string).unwrap_or_default(),
                 is_dialog: cached_bool(e, property::IS_DIALOG),
                 is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
                 // Screen rect for now; mapped to frame pixels by `tree`.
@@ -164,7 +164,7 @@ impl WinAx {
                 && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 && let Ok(v) = p.CurrentValue()
             {
-                out.value = Some(uia::clip_value(&text(v)));
+                out.value = Some(uia::clip_value(&bstr_string(v)));
             }
             if depth < MAX_DEPTH
                 && self.store.len() < MAX_NODES
@@ -372,7 +372,7 @@ unsafe fn field(
         if p.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
             return Err("bad_command: the field is read-only".into());
         }
-        let Ok(value) = p.CurrentValue().map(text) else {
+        let Ok(value) = p.CurrentValue().map(bstr_string) else {
             return Ok((None, None));
         };
         // UI Automation reads a classic edit control's value only up to
@@ -464,8 +464,8 @@ impl Caret {
                         .ok()?;
                     uia::selection_in(
                         value,
-                        &text(before.GetText(-1).ok()?),
-                        &text(selected.GetText(-1).ok()?),
+                        &bstr_string(before.GetText(-1).ok()?),
+                        &bstr_string(selected.GetText(-1).ok()?),
                     )
                 }
                 Caret::Edit(hwnd) => {
@@ -493,7 +493,7 @@ impl Caret {
                     caret.Move(TextUnit_Character, units as i32)?;
                     let head = doc.Clone()?;
                     head.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start)?;
-                    if uia::normalize(&text(head.GetText(-1)?)) == uia::normalize(before) {
+                    if uia::normalize(&bstr_string(head.GetText(-1)?)) == uia::normalize(before) {
                         caret.Select()?;
                     }
                 }
@@ -520,7 +520,7 @@ unsafe fn write(live: &IUIAutomationElement, insert: &uia::Insert, caret: Option
         let wrote = p.SetValue(&BSTR::from(insert.value.as_str()));
         let deadline = Instant::now() + READ_BACK;
         loop {
-            if p.CurrentValue().is_ok_and(|now| insert.landed(&text(now))) {
+            if p.CurrentValue().is_ok_and(|now| insert.landed(&bstr_string(now))) {
                 break;
             }
             if Instant::now() >= deadline {
