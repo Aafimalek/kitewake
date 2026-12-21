@@ -304,6 +304,28 @@ def test_a_fast_or_parakeet_dictation_says_how_long_it_took_without_advice(
     assert f"Transcribed in {seconds} s" in shown and "faster" not in shown
 
 
+def test_the_time_a_dictation_reports_leaves_out_loading_the_model(app, models, panel, monkeypatch):
+    clock, loaded = Clock(step=0), []
+
+    def run(spec, pcm, *rest):
+        if not loaded:  # the first use loads the model, which takes seconds and is no part of transcribing
+            loaded.append(spec)
+            clock.now += 10.0
+        if pcm is None:
+            return ""
+        clock.now += 0.5
+        return "open youtube dot com"
+
+    job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech="parakeet:v3", clock=clock)
+    monkeypatch.setattr(local_speech, "_run", run)
+    monkeypatch.setattr(local_speech, "preload", lambda spec: None)
+    panel.job = job
+    for kind, data in record(job):
+        panel.event_received(kind, data)
+    panel.job = None
+    assert "Transcribed in 0.5 s" in panel.log.toPlainText()
+
+
 def test_a_slow_whisper_dictation_in_a_language_parakeet_lacks_gets_no_advice(app, models, panel, monkeypatch):
     monkeypatch.setattr(job_module.Job, "suggested_parakeet", False)
     models.add("parakeet:v3")

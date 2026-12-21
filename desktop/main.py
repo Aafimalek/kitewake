@@ -366,7 +366,21 @@ class Panel(QWidget):
         self.raise_()
         self.activateWindow()
         self.ask.setFocus()
-        self.tip = ""  # the activity shows it now
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.seen()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            self.seen()
+
+    def seen(self):
+        """However the panel came up (the tray, the taskbar, Alt+Tab), its activity shows the tip now, so no tray
+        message says it again."""
+        if self.isVisible() and not self.isMinimized():
+            self.tip = ""
 
     def answer_launches(self, name):
         """Come forward whenever Kitewake is launched again. The pipe carries nothing else."""
@@ -1134,9 +1148,8 @@ class Panel(QWidget):
         elif autorun:
             # Submit this recording before another UI event can replace the text or change the target.
             self.submit(point=voice.point)
-            if self.job:  # the task's activity replaced the recording's
-                for note in voice.notes:
-                    self.append(note)
+            for note in voice.notes:  # the task's activity, or the reason it could not start, replaced the recording's
+                self.append(note)
         elif self.restore_after_drive:
             self.restore_after_drive = False
             self.reveal()

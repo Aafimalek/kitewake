@@ -116,6 +116,44 @@ def test_a_tip_seen_in_the_panel_is_not_said_again_later(panel, app, monkeypatch
     assert shown == ["Done"]
 
 
+def test_a_refused_spoken_command_keeps_what_its_recording_said(panel, app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
+    tip = "Parakeet v3 usually transcribes several times faster on this PC."
+    panel.target.setCurrentText("")
+    panel.display.clear()
+    assert panel.push_to_talk()
+    recording = panel.job
+    recording.event.emit("transcript", "scroll down")
+    recording.event.emit("notice", "Transcribed in 3.7 s")
+    recording.event.emit("advice", tip)
+    recording.result = "Ready"
+    recording.finished.emit()
+    app.processEvents()
+    activity = panel.log.toPlainText()
+    assert panel.job is None and panel.isVisible()
+    assert "Choose an available display" in activity and "Transcribed in 3.7 s" in activity and tip in activity
+    assert shown == [] and panel.tip == ""  # the open panel shows the tip, so no later tray message repeats it
+
+
+def test_a_tip_read_in_a_panel_restored_from_the_taskbar_is_not_said_again(panel, app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
+    panel.showMinimized()
+    assert panel.push_to_talk()
+    panel.job.event.emit("transcript", "scroll down")
+    panel.job.event.emit("advice", "Parakeet v3 usually transcribes several times faster on this PC.")
+    panel.job.result = "Ready"
+    panel.job.finished.emit()
+    app.processEvents()
+    task = panel.job
+    panel.showNormal()  # restored from the taskbar, not through Kitewake: the user reads the activity
+    panel.showMinimized()
+    task.result = "Done"
+    task.finished.emit()
+    assert shown == ["Done"]
+
+
 @pytest.mark.parametrize("interrupt", ["stop", "edit"])
 def test_stopping_or_replacing_a_ready_transcript_never_runs_a_command(panel, app, interrupt):
     assert panel.push_to_talk()
