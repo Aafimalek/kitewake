@@ -49,6 +49,33 @@ def key(name):
     return KEYS.get(name, name.upper() if len(name) == 1 else name.capitalize())
 
 
+# With none of these held, a character key types its character: Shift+A types "A", and so does a chord of letters.
+COMMAND_KEYS = {"control", "option", "cmd", "rightcontrol", "rightoption", "rightcmd"}
+
+
+def pressing(a, name):
+    """A shortcut by its keys. Keys that type characters (a letter alone, with Shift, or several letters at once) are
+    only "Typing", so a password pressed key by key never shows."""
+    ks = a["keys"]
+    chars = sum(len(k) == 1 for k in ks)
+    if chars > 1 or chars and not COMMAND_KEYS & set(ks):
+        return "Typing"
+    return "Pressing " + "+".join(map(key, ks))
+
+
+def holding(a, name):
+    if a["key"] == "mouse":
+        return "Holding the mouse button"
+    return "Typing" if len(a["key"]) == 1 else "Holding " + key(a["key"])
+
+
+def element_name(name):
+    """The name of the element a step acts on, when the pill may show it: a plain name with at least two letters.
+    A title can hold an address or a path, and an on-screen keypad's "4" would spell a PIN click by click."""
+    name = one_line(name, limit=len(name))  # line breaks and invisible characters go; nothing is cut
+    return one_line(name) if plain(name) and sum(map(str.isalpha, name)) >= 2 else ""
+
+
 def scrolling(a, name):
     dx, dy = a["dx"], a["dy"]
     if abs(dy) >= abs(dx):
@@ -65,9 +92,9 @@ def opening(a, name):
     if text[: len(SWITCH)].lower() == SWITCH:
         target = text[len(SWITCH) :]
         return f"Switching to {one_line(target)}" if plain(target) else "Switching apps"
-    browser = ""
-    if text[:6].lower() == "brave " and SCHEME.match(text[6:]):
-        text, browser = text[6:], " in Brave"
+    browser, raw = "", a["text"].strip()
+    if raw.startswith("Brave ") and SCHEME.match(raw[6:]):  # exactly as link_error reads it: "Brave " with one space
+        text, browser = raw[6:], " in Brave"
     if FOLDER.match(text):
         last = re.split(r"[\\/]", text.rstrip("\\/"))[-1]
         return f"Opening {one_line(last)}" if plain(last) else "Opening a folder"
@@ -78,14 +105,16 @@ def opening(a, name):
         return "Opening an email draft"
     try:
         site = urlsplit(link).hostname if scheme in ("http", "https") else None
-    except ValueError:
+        site = site and site.encode("idna").decode()  # a lookalike letter shows as xn--, never as the site it mimics
+    except ValueError:  # UnicodeError included: a label too long for a site name
         site = None
     return f"Opening {one_line(site)}{browser}" if site and plain(site) else f"Opening a link{browser}"
 
 
 # Each verb the brain sends to the client (Command.verb, freefall/commands.py) and what the pill says while it
 # runs, from the line's arguments and the name of the element it acts on. Verbs not listed (say, done, note, task,
-# wait, point, drawings, release) leave the pill as it is. Typing never says what it types.
+# wait, point, drawings, release, and copy, which engine.Desktop hands the panel separately) leave the pill as it
+# is. Typing never says what it types.
 STEPS = {
     "move": lambda a, name: "Moving the pointer",
     "click": lambda a, name: (
@@ -95,13 +124,9 @@ STEPS = {
     "drag": lambda a, name: "Dragging",
     "scroll": scrolling,
     "type": lambda a, name: "Typing",
-    # A lone letter or digit is typing (a PIN key by key); a key with modifiers is a shortcut.
-    "press": lambda a, name: (
-        "Typing" if len(ks := a["keys"]) == 1 and len(ks[0]) == 1 else "Pressing " + "+".join(map(key, ks))
-    ),
-    "hold": lambda a, name: "Holding the mouse button" if a["key"] == "mouse" else "Holding " + key(a["key"]),
+    "press": pressing,
+    "hold": holding,
     "open": opening,
-    "copy": lambda a, name: "Copying part of the screen",
     "inspect": lambda a, name: "Looking closer",
     "el_press": lambda a, name: f"Clicking {name}".strip(),
     "el_focus": lambda a, name: f"Selecting {name}".strip(),
@@ -112,11 +137,11 @@ STEPS = {
 def narrate(cmd):
     """What one computer.commands entry does, or None when the pill should keep what it says.
 
-    `name` is the name of the element the line acts on (`press #12`), which engine.Desktop adds; it comes from the
-    target app, so it is cut to one short line.
+    `name` is the title of the element the line acts on (`press #12`), which engine.Desktop adds. It comes from the
+    target app, so only a plain name shows.
     """
     ref = cmd.get("element")
     # An element line parses only against a table: give it one with an empty element under the line's id.
     parsed = parse_line(cmd["line"], elements={ref["n"]: {}} if ref else None)
     step = STEPS.get(parsed.verb) if isinstance(parsed, Command) else None
-    return step(parsed.args, one_line(cmd.get("name", ""))) if step else None
+    return step(parsed.args, element_name(cmd.get("name", ""))) if step else None
