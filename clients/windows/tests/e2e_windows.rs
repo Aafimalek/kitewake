@@ -627,7 +627,7 @@ fn focused() -> (Option<String>, Option<(usize, usize)>, String) {
         let value = e
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .and_then(|p| p.CurrentValue())
-            .map(|v| v.to_string())
+            .map(|v| String::from_utf16_lossy(&v))
             .ok();
         let mut packed = 0;
         let sel = e.CurrentNativeWindowHandle().ok().and_then(|hwnd| {
