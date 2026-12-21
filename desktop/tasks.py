@@ -1,7 +1,10 @@
 """What a finished task and each of its actions cost. The panel, History and the saved library share this record."""
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
+
+from freefall.commands import VERB_ALIASES
 
 # The brain reports these per command (clock.report). Freefall for Mac shows the same six, in this order.
 CLOCKS = (("See", "obs"), ("Send", "net"), ("Think", "inf"), ("Act", "disp"), ("App", "app"), ("Check", "fb"))
@@ -10,10 +13,11 @@ CLOCKS = (("See", "obs"), ("Send", "net"), ("Think", "inf"), ("Act", "disp"), ("
 def safe_line(line):
     """A command line with its text dropped, so no field value is ever shown, saved or copied.
 
-    `type` takes its text quoted, single-quoted or bare (freefall/commands.py:416), so it goes by the verb.
+    `type` takes its text quoted, single-quoted or bare (freefall/commands.py:416), so it goes by the verb, read as
+    the brain reads it: any case, an alias such as `write`, and no space needed before a quote.
     """
-    verb, _, _ = line.partition(" ")
-    if verb == "type":
+    verb = re.match(r"[A-Za-z_]*", line).group().lower()
+    if VERB_ALIASES.get(verb, verb) == "type":
         return "type text"
     return line.partition(' "')[0].partition(" '")[0][:180]
 

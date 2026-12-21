@@ -5,6 +5,7 @@ import sys
 import pytest
 import win32api
 from job import Job
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QPushButton
 
 
@@ -32,6 +33,7 @@ def panel(app, monkeypatch, tmp_path):
     yield panel
     panel.job = None
     panel.deleteLater()
+    app.sendPostedEvents(None, QEvent.DeferredDelete)  # a panel left alive slows each later theme change
 
 
 def test_a_spoken_command_leaves_the_current_app_in_front_through_drive(panel, app):
@@ -60,6 +62,98 @@ def test_a_spoken_command_leaves_the_current_app_in_front_through_drive(panel, a
     app.processEvents()
     assert panel.isVisible() and panel.job is None
     assert panel.ask.text() == "next page" and "Review your transcript" in panel.log.toPlainText()
+
+
+def test_a_spoken_command_keeps_what_its_recording_said_and_the_tray_gives_the_tip_after_it(panel, app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
+    tip = "Parakeet v3 usually transcribes several times faster on this PC. Choose it in Settings > Voice."
+    assert panel.push_to_talk()
+    recording = panel.job
+    recording.event.emit("transcript", "scroll down")
+    recording.event.emit("notice", "Transcribed in 3.7 s")
+    recording.event.emit("advice", tip)
+    recording.result = "Ready"
+    recording.finished.emit()
+    app.processEvents()
+    task = panel.job
+    assert task.engine.req.text == "scroll down"
+    activity = panel.log.toPlainText()
+    assert "Transcribed in 3.7 s" in activity and tip in activity
+    assert shown == []  # never over the screen the task is working on
+    task.result = "Done"
+    task.finished.emit()
+    assert shown == [f"Done. {tip}"]  # the panel stayed hidden, so the tray says it once the task ends
+
+
+def test_a_tip_from_a_stopped_recording_is_said_with_that_stop(panel, app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
+    tip = "Parakeet v3 usually transcribes several times faster on this PC."
+    assert panel.push_to_talk()
+    recording = panel.job
+    recording.event.emit("transcript", "scroll down")
+    recording.event.emit("advice", tip)
+    recording.result = "Ready"
+    panel.stop.click()
+    recording.finished.emit()
+    app.processEvents()
+    assert panel.job is None and shown == [f"Ready. {tip}"]
+
+
+def test_a_tip_seen_in_the_panel_is_not_said_again_later(panel, app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
+    assert panel.push_to_talk()
+    panel.job.event.emit("transcript", "scroll down")
+    panel.job.event.emit("advice", "Parakeet v3 usually transcribes several times faster on this PC.")
+    panel.job.result = "Ready"
+    panel.job.finished.emit()
+    app.processEvents()
+    task = panel.job
+    panel.reveal()  # the user opens the panel and reads the tip in the activity
+    panel.hide()
+    task.result = "Done"
+    task.finished.emit()
+    assert shown == ["Done"]
+
+
+def test_a_refused_spoken_command_keeps_what_its_recording_said(panel, app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
+    tip = "Parakeet v3 usually transcribes several times faster on this PC."
+    panel.target.setCurrentText("")
+    panel.display.clear()
+    assert panel.push_to_talk()
+    recording = panel.job
+    recording.event.emit("transcript", "scroll down")
+    recording.event.emit("notice", "Transcribed in 3.7 s")
+    recording.event.emit("advice", tip)
+    recording.result = "Ready"
+    recording.finished.emit()
+    app.processEvents()
+    activity = panel.log.toPlainText()
+    assert panel.job is None and panel.isVisible()
+    assert "Choose an available display" in activity and "Transcribed in 3.7 s" in activity and tip in activity
+    assert shown == [] and panel.tip == ""  # the open panel shows the tip, so no later tray message repeats it
+
+
+def test_a_tip_read_in_a_panel_restored_from_the_taskbar_is_not_said_again(panel, app, monkeypatch):
+    shown = []
+    monkeypatch.setattr(panel.tray, "showMessage", lambda title, text, *rest: shown.append(text))
+    panel.showMinimized()
+    assert panel.push_to_talk()
+    panel.job.event.emit("transcript", "scroll down")
+    panel.job.event.emit("advice", "Parakeet v3 usually transcribes several times faster on this PC.")
+    panel.job.result = "Ready"
+    panel.job.finished.emit()
+    app.processEvents()
+    task = panel.job
+    panel.showNormal()  # restored from the taskbar, not through Kitewake: the user reads the activity
+    panel.showMinimized()
+    task.result = "Done"
+    task.finished.emit()
+    assert shown == ["Done"]
 
 
 @pytest.mark.parametrize("interrupt", ["stop", "edit"])

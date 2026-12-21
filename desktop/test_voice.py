@@ -14,6 +14,7 @@ import pytest
 import voices
 from conftest import VOICES
 from engine import SPEECH, Request
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QProgressBar
 from test_first_model import wait_until
 from test_onboarding import click, words
@@ -42,6 +43,8 @@ def panel(app, tmp_path):
     panel.library.path = tmp_path / "library"
     yield panel
     panel.deleteLater()
+    # Delete it now: every panel left alive slows each later theme change, until one never finishes.
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
 class Clock:
@@ -152,13 +155,15 @@ def test_a_local_model_hears_the_original_audio_without_a_service(monkeypatch, s
 
     job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech=spec, language="fr")
 
-    def recognize(model, pcm, rate, language):
+    def recognize(model, pcm, rate=None, language=""):
+        if pcm is None:
+            return ""  # loading the model, before the timed transcription
         assert (model, pcm, rate, language) == (spec, SPEECH_SOUND, RATE, "fr")
         return "ouvrir le calendrier"
 
     monkeypatch.setattr(local_speech, "_run", recognize)
     monkeypatch.setattr(local_speech, "preload", lambda spec: None)
-    assert record(job)[-1] == ("transcript", "ouvrir le calendrier")
+    assert ("transcript", "ouvrir le calendrier") in record(job)
     assert onboarding.recipient(spec) is None
 
 
@@ -264,6 +269,82 @@ def test_voice_can_retry_a_failed_download_and_save_the_chosen_model(app, models
     wait_until(app, lambda: "Ready" in words(tab))
     assert not tab.validate() and tab.save()
     assert panel.prefs["speech"] == "whisper:small"
+
+
+def dictate(panel, monkeypatch, spec, seconds, language=""):
+    """One local dictation whose recognizer takes `seconds`, shown on the panel. Returns the activity log."""
+    job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech=spec, clock=Clock(step=seconds), language=language)
+    monkeypatch.setattr(local_speech, "_run", lambda *args: "open youtube dot com")
+    monkeypatch.setattr(local_speech, "preload", lambda spec: None)
+    panel.job = job
+    for kind, data in record(job):
+        panel.event_received(kind, data)
+    panel.job = None
+    return panel.log.toPlainText()
+
+
+@pytest.mark.parametrize(("parakeet", "action"), [(True, "Choose"), (False, "Download")])
+def test_a_slow_whisper_dictation_says_how_long_it_took_and_points_to_parakeet_once(
+    app, models, panel, monkeypatch, parakeet, action
+):
+    monkeypatch.setattr(job_module.Job, "suggested_parakeet", False)
+    if parakeet:
+        models.add("parakeet:v3")
+    advice = f"Parakeet v3 usually transcribes several times faster on this PC. {action} it in Settings > Voice."
+    first = dictate(panel, monkeypatch, "whisper:small", 3.7)
+    assert "Transcribed in 3.7 s" in first and advice in first
+    second = dictate(panel, monkeypatch, "whisper:small", 4.4)
+    assert "Transcribed in 4.4 s" in second and "Parakeet" not in second
+    assert panel.prefs["speech"] == OFFLINE  # advice only: the setting stays the user's
+
+
+@pytest.mark.parametrize(("spec", "seconds"), [("whisper:small", 1.2), ("parakeet:v3", 3.7)])
+def test_a_fast_or_parakeet_dictation_says_how_long_it_took_without_advice(
+    app, models, panel, monkeypatch, spec, seconds
+):
+    monkeypatch.setattr(job_module.Job, "suggested_parakeet", False)
+    shown = dictate(panel, monkeypatch, spec, seconds)
+    assert f"Transcribed in {seconds} s" in shown and "faster" not in shown
+
+
+def test_the_time_a_dictation_reports_leaves_out_loading_the_model(app, models, panel, monkeypatch):
+    clock, loaded = Clock(step=0), []
+
+    def run(spec, pcm, *rest):
+        if not loaded:  # the first use loads the model, which takes seconds and is no part of transcribing
+            loaded.append(spec)
+            clock.now += 10.0
+        if pcm is None:
+            return ""
+        clock.now += 0.5
+        return "open youtube dot com"
+
+    job, _ = recorder(monkeypatch, [SPEECH_SOUND], speech="parakeet:v3", clock=clock)
+    monkeypatch.setattr(local_speech, "_run", run)
+    monkeypatch.setattr(local_speech, "preload", lambda spec: None)
+    panel.job = job
+    for kind, data in record(job):
+        panel.event_received(kind, data)
+    panel.job = None
+    assert "Transcribed in 0.5 s" in panel.log.toPlainText()
+
+
+def test_a_slow_whisper_dictation_in_a_language_parakeet_lacks_gets_no_advice(app, models, panel, monkeypatch):
+    monkeypatch.setattr(job_module.Job, "suggested_parakeet", False)
+    models.add("parakeet:v3")
+    shown = dictate(panel, monkeypatch, "whisper:small", 3.7, language="ja")
+    assert "Transcribed in 3.7 s" in shown and "Parakeet" not in shown
+    assert "Parakeet" in dictate(panel, monkeypatch, "whisper:small", 3.7, language="de")
+
+
+def test_voice_settings_name_parakeet_as_the_faster_model(app, models, panel):
+    from settings.voice import Voice
+
+    tab = Voice(panel.prefs, panel.library)
+    tab.setParent(panel)
+    field(tab, "Hold to talk").setCurrentText("whisper:small")
+    assert "Whisper models are slower on short requests" in words(tab)
+    assert "Parakeet v3 is the fastest accurate choice" in words(tab)
 
 
 def test_cancelling_during_the_last_file_check_keeps_the_current_recognizer(app, models, panel, monkeypatch):

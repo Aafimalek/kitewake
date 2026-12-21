@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +26,7 @@ from companion import Companion, State, injected, region_point
 from ink import Ink
 from job import Job
 from library import Library
+from narration import narrate
 import logs
 from prefs import saved, scratch
 import recall
@@ -109,6 +110,7 @@ class Dictation:
     shortcut: bool = False
     point: tuple[int, int] | None = None
     text: str = ""
+    notes: list[str] = field(default_factory=list)  # what the recording said, kept for the task it starts
 
 
 class Panel(QWidget):
@@ -119,6 +121,7 @@ class Panel(QWidget):
         self.testing = testing
         self.job = None
         self.dictation = Dictation()
+        self.tip = ""  # advice for a hidden panel, said with the next task's result
         self.chatgpt = False  # Codex signed in with ChatGPT, once pick_first_model has asked
         self.wizard = None  # the first-run window, while it is open: no task starts meanwhile
         self.questions = []  # nested: a new request can arrive while an older box is open
@@ -285,7 +288,7 @@ class Panel(QWidget):
         footer.addWidget(note("Esc twice to stop"))
         self.tray = Tray(
             self,
-            self.reveal,
+            self.summon,
             self.open_settings,
             lambda: self.check_updates(),  # the menu would hand a QAction's checked flag to `daily`
             self.erase,
@@ -365,6 +368,33 @@ class Panel(QWidget):
         self.activateWindow()
         self.ask.setFocus()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.seen()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange:
+            self.seen()
+
+    def seen(self):
+        """However the panel came up (the tray, the taskbar, Alt+Tab), its activity shows the tip now, so no tray
+        message says it again."""
+        if self.isVisible() and not self.isMinimized():
+            self.tip = ""
+
+    def summon(self):
+        """The user asked for the panel (tray, Open shortcut, launching it again): show it, and start Codex while
+        they type. Kitewake's own reveals (Settings, the first-run window, after Drive) start nothing."""
+        self.reveal()
+        if not self.wizard:
+            self.warm_planner()
+
+    def warm_planner(self):
+        """A request is on its way: start Codex for a ChatGPT planner while the user speaks or types it."""
+        if not self.testing and not self.job and self.planner.startswith("chatgpt:"):
+            Job.warm(self.planner)
+
     def answer_launches(self, name):
         """Come forward whenever Kitewake is launched again. The pipe carries nothing else."""
         server = QLocalServer(self)
@@ -372,7 +402,7 @@ class Panel(QWidget):
 
         def launched():
             server.nextPendingConnection().deleteLater()
-            self.reveal()
+            self.summon()
 
         server.newConnection.connect(launched)
         server.listen(name)
@@ -438,7 +468,7 @@ class Panel(QWidget):
         """Bring Kitewake forward, but never in the middle of Drive: it would take the focus from the target."""
         if self.job and self.job.engine.req.mode == "drive":
             return False
-        self.reveal()
+        self.summon()
         return True
 
     def stop_shortcut(self):
@@ -697,6 +727,7 @@ class Panel(QWidget):
 
     def talk(self, *, shortcut=False):
         if not self.job and not self.wizard:
+            self.warm_planner()
             self.dictation = Dictation(shortcut=shortcut)
             self.start(
                 Job(
@@ -939,8 +970,17 @@ class Panel(QWidget):
         self.append(data["message"])
 
     def show_notice(self, job, text):
-        """A line about this recording: the microphone or the speech service was not the one you chose."""
+        """A line about this recording: its speed, or the microphone or speech service was not the one you chose."""
         self.append(text)
+        if job.speech and self.dictation.text:  # said after the transcript, so never a passing microphone warning
+            self.dictation.notes.append(text)
+
+    def show_advice(self, job, text):
+        """A tip about this recording, once a session. A hidden panel's tray says it with the task's result, after
+        the task, so it never covers the screen a task is working on."""
+        self.show_notice(job, text)
+        if not self.isVisible() or self.isMinimized():
+            self.tip = text
 
     def confirm(self, job, data):
         box = QMessageBox(QMessageBox.Warning, "Kitewake • Confirm action", "", QMessageBox.Yes | QMessageBox.No)
@@ -990,6 +1030,8 @@ class Panel(QWidget):
     def show_commands(self, job, data):
         for cmd in data["cmds"]:
             self.step_for(cmd["cmd_id"]).line = safe_line(cmd["line"])
+            if text := narrate(cmd):  # the next label the brain sends (Thinking, Waiting for you) replaces it
+                self.companion.set_state(State.WORKING, "Dry run: " + text if cmd.get("mode") == "dry-run" else text)
             if self.planner != DEMO:  # the Demo's targets are on its sample screen
                 self.companion.fly(region_point(data.get("desktop_region"), cmd.get("target")))
         self.draw_activity()
@@ -1028,6 +1070,7 @@ class Panel(QWidget):
         "ink.draw": lambda self, job, data: self.draw(job, data, None),
         "error": show_error,
         "notice": show_notice,
+        "advice": show_advice,
         "confirm.request": confirm,
         "computer.commands": show_commands,
         "clock.report": show_clocks,
@@ -1106,8 +1149,12 @@ class Panel(QWidget):
         if self.isActiveWindow():
             self.ask.setFocus()
         hidden = not self.isVisible() or self.isMinimized()
+        tip = ""
+        if not autorun:  # no task goes on to carry the tip: say it now or never
+            tip, self.tip = self.tip, ""
         if hidden and not self.testing and not self.restore_after_drive and not autorun:
-            self.tray.showMessage("Kitewake", job.result, QSystemTrayIcon.Information, 2500)
+            message = f"{job.result}. {tip}" if tip else job.result
+            self.tray.showMessage("Kitewake", message, QSystemTrayIcon.Information, 8000 if tip else 2500)
         job.deleteLater()
         if self.quitting:
             QApplication.quit()
@@ -1117,6 +1164,8 @@ class Panel(QWidget):
         elif autorun:
             # Submit this recording before another UI event can replace the text or change the target.
             self.submit(point=voice.point)
+            for note in voice.notes:  # the task's activity, or the reason it could not start, replaced the recording's
+                self.append(note)
         elif self.restore_after_drive:
             self.restore_after_drive = False
             self.reveal()

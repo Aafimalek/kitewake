@@ -102,6 +102,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 | --- | --- | --- | --- | --- |
 | Companion flies to each action target, with a show toggle | `FreefallApp/SettingsView.swift:87` | `desktop/widgets.py:229`, `desktop/widgets.py:370` | ported | none |
 | Companion states (listening, thinking, working, waiting, paused, error, done) and its label pill | `FreefallClient/UI/Theme.swift:120` | `desktop/companion.py:21`, `desktop/companion.py:124`, `desktop/companion.py:114`, `desktop/main.py:573`, `desktop/main.py:770` | ported | `desktop/test_companion.py::test_the_pill_names_what_the_brain_says`, `desktop/test_companion.py::test_the_pill_offers_stop_except_in_drive_and_holds_the_result`, `desktop/test_companion.py::test_stop_ignores_a_press_the_worker_posted`, `desktop/test_companion.py::test_a_task_drives_the_pill_from_start_to_done` |
+| The pill says what each step does ("Clicking Save", "Typing") while a task runs | none | `desktop/narration.py:61`, `desktop/narration.py:81`, `desktop/main.py:994`, `desktop/engine.py:264` | windows-only | `desktop/test_companion.py::test_the_pill_says_what_each_step_of_a_running_task_does`, `desktop/test_companion.py::test_typed_text_never_reaches_the_pill`, `desktop/test_companion.py::test_an_app_name_on_the_pill_is_one_short_line` |
 | Companion follows the cursor when idle, leaves a trail, and has a pointer speed setting | `FreefallApp/SettingsView.swift:88`, `FreefallApp/SettingsView.swift:105`, `FreefallClient/UI/BuddyModel.swift:106` | `desktop/companion.py:52`, `desktop/companion.py:219`, `desktop/companion.py:245`, `desktop/settings/companion.py:14` | ported | `desktop/test_companion.py::test_the_kite_follows_the_pointer_when_idle_and_hides_when_told_not_to`, `desktop/test_companion.py::test_the_kite_flies_to_a_target_leaves_a_trail_then_returns`, `desktop/test_companion.py::test_a_flight_arcs_from_start_to_end_and_takes_longer_when_further`, `desktop/test_companion.py::test_the_companion_flies_to_the_planners_target` |
 | Draw boxes, arrows, steps, notes and answers on screen, with an on and off setting | `FreefallApp/SettingsView.swift:91`, `FreefallCore/Draw.swift:17` | `desktop/ink.py:66`, `desktop/widgets.py:369` | ported | `desktop/test_features.py::test_ink_painting_and_erase` |
 | Clear all drawings | `FreefallClient/UI/DrawOverlay.swift:56` | `desktop/main.py:276`, `desktop/main.py:301` | ported | none |
@@ -160,7 +161,7 @@ This matrix compares Kitewake with the user-facing features of the macOS Freefal
 
 ## Status
 
-The tables hold 101 rows. Run this from the repository root to recount them.
+The tables hold 102 rows. Run this from the repository root to recount them.
 
 ```powershell
 python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').read().split('## Status')[0];print(c.Counter(r.split(' | ')[3].split(':')[0] for r in t.splitlines() if r.startswith('| ') and not r.startswith(('| Feature','| ---'))))"
@@ -173,6 +174,6 @@ python -c "import collections as c;t=open('desktop/PARITY.md',encoding='utf8').r
 | planned | 0 |
 | macos-only | 1 |
 | divergent | 4 |
-| windows-only | 11 |
+| windows-only | 12 |
 
 No row is planned. Every Mac feature is ported, has a Windows equivalent, or is recorded as macOS-only or divergent with the reason.

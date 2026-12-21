@@ -114,6 +114,17 @@ def test_the_pill_offers_stop_except_in_drive_and_holds_the_result(kite, monkeyp
     assert kite.state == State.IDLE
 
 
+def test_a_long_pill_near_the_right_edge_stays_on_screen(kite):
+    edge = QApplication.primaryScreen().geometry().right()
+    kite.pointer[0] = QPoint(edge - 40, 300)
+    kite.configure(True, False, "Normal")
+    kite.begin(State.THINKING, stoppable=True)
+    kite.set_state(State.WORKING, "Clicking Save and close the quarterly report")
+    settle(kite)
+    assert kite.pill.isVisible() and kite.pill.geometry().right() <= edge
+    assert kite.pill.geometry().right() < kite.tip.x()  # beside the kite, not over it
+
+
 def test_stop_ignores_a_press_the_worker_posted(kite, monkeypatch):
     monkeypatch.setattr("companion.injected", lambda: True)
     kite.configure(True, False, "Normal")
@@ -158,6 +169,21 @@ def test_idle_ink_wakes_for_fades_and_strokes(ink, monkeypatch):
     assert partial != still and ink.clock.isActive()
     clock.t += 1
     assert ink.grab().toImage() != partial and not ink.clock.isActive()
+
+
+@pytest.mark.parametrize("order", [(100, 120), (120, 100)])
+@pytest.mark.parametrize(
+    "x, y, target", [(220, 116, 100), (220, 122, 120), (220, 110, 100), (220, 128, 120), (211, 119, None)]
+)
+def test_box_click_prefers_an_outline_over_padding(ink, monkeypatch, order, x, y, target):
+    monkeypatch.setattr("ink.injected", lambda: False)
+    for top in order:
+        assert ink.draw(REGION, "box", dict(x=220, y=top, w=40, h=18, keep=True))
+    ink.resize(480, 300)
+    ink.grab()
+    QTest.mouseClick(ink, Qt.LeftButton, pos=QPoint(x, y))
+    removed = target if target is not None else order[-1]
+    assert [m[1]["y"] for m in ink.marks] == [top for top in order if top != removed]
 
 
 def test_a_click_dismisses_one_drawing_and_the_last_clears_them(ink, monkeypatch):
@@ -334,6 +360,183 @@ def test_the_companion_flies_to_the_planners_target(app, tmp_path):
         panel.deleteLater()
 
 
+@pytest.fixture
+def task_panel(app, tmp_path):
+    """The panel while a task runs, with the companion shown."""
+    from main import Panel
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    panel.companion.configure(True, False, "Normal")
+    panel.job = SimpleNamespace(cancelled=threading.Event())
+    yield panel
+    panel.job = None
+    panel.companion.configure(False, False, "Normal")
+    panel.deleteLater()
+
+
+def run_lines(panel, lines, fresh=False):
+    """Send each line through the panel as the brain sends it and return what the pill says after each one.
+
+    `fresh` blanks the pill before each line, so a line the pill ignores reads "" instead of the line before it."""
+    said = []
+    for i, line in enumerate(lines):
+        if fresh:
+            panel.companion.pill.text.setText("")
+        cmd = dict(cmd_id=f"c_{i}", **line) if isinstance(line, dict) else dict(cmd_id=f"c_{i}", line=line)
+        panel.event_received("computer.commands", {"cmds": [cmd], "desktop_region": None})
+        said.append(panel.companion.pill.text.text())
+    return said
+
+
+def test_the_pill_says_what_each_step_of_a_running_task_does(task_panel):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    from engine import Desktop, Request
+
+    from freefall.elements import ElementStore, parse_table
+
+    events, sent = [], []
+    desktop = Desktop(Request("save the file"), lambda *event: events.append(event))
+    desktop.writer = SimpleNamespace(write=sent.append, drain=AsyncMock())
+    desktop.session = SimpleNamespace(elements=ElementStore())
+    save = dict(n=12, role="AXButton", title="Save", x=10, y=10, w=40, h=20)
+    # Its automation id and tooltip are not on screen, so the pill names neither.
+    seven = dict(
+        n=13, role="AXButton", id="num7Button", label="https://bank.example/r?token=abc", x=60, y=10, w=40, h=20
+    )
+    table = dict(table="t1", frame_seq=1, frame=[800, 600], elements=[save, seven])
+    desktop.session.elements.put(parse_table(table))
+    lines = [
+        dict(line="press #12", element=dict(table="t1", n=12)),
+        "press ctrl+l",
+        'open "Brave"',
+        "scroll 300 200 0 400",
+        "click 5 5",
+        dict(line="press #13", element=dict(table="t1", n=13)),
+        dict(line="press #12", element=dict(table="t0", n=12)),  # a table since replaced: its #12 is unknown
+        'say "Saved"',
+        'point 10 10 "Click Save"',
+    ]
+    messages = [
+        json.dumps(
+            {"type": "computer.commands", "data": {"cmds": [line if isinstance(line, dict) else {"line": line}]}}
+        )
+        for line in lines
+    ]
+
+    async def dispatch():
+        for message in messages:
+            await desktop.send(message)
+
+    asyncio.run(dispatch())
+    assert sent == [(m + "\n").encode() for m in messages]  # the worker gets each line exactly as the brain wrote it
+    task_panel.event_received("computer.label.updated", {"label": "Working"})
+    said = run_lines(task_panel, [data["cmds"][0] for kind, data in events if kind == "computer.commands"])
+    assert said == [
+        "Clicking Save",
+        "Pressing Ctrl+L",
+        "Opening Brave",
+        "Scrolling down",
+        "Clicking",
+        "Clicking",
+        "Clicking",
+        "Clicking",  # a spoken reply and a Guide pointer leave the pill as it is
+        "Clicking",
+    ]
+    assert task_panel.companion.state == State.WORKING
+    task_panel.event_received("computer.label.updated", {"label": "Thinking"})
+    assert task_panel.companion.pill.text.text() == "Thinking"
+    assert [row.line for row in task_panel.steps.values()][:2] == ["press #12", "press ctrl+l"]  # the log is as before
+
+
+def test_a_dry_run_says_its_steps_are_only_planned(task_panel):
+    said = run_lines(task_panel, [dict(line="press ctrl+l", mode="dry-run"), dict(line="press ctrl+l", mode="drive")])
+    assert said == ["Dry run: Pressing Ctrl+L", "Pressing Ctrl+L"]
+
+
+def test_the_pill_shows_a_link_by_its_site_alone_and_only_plain_names(task_panel):
+    opened = {
+        "mailto:alice@example.com?subject=Code&body=1234": "Opening an email draft",
+        "example.com/reset?token=8f3k2": "Opening example.com",
+        "https://bank.example.com/login?session=abc": "Opening bank.example.com",
+        "Brave https://bank.example.com/x?y=1": "Opening bank.example.com in Brave",
+        "brave https://x.com/r?token=abc": "Opening a link",  # Kitewake opens Brave only for "Brave " exactly
+        "Brave  https://x.com/r?token=abc": "Opening a link",
+        "https://\u0430pple.com/?t=1": "Opening xn--pple-43d.com",  # a Cyrillic "a" never reads as apple.com
+        "Chrome https://x.com/r?token=abc": "Opening a link",
+        "192.168.1.10/admin?pw=hunter2": "Opening a link",
+        "x.com%2Freset%3Ftoken%3Dabc": "Opening a link",
+        "x.com／reset？token＝abc": "Opening a link",
+        "@SWITCH Notepad": "Switching to Notepad",
+        "@switch https://x.com/r?token=abc": "Switching apps",
+        "@switch alice@example.com": "Switching apps",
+        "D:\\Projects": "Opening Projects",
+        "C://x.com/reset?token=abc": "Opening a folder",
+        "Notepad": "Opening Notepad",
+    }
+    assert run_lines(task_panel, [f'open "{text}"' for text in opened], fresh=True) == list(opened.values())
+
+
+def test_typed_text_never_reaches_the_pill(task_panel):
+    lines = [
+        'type "hunter2"',
+        "type hunter2",
+        "write hunter2",
+        'type: "hunter2"',
+        dict(line='type #3 "hunter2"', element=dict(table="t1", n=3), name="Password"),
+        "press 4",  # a PIN key by key
+        "press a",
+        "press shift+a",  # a capital or a symbol of a password
+        "press shift+1",
+        "press h+u+n+t+e+r+2",  # several characters at once
+        "press 1+2+3+4",
+        "press ctrl+a+b",
+        "hold a",
+        "hold 4",
+    ]
+    assert run_lines(task_panel, lines, fresh=True) == ["Typing"] * len(lines)
+
+
+def test_a_shortcut_is_named_by_its_keys(task_panel):
+    pressed = {
+        "press ctrl+shift+t": "Pressing Ctrl+Shift+T",
+        "press ctrl+1": "Pressing Ctrl+1",
+        "press alt+f4": "Pressing Alt+F4",
+        "press shift+tab": "Pressing Shift+Tab",
+        "press enter": "Pressing Enter",
+        "hold shift": "Holding Shift",
+        "hold mouse": "Holding the mouse button",
+    }
+    assert run_lines(task_panel, list(pressed), fresh=True) == list(pressed.values())
+
+
+def test_an_element_is_named_only_by_a_plain_name(task_panel):
+    named = {
+        "Save": "Clicking Save",
+        "OK": "Clicking OK",
+        "Inbox (3) - alice@example.com - Mail": "Clicking",
+        "https://acme.example/reset?token=8f3k2": "Clicking",
+        "D:\\Taxes\\ssn.pdf": "Clicking",
+        "4": "Clicking",  # an on-screen keypad would spell a PIN click by click
+        "10": "Clicking",
+        "A": "Clicking",
+    }
+    lines = [dict(line="press #7", element=dict(table="t1", n=7), name=name) for name in named]
+    assert run_lines(task_panel, lines, fresh=True) == list(named.values())
+    focus = dict(line="focus #7", element=dict(table="t1", n=7), name="1234")
+    assert run_lines(task_panel, [focus], fresh=True) == ["Selecting"]
+
+
+def test_an_app_name_on_the_pill_is_one_short_line(task_panel):
+    name = "Save and\nclose\x07 the\u202e report " + "x" * 80
+    [said] = run_lines(task_panel, [dict(line="press #7", element=dict(table="t1", n=7), name=name)])
+    assert said.startswith("Clicking Save and close the report")
+    assert said.isprintable() and len(said) <= len("Clicking ") + 40
+
+
 def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink):
     font = QFont(ink.font())
     font.setPixelSize(16)
@@ -349,3 +552,35 @@ def test_a_card_wraps_between_words_and_splits_only_a_word_too_wide_for_it(ink):
     assert box.height() > card("Continue")[1].height()
     last_line = round((box.bottom() - 18) * image.height() / 300)  # across the last line of text
     assert any(image.pixelColor(x, last_line).lightness() > 200 for x in range(image.width()))
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("dismiss, remain", [("Continue", "Cancel"), ("Cancel", "Continue")])
+def test_adjacent_cards_leave_both_targets_visible(ink, monkeypatch, reverse, dismiss, remain):
+    monkeypatch.setattr("ink.injected", lambda: False)
+    targets = [(100, "Continue"), (120, "Cancel")]
+    for y, label in reversed(targets) if reverse else targets:
+        assert ink.draw(REGION, "box", dict(x=220, y=y, w=40, h=18, label=label, keep=True))
+    ink.resize(480, 300)
+    image = ink.grab().toImage()
+    cards = {mark[1]["label"]: ink.boxes[id(mark)] for mark in ink.marks}
+    assert not cards["Continue"].intersects(cards["Cancel"])
+    scale = image.devicePixelRatio()
+    for y, _ in targets:
+        assert image.pixelColor(round(240 * scale), round((y + 9) * scale)).alpha() == 0
+    QTest.mouseClick(ink, Qt.LeftButton, pos=cards[dismiss].center().toPoint())
+    assert [mark[1]["label"] for mark in ink.marks] == [remain]
+    ink.grab()
+    remaining = ink.boxes[id(ink.marks[0])]
+    if remain == "Continue":
+        assert ink.mark_at(cards[remain].center()) is None
+        assert remaining.top() == 127
+    QTest.mouseClick(ink, Qt.LeftButton, pos=remaining.center().toPoint())
+    assert not ink.isVisible() and ink.cleared_calls == [True]
+
+
+def test_keep_lower_card_position_if_both_sides_are_blocked(ink):
+    for y in (100, 120, 75):
+        assert ink.draw(REGION, "box", dict(x=220, y=y, w=40, h=18, label=str(y), keep=True))
+    ink.grab()
+    assert ink.boxes[id(ink.marks[0])].top() == 127
