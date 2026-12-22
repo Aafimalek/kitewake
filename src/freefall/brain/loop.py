@@ -61,7 +61,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, one_line, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -682,7 +682,15 @@ class Brain:
         """The task with the user's updates under it, for the safety gate and
         the done checks. Only the user's words: the gate's keyword check reads
         this text, and the planner's header ("from the user...") is not theirs."""
-        return "\n".join([f"Task: {self.task}", *(f"User update {i}: {u}" for i, u in enumerate(self.updates, 1))])
+        return "\n".join(
+            [f"Task: {one_line(self.task)}", *(f"User update {i}: {u}" for i, u in enumerate(self.updates, 1))]
+        )
+
+    def recent(self, n: int | None = None) -> str:
+        """The last `n` confirmed commands (all when None), each on one line
+        however the model wrote it, for a model's context: the parser splits
+        a reply on \\n only, so a raw CR or U+2028 inside a line stays in it."""
+        return "; ".join(map(one_line, self.confirmed[-n:] if n else self.confirmed))
 
     async def _take_update(self) -> None:
         """Before the turn that plans with the user's update: a mouse button
@@ -1532,7 +1540,7 @@ class Brain:
             self._done_summary = cmd.args["text"] or "done"
 
         if assessment is None:
-            context = f"{self._instruction()}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = f"{self._instruction()}\nRecent: {self.recent(4)}"
             plan = self._plan(cmd)
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
@@ -1598,7 +1606,7 @@ class Brain:
             # and the user if it asks), then send it without the flag.
             self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
             self._log("fast_path_fallback", line=cmd.raw)
-            context = f"{self._instruction()}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = f"{self._instruction()}\nRecent: {self.recent(4)}"
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
@@ -2039,7 +2047,7 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"{self._instruction()}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                context = f"{self._instruction()}\nRecent: {self.recent(4)}"
                 plan = self._plan(p)
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
@@ -2230,7 +2238,7 @@ class Brain:
                 continue
             if self.interrupted.is_set():
                 return  # the user took over while the checks above ran: the frame is theirs now
-            plan = "; ".join(self.confirmed[-6:]) or self.task
+            plan = self.recent(6) or one_line(self.task)
             answers = await self._decide(
                 [dq.needs_replan()], text=f"{self._instruction()}\nPlan so far: {plan}", images=[f]
             )
