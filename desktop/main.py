@@ -272,6 +272,8 @@ class Panel(QWidget):
         activity.addWidget(self.resume)
         self.resume.hide()
         self.paused = False  # the user took over the running task and it waits for Resume
+        self.steering = False  # the running task takes updates (busy)
+        self.resume_with = None  # Send and resume: the update whose arrival resumes the paused task (show_steer)
         self.stop = button("■   Stop", self.cancel, "run")
         activity.addWidget(self.stop)
         self.stop.hide()
@@ -454,10 +456,12 @@ class Panel(QWidget):
         for id in (TALK, OPEN, STOP):
             self.hotkeys.unregister(id)
         msg, talk = "Hold the mic", None
+        self.talk_shortcut = ""  # held to speak an update, it is no takeover in Drive (Request.talk)
         if not self.testing:
             if self.prefs["hotkey"] and (shortcut := Shortcut.parse(self.prefs["binding"])):
                 if self.hotkeys.register(TALK, shortcut, self.push_to_talk):
                     msg, talk = "Hold " + shortcut.text, shortcut.text
+                    self.talk_shortcut = shortcut.text
                 else:
                     msg = "Shortcut busy • Hold the mic"
             for id, key, act in (
@@ -720,15 +724,16 @@ class Panel(QWidget):
             locked = b.property("mode") == "drive" and not self.prefs["drive"]
             b.setEnabled(not value and (not demo or b.isChecked()) and not locked)
             b.setToolTip("Enable Drive in Personalize" if locked else MODES[b.property("mode")])
-        steer = value and self.steerable()  # the ask box, Send and the mic take updates for the task
+        steer = self.steering = value and self.steerable()  # the ask box, Send and the mic take updates for it
         for w in (self.ask, self.run):
             w.setEnabled(not value or steer)
         self.settings.setEnabled(not value)
+        self.paused = False  # a task starts running and ends unpaused
+        self.resume_with = None
+        self.resume.hide()
         self.label_ask(steer)
         self.mic.setEnabled(not value or steer or bool(self.job and self.job.speech))
         self.stop.setVisible(value)
-        self.paused = False  # a task starts running and ends unpaused
-        self.resume.hide()
         self.live.setVisible(not value and not demo)
         self.target.setVisible(not demo)
         self.target.setEnabled(not value)
@@ -742,9 +747,10 @@ class Panel(QWidget):
         self.target.setAccessibleName("Private target app")
 
     def label_ask(self, steer=False):
-        """The ask box and its button: a new task, the demo, or an update for the task that runs."""
+        """The ask box and its button: a new task, the demo, or an update for the task that runs. A paused task
+        takes the update and runs again in one press (submit)."""
         demo = self.planner == DEMO
-        self.run.setText("Send" if steer else "Try demo" if demo else "Run")
+        self.run.setText(("Send and resume" if self.paused else "Send") if steer else "Try demo" if demo else "Run")
         self.ask.setPlaceholderText(
             "Tell Kitewake what to change"
             if steer
@@ -832,17 +838,23 @@ class Panel(QWidget):
     def show_steer(self, job, data):
         """The task's answer to an update. The activity, and so History, keeps it; the pill only says it arrived,
         never its words, which are on screen. Not taken: why, and its words wait in the ask box."""
+        resumes, self.resume_with = self.resume_with == data["text"], None
         if "error" in data:
             self.append(data["error"])
             if not self.ask.text():
                 self.ask.setText(data["text"])
             return
-        self.append("Your update: " + data["text"] + ("  ·  it applies when you resume" if data["paused"] else ""))
+        waits = data["paused"] and not resumes
+        self.append("Your update: " + data["text"] + ("  ·  it applies when you resume" if waits else ""))
         self.companion.set_state(self.companion.state, "Got your update")
+        if resumes:
+            self.resume_task()
 
     def submit(self, live=False, routine=False, *, point=None):
         if self.job:
             if self.steer(self.ask.text()):
+                # Paused: Send and resume. The task resumes once it took the update, so never without it.
+                self.resume_with = self.ask.text().strip() if self.paused else None
                 self.ask.clear()
             return
         if self.wizard:
@@ -867,6 +879,9 @@ class Panel(QWidget):
             point=point,
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
+            # Only a task that takes updates (steerable), and only when a spoken one is sent without the panel: to
+            # review it, push to talk brings the panel forward, so there the shortcut takes over and pauses as before.
+            talk=self.talk_shortcut if self.prefs["autorun"] and not (demo or live or routine) else "",
             confirmations=self.prefs["confirmations"],
             task_access=self.prefs["task_access"],
         )
@@ -1003,6 +1018,7 @@ class Panel(QWidget):
             self.append("Resumed")
         self.paused = paused
         self.resume.setVisible(paused)
+        self.label_ask(self.steering)
         self.status.setText("●  " + data["label"])
         self.companion.set_label(data["label"], paused)
 

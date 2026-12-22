@@ -260,7 +260,10 @@ fn the_runner_stops_on_escape_twice_from_the_monitor() {
     // The user presses Esc twice on the monitor's second poll.
     let mut polls = 0;
     let esc = |t| freefall_client_core::safety::UserEvent {
-        kind: freefall_client_core::safety::UserEventKind::KeyDown { escape: true },
+        kind: freefall_client_core::safety::UserEventKind::KeyDown {
+            escape: true,
+            key: None,
+        },
         tag: 0,
         t,
     };

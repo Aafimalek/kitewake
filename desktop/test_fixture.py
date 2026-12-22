@@ -259,9 +259,9 @@ class DriveRun:
 
 
 @contextlib.asynccontextmanager
-async def drive_on_fixture(tmp_path, monkeypatch, model, first):
+async def drive_on_fixture(tmp_path, monkeypatch, model, first, talk=""):
     """Start a Drive task on a private copy of the fixture app and allow it. `first(button)` is the model's first
-    reply, written once the fixture's button has an element number."""
+    reply, written once the fixture's button has an element number. `talk`: the push-to-talk shortcut (Request.talk)."""
     target = "ff-test-" + uuid.uuid4().hex[:12]
     fixture = tmp_path / (target + ".exe")
     shutil.copyfile(Path("clients/target/debug/freefall-fixture.exe"), fixture)
@@ -297,7 +297,7 @@ async def drive_on_fixture(tmp_path, monkeypatch, model, first):
             return run.worker
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
-        run.desktop = Desktop(Request("Use the button", "lmstudio:fixture", "drive", target), run.notify)
+        run.desktop = Desktop(Request("Use the button", "lmstudio:fixture", "drive", target, talk=talk), run.notify)
         run.task = asyncio.create_task(run.desktop.run())
         tasks.append(run.task)
 
@@ -381,5 +381,46 @@ def test_esc_twice_stops_a_paused_drive_task(tmp_path, monkeypatch):
             assert stopped, f"the panel was never told the task stopped: {run.where()}"
             assert not run.seen("error"), run.where()
             assert len(model.calls) == asked and run.pressed == [], run.where()
+
+    asyncio.run(asyncio.wait_for(check(), 120))
+
+
+def test_holding_the_talk_shortcut_in_drive_is_no_takeover_and_another_key_still_is(tmp_path, monkeypatch):
+    """The user holds the talk shortcut, as they do to speak an update, while a Drive step runs: the task keeps
+    running. Another key then takes over as before, and Esc twice stops the paused task."""
+
+    async def check():
+        import win32api
+        import win32con
+
+        def key(vk, up=False):
+            win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP if up else 0, 0)  # untagged: the user's
+
+        model = FakeProvider()
+
+        def first(b):
+            return f'wait 8000\npress #{b}\ndone "pressed"\n'
+
+        async with drive_on_fixture(tmp_path, monkeypatch, model, first, talk="Ctrl + F23") as run:
+            await run.until("the first step never reached the worker", lambda: "wait 8000" in run.lines(), 30)
+            key(win32con.VK_CONTROL)
+            await asyncio.sleep(0.2)
+            key(win32con.VK_F23)
+            for _ in range(5):  # held: Windows repeats the key while it is down
+                await asyncio.sleep(0.1)
+                key(win32con.VK_F23)
+            key(win32con.VK_CONTROL, up=True)  # Ctrl first, then the key
+            await asyncio.sleep(0.1)
+            key(win32con.VK_F23, up=True)
+            await asyncio.sleep(1.5)
+            assert not run.paused(), f"holding the talk shortcut paused the task: {run.where()}"
+            assert not run.task.done() and run.worker.returncode is None, run.where()
+
+            await run.take_over()  # another key (F24) still pauses it
+            user_key(win32con.VK_ESCAPE)
+            await asyncio.sleep(0.15)
+            user_key(win32con.VK_ESCAPE)
+            assert await run.result(10) == "Stopped", run.where()
+            assert run.pressed == [], f"a line ran after the takeover: {run.where()}"
 
     asyncio.run(asyncio.wait_for(check(), 120))

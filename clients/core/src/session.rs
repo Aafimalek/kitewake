@@ -19,7 +19,7 @@ use crate::owner;
 use crate::plan::{self, Mapping, PlannedEvent, Speed};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, PointerTolerance, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, PointerTolerance, TalkChord, UserEvent};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -41,6 +41,8 @@ pub struct ClientConfig {
     pub pointer: PointerTolerance,
     /// Careful: the pointer glides to each target in Drive (`glide`).
     pub speed: Speed,
+    /// The desktop's push-to-talk shortcut: holding it is no takeover.
+    pub talk: Option<TalkChord>,
 }
 
 impl ClientConfig {
@@ -55,6 +57,7 @@ impl ClientConfig {
             owner_token: None,
             pointer: PointerTolerance::Standard,
             speed: Speed::Normal,
+            talk: None,
         }
     }
 }
@@ -233,7 +236,8 @@ pub struct Client<T: Transport> {
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
-        let arbiter = InputArbiter::with_tolerance(cfg.pointer);
+        let mut arbiter = InputArbiter::with_tolerance(cfg.pointer);
+        arbiter.talk = cfg.talk;
         Client {
             cfg,
             t,
