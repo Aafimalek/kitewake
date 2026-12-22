@@ -376,8 +376,11 @@ class Companion:
         self.set_state(state)
 
     def end(self, result):
-        """The task ended: Done or Error stays on the pill for a few seconds."""
+        """The task ended: Done or Error stays on the pill for a few seconds. A task that did not finish takes back
+        the places it sent the kite to, and their labels, at once."""
         self.task = False
+        if result != "Done":
+            self.recall()
         state = {"Done": State.DONE, "Failed": State.ERROR}.get(result, State.IDLE)
         self.set_state(state, "Stopped" if result == "Stopped" else None)
         self.reset_at = self.clock() + HOLD_AFTER if state != State.IDLE else None
@@ -472,6 +475,15 @@ class Companion:
     def forget(self):
         """The drawings are gone: no Guide places left to visit."""
         self.visits.clear()
+
+    def recall(self):
+        """Leave every place now, its label too, and go back beside the pointer."""
+        self.visits.clear()
+        self.label, self.said_at = "", None
+        self.hold_until = 0.0
+        if self.flight and not self.flight.home:  # cut short: the next frame flies home from where the kite is
+            self.flight, self.away = None, True
+            self.angle, self.scale = 0.0, 1.0
 
     def tick(self):
         now = self.clock()

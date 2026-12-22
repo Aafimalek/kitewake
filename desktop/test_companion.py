@@ -286,6 +286,23 @@ def test_once_a_task_ends_the_kite_hides_or_rests_beside_the_pointer(kite, follo
     assert (kite.kite.angle, kite.kite.scale) == (0, 1)
 
 
+@pytest.mark.parametrize("follow", [False, True], ids=["follow-off", "follow-on"])
+@pytest.mark.parametrize("ending", ["Failed", "Stopped"])
+@pytest.mark.parametrize("landed", [True, False], ids=["typing", "flying"])
+def test_a_task_that_fails_or_stops_takes_its_label_away_at_once(kite, follow, ending, landed):
+    kite.configure(True, follow, "Normal")
+    kite.begin(State.WORKING, stoppable=True)
+    run(kite)
+    kite.visit(QPoint(900, 300), "Type the quarterly totals in column C, then press Save")
+    run(kite, kite.flight.seconds + 0.5 if landed else 0.3)
+    assert kite.bubble.isVisible() == landed
+    finish(kite, ending)
+    shown = [kite.bubble.isVisible()]
+    run(kite, frame=lambda: shown.append(kite.bubble.isVisible()))
+    assert not any(shown)  # gone at once, and it never comes back
+    assert_at_rest(kite, follow)
+
+
 def test_with_less_motion_the_kite_jumps_and_the_label_shows_whole(kite, full_motion):
     full_motion[0] = True
     kite.configure(True, True, "Normal")
