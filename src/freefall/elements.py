@@ -100,6 +100,15 @@ class ElementTable:
     def __len__(self) -> int:
         return len(self.elements)
 
+    def at(self, x: int, y: int) -> dict | None:
+        """The smallest element under a point, or None."""
+        hits = [
+            (el["w"] * el["h"], n, el)
+            for n, el in self.elements.items()
+            if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
+        ]
+        return min(hits, key=lambda h: (h[0], h[1]))[2] if hits else None
+
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 

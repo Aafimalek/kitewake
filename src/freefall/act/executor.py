@@ -39,6 +39,9 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
+    # `type #N`: the client read the field back after writing and found the
+    # text there (observed.verified). False: it did not say so.
+    read_back: bool = False
 
 
 class Executor:

@@ -11,7 +11,8 @@ decision to the planner.
 The check sees the lines that ran as well as the screen, and can take one for
 the other. So it is not asked after typing or a key press, and after a reply
 that typed anything its yes counts only when the app's own elements show every
-typed text (texts_landed).
+typed text, or the client read it back from its field before the last action
+(texts_landed).
 
 A claim is also cheap to make: the planner's reply ends as soon as `done`
 begins, because the summary it would write (0.3 to 0.5 s) is a guess about a
@@ -23,8 +24,11 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 
+from ..commands import Command, element_names
 from ..config import split_spec
+from ..decide.local import BACKS_OUT
 from ..elements import ElementTable
 from ..providers.base import Message, ProviderError
 from ..providers.chatgpt import MODEL_NOT_ON_PLAN, ChatGPTProvider
@@ -99,6 +103,66 @@ class DoneCheck:
         return yes[1].strip() if yes and not DOUBT.search(yes[1]) else ""
 
 
+# A button that may empty the form it is in, besides BACKS_OUT (cancel, close).
+EMPTIES = re.compile(
+    r"\b(clear|reset|discard|undo|revert|empty|erase|delete|remove|borrar|limpiar|restablecer|descartar|effacer|"
+    r"réinitialiser|löschen|zurücksetzen|verwerfen|limpar|apagar|redefinir|очистить|сбросить|удалить)\b|"
+    r"清空|清除|重置|クリア|リセット|초기화|지우기|مسح|हटाएं",
+    re.I,
+)
+
+
+@dataclass
+class Act:
+    """A line of the reply that acted on the app."""
+
+    cmd: Command
+    read_back: bool = False  # the client found the typed text in the field after writing it
+
+
+@dataclass(frozen=True)
+class Typed:
+    """A text the reply typed."""
+
+    text: str
+    # The element it was read back from, when nothing since can have changed
+    # that element but the reply's last action; else None: no proof.
+    field: dict | None = None
+
+
+def typed_texts(acts: Sequence[Act], planned_on: ElementTable | None) -> tuple[Typed, ...]:
+    """Every text these lines typed, with the proofs that still hold. Only
+    typing into other elements may stand between a text and the last action:
+    a key goes to whichever field has focus, and any press may be a Clear.
+    The last action must be a press on an element whose name does not say it
+    empties the form."""
+    if not acts:
+        return ()
+    keeps = _keeps_the_form(acts[-1].cmd, planned_on)
+    out = []
+    for i, act in enumerate(acts):
+        if act.cmd.verb not in ("type", "el_type"):
+            continue
+        field = None
+        if act.cmd.verb == "el_type" and act.read_back and keeps:
+            later = [a.cmd for a in acts[i + 1 : -1]]
+            if all(c.verb == "el_type" and c.args["el"] != act.cmd.args["el"] for c in later):
+                field = act.cmd.args["element"]
+        out.append(Typed(act.cmd.args["text"], field))
+    return tuple(out)
+
+
+def _keeps_the_form(cmd: Command, planned_on: ElementTable | None) -> bool:
+    if cmd.verb == "el_press":
+        el = cmd.args["element"]
+    elif cmd.verb in ("click", "double") and planned_on is not None:
+        el = planned_on.at(cmd.args["x"], cmd.args["y"])
+    else:
+        return False
+    names = element_names(el) if el else []
+    return bool(names) and not any(BACKS_OUT.match(name) or EMPTIES.search(name) for name in names)
+
+
 # Shorter than this, a text is found in others by chance ("NY" in "sunny").
 TOLD_APART = 3
 
@@ -117,15 +181,33 @@ def shown_texts(table: ElementTable) -> set[str]:
     }
 
 
-def texts_landed(typed: Sequence[str], before: ElementTable | None, after: ElementTable | None) -> bool:
+def texts_landed(typed: Sequence[Typed], before: ElementTable | None, after: ElementTable | None) -> bool:
     """Every typed text is in the app now, in an element that did not read so
-    when the reply was planned. Kitewake reads this itself: the check also gets
+    when the reply was planned, or was read back from its field and that field
+    does not read otherwise now. Kitewake sees this itself: the check also gets
     the lines that typed the texts, and has taken them for the screen."""
     if before is None or after is None:
         return False
     new = shown_texts(after) - shown_texts(before)
-    return all(
-        text in new if len(text) < TOLD_APART else any(text in shown for shown in new) for text in map(plain, typed)
+
+    def landed(t: Typed) -> bool:
+        text = plain(t.text)
+        if not text:
+            return False
+        shown = text in new if len(text) < TOLD_APART else any(text in other for other in new)
+        return shown or t.field is not None and not reads_otherwise(t.field, text, after)
+
+    return all(map(landed, typed))
+
+
+def reads_otherwise(field: dict, text: str, after: ElementTable) -> bool:
+    """The field is still there and shows something else: the app masked,
+    formatted or replaced the text. An empty one was cleared by the last
+    action, as many forms do once they are saved."""
+    return any(
+        (value := el.get("value")) and text not in plain(value)
+        for el in after.elements.values()
+        if all(el.get(key) == field.get(key) for key in ("role", "title", "label", "placeholder", "id"))
     )
 
 
