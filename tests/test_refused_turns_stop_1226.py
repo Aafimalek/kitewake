@@ -16,8 +16,10 @@ No TCP, model or OS input: real WebSocket frames against a fake planner.
 import asyncio
 import json
 
+import pytest
 from brain_host import as_brain_host
-from test_background_recovery import planner
+from test_background_recovery import planner, refuse
+from test_pause_resume import take_over
 from test_server import ack, client, send, until
 from test_steer import capture
 
@@ -110,3 +112,98 @@ def test_an_update_from_the_user_resets_the_count(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")  # a stand-in planner; a task's start checks that a key is set
     assert asyncio.run(run())["code"] == "stuck"
     assert len(calls) == 2 * REFUSED_TURNS_LIMIT
+
+
+async def run_turns(ws, s, seen, refused=(), limit=12):
+    """Play the worker until the task ends: turn down the lines in `refused` as stale, run the others."""
+    s.cfg.provider = "openrouter:test/planner"
+    s.cfg.max_turns = limit
+    s.cfg.app_response_timeout_s = 0.2
+    await send(ws, "input.text.append", text="write a note in Notepad")
+    async with capture(ws):
+        while True:
+            msg = json.loads(await asyncio.wait_for(ws.recv(), 20))
+            data = msg["data"]
+            if msg["type"] == "computer.commands":
+                [cmd] = data["cmds"]
+                await (refuse(ws, cmd, "stale_target") if cmd["line"] in refused else ack(ws, cmd))
+            if msg["type"] == "error":
+                return data["code"]
+            if msg["type"] == "task.updated" and data["state"] != "active":
+                return data["state"]
+
+
+SHORTCUT = ["press win+r"]
+STALE = ["move 5 5"]  # not an action the repeat guard records
+DONE = ['done "ok"']
+
+
+@pytest.mark.parametrize("mode", ["background", "drive"])
+def test_lines_the_client_turns_down_do_not_count(monkeypatch, mode):
+    """A stale target is the screen moving on, not a line that can never run."""
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [STALE] * 3 + [DONE], seen)
+
+    async def run():
+        async with client(mode, platform="windows", target_app="Notepad", drive_consent=True) as (ws, s):
+            return await run_turns(ws, s, seen, refused=STALE)
+
+    assert asyncio.run(run()) == "done"
+    assert len(seen) == 4
+
+
+def test_a_dialog_over_the_target_does_not_add_to_the_count(monkeypatch):
+    """Two lines the client turned down because a dialog opened, then two the brain refused: not four in a row."""
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [STALE, STALE, SHORTCUT, SHORTCUT, DONE], seen)
+
+    async def run():
+        async with client("background", platform="windows", target_app="Notepad", capture="app") as (ws, s):
+            return await run_turns(ws, s, seen, refused=STALE)
+
+    assert asyncio.run(run()) == "done"
+    assert len(seen) == 5
+
+
+def test_only_turns_in_a_row_count(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    seen = []
+    planner(monkeypatch, [SHORTCUT, ["wait 10"], SHORTCUT, ["wait 10"], SHORTCUT, DONE], seen)
+
+    async def run():
+        async with client("background", platform="windows", target_app="Notepad", capture="app") as (ws, s):
+            return await run_turns(ws, s, seen)
+
+    assert asyncio.run(run()) == "done"
+    assert len(seen) == 6
+
+
+def test_resuming_after_a_takeover_starts_the_count_again(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    monkeypatch.setattr("freefall.server.session.RESUME_GRACE_S", 0.0)
+    seen = []
+    planner(monkeypatch, [SHORTCUT, SHORTCUT, ["move 7 7"], SHORTCUT, SHORTCUT, DONE], seen)
+
+    async def run():
+        async with client(
+            "background", platform="windows", target_app="Notepad", capture="app", capabilities=["pause"]
+        ) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            s.cfg.max_turns = 12
+            await send(ws, "input.text.append", text="write a note in Notepad")
+            await take_over(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            assert await s.resume()
+            async with capture(ws):
+                while True:
+                    msg = json.loads(await asyncio.wait_for(ws.recv(), 20))
+                    if msg["type"] == "computer.commands":
+                        await ack(ws, msg["data"]["cmds"][0])
+                    if msg["type"] == "error":
+                        return msg["data"]["code"]
+                    if msg["type"] == "task.updated" and msg["data"]["state"] != "active":
+                        return msg["data"]["state"]
+
+    assert asyncio.run(run()) == "done"
+    assert len(seen) == 6
