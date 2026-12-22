@@ -142,16 +142,6 @@ _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write
 _OPEN_LINK_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
 )
-# Only when a done written with actions is checked on the screen after them
-# (brain/done_check.py): the model writes it before any of its lines ran.
-_TURN_END_LINE = (
-    "- End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog)."
-)
-_DONE_IN_REPLY_LINE = (
-    '- When this reply holds the last steps the task asked for, end the same reply with done "summary" (it may be a '
-    "7th line). The screen is checked after your lines ran. Never write done in a reply that answers a dialog, "
-    "question or offer the task did not mention."
-)
 OPEN_COMMAND_LINE = (
     _OPEN_LINK_LINE + 'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
@@ -274,6 +264,16 @@ Your own drawings (orange outlines, arrows, numbered badges, labels and cards wi
 """
 
 
+# Only when a done written with actions gets a look at the screen after them
+# (brain/done_check.py). In the turn's text, so the system prompt, and the
+# Codex thread set up ahead with it, stay the same with and without it.
+DONE_IN_REPLY = (
+    "If this reply holds the last steps the task asked for, end the same reply with done, without a summary: the "
+    "screen is checked after your lines ran. Never in a reply that answers a dialog, question or offer the task did "
+    "not mention."
+)
+
+
 def _language_hint(language: str) -> str:
     if not language:
         return ""
@@ -300,7 +300,6 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
-    done_in_reply: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -320,8 +319,6 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
-    done_in_reply: ask for done in the reply whose lines finish the task (the
-    brain has a done check, and looks at the screen after them).
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -333,8 +330,6 @@ def system_prompt(
         prompt = prompt.replace(_WINDOWS_START_LINE, _WINDOWS_OPEN_LINES).replace(
             "wait MS ", WINDOWS_OPEN_COMMAND_LINE + "wait MS ", 1
         )
-    if done_in_reply and not guide:
-        prompt = prompt.replace(_TURN_END_LINE, _TURN_END_LINE + "\n" + _DONE_IN_REPLY_LINE)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":
@@ -385,6 +380,7 @@ def build_context(
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
     updates: list[str] | None = None,
+    done_in_reply: bool = False,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -442,5 +438,7 @@ def build_context(
             "original screen. Assume every confirmed command worked. Do NOT repeat confirmed commands: "
             'continue with the next steps of the task, and write done "summary" once all steps are emitted.'
         )
+    if done_in_reply:
+        lines.append(DONE_IN_REPLY)
     lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only.")
     return "\n".join(lines)

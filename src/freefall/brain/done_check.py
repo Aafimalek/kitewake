@@ -6,7 +6,11 @@ to every step_done). The next planner turn starts on the result, as it does
 without a check, and a faster model on the same ChatGPT sign-in looks at the
 same screen meanwhile. Its yes ends the task before that turn acts. Anything
 else (a no, an error, no answer in time, the planner's first line) leaves the
-decision to the planner, so a check does not hold a task up.
+decision to the planner.
+
+A claim is also cheap to make: the planner's reply ends as soon as `done`
+begins, because the summary it would write (0.3 to 0.5 s) is a guess about a
+screen it has not seen. The user gets what the check saw instead.
 """
 
 from __future__ import annotations
@@ -17,10 +21,7 @@ import re
 from ..config import split_spec
 from ..providers.base import Message, ProviderError
 from ..providers.chatgpt import MODEL_NOT_ON_PLAN, ChatGPTProvider
-from ..redact import error_text
 from ..types import Frame
-
-READY_TIMEOUT_S = 5.0  # the planner's first turn waits for the same app-server
 
 PROMPT = """You check whether a computer task is finished. You get the user's task, the commands that just ran and a screenshot taken after them. You never operate the computer.
 
@@ -39,45 +40,56 @@ DOUBT = re.compile(r"\b(?:no|not|but|yet|however|although|though|without|missing
 
 
 class DoneCheck:
+    """Nothing here makes the planner wait. Whether Codex offers the model is
+    read, not asked for. The check's thread is set up, and its request sent,
+    only once the planner's own request is with its model."""
+
     def __init__(self, planner: ChatGPTProvider, model: str):
         self.planner = planner
         self.model = model
-        self.provider = planner  # with_model(model) once ready
-        self.why = ""  # why it was not ready
-        self._expecting: asyncio.Task | None = None
+        self.provider: ChatGPTProvider | None = None
+        self._asked = asyncio.Event()
+        self._ahead: asyncio.Task | None = None
 
-    async def ready(self) -> bool:
-        """The account has the model, and its Codex thread is being set up.
-        No model is called and nothing about the screen is sent."""
-        try:
-            async with asyncio.timeout(READY_TIMEOUT_S):
-                await self.planner.warm()  # one launch and one app-server for both models
-                self.provider = self.planner.with_model(self.model)
-                if await self.provider.prepare(PROMPT):
-                    return True
-                self.why = f"Codex does not offer {self.model} to this account"
-        except Exception as exc:  # the planner's own turn reports what is wrong with Codex
-            self.why = error_text(exc, limit=300) or type(exc).__name__
-        return False
+    def begin(self) -> None:
+        """A run starts: a done after a line that may act is a claim, and its summary is not waited for."""
+        self.planner.cut_claims = True
+        self.planner.on_asked = self._on_asked
 
-    def expect(self, prompt: str) -> None:
-        """The planner's turn beside a check will use this prompt: set its Codex thread up now."""
-        self._expecting = asyncio.create_task(self.planner.prestart(prompt))
-        self._expecting.add_done_callback(lambda t: t.cancelled() or t.exception())
+    def available(self) -> bool:
+        return self.planner.offers(self.model)
 
-    async def shown(self, context: str, frame: Frame) -> bool:
-        """The model saw the task's result in `frame`. Raises when it cannot be asked."""
+    def next_turn(self) -> None:
+        self._asked.clear()
+
+    async def planner_asked(self) -> None:
+        """The request of the planner's turn since next_turn() is with its model."""
+        await self._asked.wait()
+
+    def _on_asked(self) -> None:
+        self._asked.set()
+        self._ahead = asyncio.create_task(self._own().prepare(PROMPT))
+        self._ahead.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+    def _own(self) -> ChatGPTProvider:
+        if self.provider is None:  # not before the planner launched Codex: both use that one process
+            self.provider = self.planner.with_model(self.model)
+        return self.provider
+
+    async def shown(self, context: str, frame: Frame) -> str:
+        """What in `frame` shows the task's result, in the model's words, or
+        "" when it does not see it. Raises when it cannot be asked."""
         messages = [Message("system", PROMPT), Message("user", context)]
+        provider = self._own()
         try:
-            stream = self.provider.stream(messages, images=[frame], max_tokens=100)
-            reply = "".join([chunk async for chunk in stream])
+            reply = "".join([chunk async for chunk in provider.stream(messages, images=[frame], max_tokens=100)])
         except ProviderError as exc:
             if MODEL_NOT_ON_PLAN.search(str(exc)):
-                await self.provider.refuse()
+                await provider.refuse()
             raise
         lines = [line.strip() for line in reply.splitlines() if line.strip()]
         yes = YES.fullmatch(lines[0]) if len(lines) == 1 else None
-        return yes is not None and DOUBT.search(yes[1]) is None
+        return yes[1].strip() if yes and not DOUBT.search(yes[1]) else ""
 
 
 def for_planner(planner: object, decider: str, config) -> DoneCheck | None:

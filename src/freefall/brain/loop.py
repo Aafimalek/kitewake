@@ -26,6 +26,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    CHANGES_NOTHING,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
@@ -224,10 +225,6 @@ class BrainConfig:
 # The done check (Brain._result_shown): how long its model may take, how much
 # of the frame must change for a second look, and how many frames back it looks.
 DONE_CHECK_TIMEOUT_S = 8.0
-# Lines that leave the app as the planner saw it: what Guide lets through, but
-# not `wait` (the screen moves on meanwhile). A done after any other line is a
-# claim, so a verb added later is one until it is listed.
-CHANGES_NOTHING = GUIDE_VERBS - {"wait"}
 DONE_CHECK_MIN_AREA = 0.001
 DONE_CHECK_FRAMES = 64
 
@@ -1929,8 +1926,8 @@ class Brain:
         self.draw_budget.new_turn()
         first, self._turn_frame = self._first, frame
         self._turn_began, self._done_at = len(self.confirmed), None
-        # Beside a check the planner gets the prompt it would get without one.
-        invite = self.done_check is not None and first is None
+        # Beside a check the planner reads what it would read without one.
+        invite = self.done_check is not None and first is None and self.done_check.available()
         # The element table read for this frame (the client sends it just
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
@@ -1982,6 +1979,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
+            done_in_reply=invite,
         )
         context = build_context(**parts)
         self._updates_shown, self._turn_built = len(parts["updates"]), True
@@ -1992,8 +1990,8 @@ class Brain:
         self.feedback = []
         images = list(frames) + self.extra_images
         self.extra_images = []
-        prompts = dict(
-            space=self.space,
+        prompt = system_prompt(
+            self.space,
             pointer=self.pointer is not None and not self.cfg.guide,
             elements=bool(table),
             guide=self.cfg.guide,
@@ -2003,9 +2001,6 @@ class Brain:
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
         )
-        prompt = system_prompt(**prompts, done_in_reply=invite)
-        if invite:
-            self.done_check.expect(system_prompt(**prompts))  # the prompt of the turn beside a check
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
             f"turn {turn}: frame #{frame.seq} age {1000 * (request_t - obs_t):.0f} ms, "
@@ -2528,19 +2523,22 @@ class Brain:
             del self.confirmed[self._done_at]
             self._done_at = None
 
-    async def _claim_shown(self, claim: Claim, turn: asyncio.Task, first: FirstAnswer) -> bool:
+    async def _claim_shown(self, claim: Claim, turn: asyncio.Task, first: FirstAnswer) -> str:
         """The done check confirms the claim before the planner, which looks
-        at the same screen in `turn`, has written a line. False as soon as the
+        at the same screen in `turn`, has written a line. "" as soon as the
         planner did or its turn ended, or the user took over or updated the
         task: then the planner's turn decides, as without a check."""
         taken = asyncio.ensure_future(first.taken.wait())
+        asked = asyncio.ensure_future(self.done_check.planner_asked())
         try:
-            shown = await self._look(claim.ran, turn, taken)
-            return shown and claim.at == self._user_changes and first.take("check")
+            await asyncio.wait((asked, turn, taken), return_when=asyncio.FIRST_COMPLETED)  # the planner's request first
+            shown = await self._look(claim.ran, turn, taken) if asked.done() else ""
+            return shown if claim.at == self._user_changes and shown and first.take("check") else ""
         finally:
             taken.cancel()
+            asked.cancel()
 
-    async def _look(self, ran: str, *until: asyncio.Future) -> bool:
+    async def _look(self, ran: str, *until: asyncio.Future) -> str:
         """_result_shown, ended at once when the user takes over or updates
         the task, or when one of `until` is done."""
         self._updated.clear()
@@ -2548,21 +2546,21 @@ class Brain:
         others = [asyncio.ensure_future(e.wait()) for e in (self._updated, self.interrupted)]
         try:
             await asyncio.wait((check, *until, *others), return_when=asyncio.FIRST_COMPLETED)
-            return check.done() and check.result() and not self._stopping()
+            return check.result() if check.done() and not self._stopping() else ""
         finally:
             for task in (check, *others):
                 task.cancel()
             await asyncio.gather(check, *others, return_exceptions=True)
 
-    async def _result_shown(self, ran: str) -> bool:
-        """The done check sees the task's result on the screen after the lines
-        in `ran`. A verdict counts only for a screen that is still there: one
+    async def _result_shown(self, ran: str) -> str:
+        """What shows the task's result on the screen after the lines in `ran`,
+        as the done check saw it, or "". A verdict counts only for a screen that is still there: one
         that changed while the model looked (a dialog that opens late, a page
         that loads) is looked at once more, then left to the planner."""
         for _ in range(2):
             frame = self.ring.newest()
             if frame is None or self._stopping() or self._frames_held_now() or self._app_check():
-                return False  # a stop, a takeover, an update or a hold: no frame goes to a model
+                return ""  # a stop, a takeover, an update or a hold: no frame goes to a model
             context = "\n".join([*task_lines(self.task, self.updates), f"Commands that ran: {ran}"])
             try:
                 async with asyncio.timeout(DONE_CHECK_TIMEOUT_S):
@@ -2572,11 +2570,11 @@ class Brain:
                 self.print(f"done check failed: {error_text(exc, limit=200)}")
                 self._log("done_check_error", error=error_text(exc, limit=300))
                 self.done_check = None
-                return False
-            self._log("done_check", ok=shown, frame_seq=frame.seq)
+                return ""
+            self._log("done_check", ok=bool(shown), frame_seq=frame.seq)
             if not self._changed_since(frame):
                 return shown
-        return False
+        return ""
 
     def _changed_since(self, frame: Frame) -> bool:
         """The screen changed after `frame` by more than a caret or a clock.
@@ -2658,10 +2656,8 @@ class Brain:
                 "error",
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
             )
-        if self.done_check is not None and not await self.done_check.ready():
-            self.print(f"no done check: {self.done_check.why}")
-            self._log("done_check_error", error=self.done_check.why)
-            self.done_check = None  # before the first prompt: the run goes as without a check
+        if self.done_check is not None:
+            self.done_check.begin()
         self._checked_run = self.done_check is not None
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
@@ -2733,6 +2729,8 @@ class Brain:
             # again after a model blip gets them back.
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
             self._turn_built = False
+            if claimed is not None:
+                self.done_check.next_turn()
             turn_task = asyncio.create_task(self._turn(turn))
             if claimed is not None:
                 early = asyncio.create_task(self._claim_shown(claimed, turn_task, first))
@@ -2745,7 +2743,7 @@ class Brain:
                     raise
                 # A verdict is on the task as it was when step_done was asked: an
                 # update since (shown to this turn or not) gets a turn.
-                complete = p if claimed is not None else p is not None and p >= self.cfg.early_done_threshold
+                complete = bool(p) if claimed is not None else p is not None and p >= self.cfg.early_done_threshold
                 if complete and not self.taken_over and len(self.updates) == judged:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
@@ -2756,7 +2754,9 @@ class Brain:
                         continue
                     if claimed is not None:
                         self._log("claim_confirmed", turn=turn)
-                        result.status, result.summary = "done", claimed.summary
+                        # A summary the planner did not get to write: what the check saw.
+                        seen = one_line(p)[:200]
+                        result.status, result.summary = "done", seen if claimed.summary == "done" else claimed.summary
                     else:
                         self._log("early_done", turn=turn, p=p)
                         result.status, result.verified_p = "done", p

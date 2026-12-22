@@ -13,21 +13,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_chatgpt_provider import FRAME, MemoryTransport, numbered_codex
+from test_chatgpt_provider import FRAME, MemoryTransport, fake_codex, numbered_codex
 from test_elements import client as app_client
 from test_pause_resume import planner_for
 from test_server import frame, send, until
 
 from freefall.brain import done_check, loop
 from freefall.brain.done_check import DoneCheck, for_planner
-from freefall.brain.prompt import system_prompt
+from freefall.brain.prompt import DONE_IN_REPLY as ASKS
 from freefall.config import Config
 from freefall.providers import chatgpt
 from freefall.providers.base import Message, ProviderError
 from freefall.providers.fake import FakeProvider
 
 ACT_AND_DONE = 'click 4 6\ndone "saved"\n'
-ASKS = "end the same reply with done"
 SLOW = 5.0  # a second planner reply that never beats the check
 
 
@@ -37,13 +36,21 @@ class Check:
     def __init__(self, *answers, during=None):
         self.answers, self.during, self.asked, self.cancelled = list(answers), during, [], False
         self.brain = None
-        self.available, self.why = True, "not offered"
+        self.offered, self.begun, self.turns = True, 0, 0
+        self.planner_is_asked = asyncio.Event()
+        self.planner_is_asked.set()
 
-    async def ready(self):
-        return self.available
+    def begin(self):
+        self.begun += 1
 
-    def expect(self, prompt):
-        self.expected = prompt
+    def available(self):
+        return self.offered
+
+    def next_turn(self):
+        self.turns += 1
+
+    async def planner_asked(self):
+        await self.planner_is_asked.wait()
 
     async def shown(self, context, frame):
         self.asked.append((context, frame.seq))
@@ -56,7 +63,7 @@ class Check:
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        return ("it is on screen" if answer is True else answer) or ""
 
 
 class Planner(FakeProvider):
@@ -161,9 +168,29 @@ def test_the_planner_beside_the_check_reads_exactly_what_it_reads_without_one(mo
         return system, re.sub(r"captured at t=[0-9.]+s|#[0-9]{9,} ", "", user)  # the frame's time, the task's id
 
     beside, plain = Check(False), Check()
-    plain.available = False
+    plain.offered = False
     assert second_prompt(beside, ACT_AND_DONE) == second_prompt(plain, "click 4 6\n")
-    assert len(beside.asked) == 1 and ASKS not in beside.expected  # and its Codex thread was set up ahead
+    assert len(beside.asked) == 1
+
+
+def test_the_invitation_leaves_the_system_prompt_alone(monkeypatch):
+    """Codex threads are set up ahead for one system prompt. A second one would cost the next step its 0.5 s."""
+    seen = run_task(monkeypatch, [ACT_AND_DONE, "click 9 9\n", 'done "saved"\n'], Check(False), 0.2)
+    assert len({call["messages"][0].content for call in seen.planner.calls}) == 1
+    assert [ASKS in context(seen.planner, i) for i in range(3)] == [True, False, True]  # not beside the check
+
+
+def test_the_check_waits_until_the_planner_beside_it_was_asked(monkeypatch):
+    """Whatever holds the planner's request up, the check's never goes out before it."""
+    check = Check(True)
+    check.planner_is_asked.clear()
+    seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "looked"\n'], check, 0.3)
+    assert check.asked == [] and check.turns == 1 and seen.result.summary == "looked"
+
+
+def test_a_done_without_a_summary_reports_what_the_check_saw(monkeypatch):
+    seen = run_task(monkeypatch, ["click 4 6\ndone\n"], Check("Contact added.\n3 contacts"), SLOW)
+    assert (seen.result.status, seen.result.summary) == ("done", "Contact added. 3 contacts")
 
 
 @pytest.mark.parametrize("check_ends", ["no", "error", "cancelled"])
@@ -234,16 +261,15 @@ def test_after_a_failed_check_a_claimed_done_still_gets_a_planner_look(monkeypat
     seen = run_task(monkeypatch, script, check := Check(RuntimeError("no answer")), 0.2)
     assert len(check.asked) == 1  # not asked again in this run
     assert seen.result.summary == "looked" and len(seen.planner.calls) == 3
-    asked = [ASKS in call["messages"][0].content for call in seen.planner.calls]
-    assert asked == [True, False, False]
+    assert [ASKS in context(seen.planner, i) for i in range(3)] == [True, False, False]
 
 
 def test_without_the_model_the_run_is_as_without_a_check(monkeypatch):
     check = Check()
-    check.available = False
+    check.offered = False
     seen = run_task(monkeypatch, ["click 4 6\n", 'done "saved"\n'], check, 0.0)
     assert check.asked == [] and seen.lines == ["click 4 6", 'done "saved"']
-    assert not any(ASKS in call["messages"][0].content for call in seen.planner.calls)
+    assert not any(ASKS in context(seen.planner, i) for i in range(2))
 
 
 @pytest.mark.parametrize("planner_ms", [0, 5, 10, 15, 20, 30, 45, 60])
@@ -446,13 +472,6 @@ def test_the_fast_speeds_plan_with_the_checks_model_and_get_no_check():
     assert for_planner(chatgpt.ChatGPTProvider("gpt-6.3-astra"), "local", fast) is not None  # the user's own pick
 
 
-@pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
-def test_the_prompt_asks_for_such_a_done_only_when_it_is_checked(platform):
-    assert ASKS in system_prompt(platform=platform, done_in_reply=True)
-    assert ASKS not in system_prompt(platform=platform)
-    assert ASKS not in system_prompt(platform=platform, guide=True, done_in_reply=True)
-
-
 @pytest.mark.parametrize(
     "reply, yes",
     [
@@ -477,10 +496,11 @@ def test_only_a_yes_that_names_what_shows_it_confirms(reply, yes):
             yield reply
 
     async def go():
-        check = DoneCheck(Model(), "gpt-6-luna")
+        check = DoneCheck(None, "gpt-6-luna")
+        check.provider = Model()
         return await check.shown("Task: save", FRAME)
 
-    assert asyncio.run(go()) is yes
+    assert bool(asyncio.run(go())) is yes
 
 
 def codex(listed, steps):
@@ -513,38 +533,53 @@ def thread_starts(t):
     return [m["params"] for m in t.sent if m.get("method") == "thread/start"]
 
 
-def test_the_check_keeps_its_own_spare_thread_beside_the_planners():
-    """One spare per app-server would be dropped by every check, and the next step would wait for Codex again."""
+async def planner_step(planner, prompt="THE PLANNER'S PROMPT"):
+    messages = [Message("system", prompt), Message("user", "Task: save")]
+    return [str(line) async for line in planner.stream(messages, images=[FRAME])]
+
+
+async def set_up(client):
+    """Codex answered every thread/start sent so far."""
+    await asyncio.sleep(0.05)
+    for task in client.spares.values():
+        await task
+
+
+def test_the_next_steps_run_on_the_threads_set_up_during_the_first():
+    """How Codex is told to answer changed once (#69). A thread prepared with the old words was never used, and the
+    check failed to get ready, which only looked like an account without the model."""
 
     async def steps(planner, client, t):
-        chatgpt.prestart_thread(client, planner._thread_params(chatgpt.thread_instructions("PLAN"), "", ""))
-        assert await DoneCheck(planner, "gpt-6-luna").ready()
-        for task in client.spares.values():
-            await task
-        assert len(client.spares) == 2
-        return thread_starts(t)
+        await planner.warm()
+        check = DoneCheck(planner, "gpt-6-luna")
+        check.begin()
+        await planner_step(planner)
+        await set_up(client)
+        started = thread_starts(t)
+        await planner_step(planner)
+        await check.shown("Task: save", FRAME)
+        return started, [m["params"]["threadId"] for m in t.sent if m.get("method") == "turn/start"]
 
-    plan, check = codex(["gpt-6-luna"], steps)
-    assert "model" not in plan and check["model"] == "gpt-6-luna"
+    (first, plan, check), turns = codex(["gpt-6-luna"], steps)
+    assert turns == ["T1", "T2", "T3"]  # the planner's and the check's next turns: the two set up during the first
+    assert plan == first and "model" not in plan and check["model"] == "gpt-6-luna"
     locked = {k: v for k, v in plan.items() if k != "baseInstructions"}
     assert locked == {k: v for k, v in check.items() if k not in ("baseInstructions", "model")}  # the same lockdown
 
 
-def test_the_check_and_the_planner_beside_it_run_on_the_threads_set_up_ahead():
-    """How Codex is told to answer changed once (#69), and a thread prepared with the old words was never used: the
-    check then failed to get ready, which only looked like an account without the model."""
-
+def test_nothing_for_the_check_is_asked_of_codex_before_the_planners_first_request():
     async def steps(planner, client, t):
         check = DoneCheck(planner, "gpt-6-luna")
-        assert await check.ready(), check.why
-        check.expect("THE PLANNER'S PROMPT")
-        await check._expecting
-        await check.shown("Task: save", FRAME)
-        async for _ in planner.stream([Message("system", "THE PLANNER'S PROMPT"), Message("user", "Task: save")]):
-            pass
-        return [m["params"]["threadId"] for m in t.sent if m.get("method") == "turn/start"]
+        check.begin()
+        assert not check.available()  # not known yet, and nobody waits to know it
+        await planner_step(planner)
+        await set_up(client)
+        sent = [m.get("method") for m in t.sent]
+        return sent[: sent.index("turn/start")], check.available()
 
-    assert codex(["gpt-6-luna"], steps) == ["T1", "T2"]  # in the order they were set up, and no other
+    before, available = codex(["gpt-6-luna"], steps)
+    assert "model/list" not in before and before.count("thread/start") == 1
+    assert available  # from the next step on
 
 
 def test_the_check_never_asks_for_the_priority_tier_the_user_chose_for_the_planner():
@@ -553,34 +588,115 @@ def test_the_check_never_asks_for_the_priority_tier_the_user_chose_for_the_plann
     async def steps(planner, client, t):
         planner.model, planner.speed = "gpt-6.3-astra", "fastest"
         check = DoneCheck(planner, "gpt-6-luna")
-        assert await check.ready()
-        for task in client.spares.values():
-            await task
+        check.begin()
+        await planner_step(planner)
+        await set_up(client)
         assert await check.provider._choose(client) == ("gpt-6-luna", "")
         assert planner.speed == "fastest"
-        return thread_starts(t)
+        return [start for start in thread_starts(t) if start["model"] == "gpt-6-luna"]
 
     [start] = codex(["gpt-6-luna", "gpt-6.3-astra"], steps)
-    assert start["model"] == "gpt-6-luna" and "serviceTier" not in start
+    assert "serviceTier" not in start
 
 
 def test_a_model_the_account_does_not_list_or_codex_refused_is_never_asked():
     async def unlisted(planner, client, t):
-        return await DoneCheck(planner, "gpt-6-luna").ready(), thread_starts(t)
+        await planner.warm()
+        check = DoneCheck(planner, "gpt-6-luna")
+        check.begin()
+        await planner_step(planner)
+        await set_up(client)
+        return check.available(), [start.get("model") for start in thread_starts(t)]
 
-    assert codex(["gpt-6.3-astra"], unlisted) == (False, [])
+    assert codex(["gpt-6.3-astra"], unlisted) == (False, [None, None])
 
     async def refused(planner, client, t):
+        await planner.warm()
         check = DoneCheck(planner, "gpt-6-luna")
-        assert await check.ready()
+        check.begin()
+        assert check.available()
 
         async def refuse(*args, **kwargs):
             raise ProviderError("Codex turn failed: The 'gpt-6-luna' model is not supported with a ChatGPT account.")
             yield
 
-        check.provider.stream = refuse
+        check._own().stream = refuse
         with pytest.raises(ProviderError):
             await check.shown("Task: save", FRAME)
-        return await DoneCheck(planner, "gpt-6-luna").ready()  # the next task
+        return DoneCheck(planner, "gpt-6-luna").available()  # the next task
 
     assert codex(["gpt-6-luna"], refused) is False
+
+
+# ------------------------------------------------------------ what a claim costs
+def streamed(text, cut_claims, size=4):
+    """(what went out, after how many characters) as `text` arrives in pieces, and whether it ended as a claim."""
+    reply, out = chatgpt.ReplyLines(cut_claims), []
+    reply.start({"id": "a"})
+    for i in range(0, len(text), size):
+        out += [(str(line).strip(), i + size) for line in reply.feed("a", text[i : i + size])]
+        if reply.claimed:
+            return out, True
+    return out + [(str(line).strip(), len(text)) for line in reply.end()], False
+
+
+@pytest.mark.parametrize("done", ['done "Added Grace Hopper"', 'finish "Added Grace Hopper"', 'Done "Added Grace"'])
+def test_a_claim_goes_out_as_its_done_begins(done):
+    """The summary of a claim is 0.3 to 0.5 s of writing about a screen the planner has not seen."""
+    out, claimed = streamed(f"press #3\n{done}", True)
+    assert claimed and [line for line, _ in out] == ["press #3", "done"]
+    assert out[-1][1] <= len("press #3\ndone ") + 4
+
+
+def test_mouse_lines_go_out_together_once_done_begins():
+    """They wait for the end of the reply (#69), and nothing after a done runs."""
+    text = 'click 4 6\nclick 8 9\ndone "Seat chosen"'
+    for cut_claims in (True, False):
+        out, _ = streamed(text, cut_claims)
+        assert [line for line, _ in out[:2]] == ["click 4 6", "click 8 9"]
+        assert out[0][1] == out[1][1] <= len("click 4 6\nclick 8 9\ndone ") + 4
+
+
+@pytest.mark.parametrize("text", ['done "Added"', 'say "Hi"\ndone "Added"', 'box 1 1 9 9 "here"\ndone "Added"'])
+def test_a_done_the_planner_wrote_looking_at_the_result_keeps_its_summary(text):
+    out, claimed = streamed(text, True)
+    assert not claimed and out[-1][0] == 'done "Added"'
+
+
+@pytest.mark.parametrize("text", ["press #3\ntask done 3", 'press #3\nsay "done with it"', "press #3\ndonetsk"])
+def test_only_a_done_line_is_a_claim(text):
+    assert not streamed(text, True)[1]
+
+
+def test_without_a_check_the_summary_is_waited_for():
+    out, claimed = streamed('press #3\ndone "Added"', False)
+    assert not claimed and out[-1][0] == 'done "Added"'
+
+
+def test_a_claim_ends_the_step_and_stops_codex_there():
+    async def go():
+        t = MemoryTransport()
+
+        async def on_turn(t):
+            for kind in ("userMessage", "agentMessage"):
+                await t.from_codex.put(
+                    {"method": "item/started", "params": {"threadId": "T", "item": {"type": kind, "id": "a"}}}
+                )
+            delta = dict(threadId="T", itemId="a", delta='press #3\ndone "Ad')  # and the rest never comes
+            await t.from_codex.put({"method": "item/agentMessage/delta", "params": delta})
+
+        peer = asyncio.create_task(fake_codex(t, on_turn))
+        planner = chatgpt.ChatGPTProvider("", argv=["codex", "app-server"], transport_factory=lambda argv, cwd: t)
+        DoneCheck(planner, "gpt-6-luna").begin()
+        planner.on_asked = None
+        try:
+            async with asyncio.timeout(3):
+                lines = await planner_step(planner)
+            await asyncio.sleep(0.05)
+            return lines, [m.get("method") for m in t.sent]
+        finally:
+            peer.cancel()
+            await chatgpt.close_all()
+
+    lines, sent = asyncio.run(go())
+    assert lines == ["press #3\n", "done\n"] and "turn/interrupt" in sent

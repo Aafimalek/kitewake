@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
-from ..commands import POINTER, Command, parse_line
+from ..commands import CHANGES_NOTHING, POINTER, Command, parse_line
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 MAX_LINES_PER_REPLY = 24
@@ -107,7 +107,7 @@ INSTALL_HINT = (
 )
 # thread/start answers in 25-185 ms; a thread started ahead that is not answered by then is not waited for.
 SPARE_WAIT_S = 2.0
-MAX_SPARES = 3  # the planner's next step, its step beside a done check, and the check (brain/done_check.py)
+MAX_SPARES = 2  # the planner's next step, and the done check (brain/done_check.py)
 SPEEDS = ("balanced", "fast", "fastest")  # Config.codex_speed
 FAST_MODEL = "gpt-6-luna"  # what "fast" and "fastest" ask for when the user picked no model
 PRIORITY = "priority"  # the service tier "fastest" asks for
@@ -579,6 +579,7 @@ class CodexClient:
         self.loop = asyncio.get_running_loop()
         # The next step's thread, started ahead (prestart_thread): its thread/start parameters and the request.
         self.spares: dict[str, asyncio.Future] = {}  # threads started ahead, by their parameters
+        self.models: set[str] | None = None  # what Codex lists for this account, once asked
         self.refused: set[str] = set()  # models Codex would not run for this account (brain/done_check.py)
         self.tier_refused: dict[str, str] = {}  # model -> what to tell the user once Codex refused its priority tier
 
@@ -788,6 +789,16 @@ def at_position(line: str) -> bool:
     return isinstance(cmd, Command) and cmd.verb in POINTER
 
 
+# A `done` line of which more than the word is written.
+DONE_BEGUN = re.compile(r"\W*(?:done|finish)\W", re.I)
+
+
+def may_act(line: str) -> bool:
+    """Not one of the lines that leave the app as it was (say, note, a drawing)."""
+    word = re.match(r"\W*([a-z_]+)", line, re.I)
+    return word is not None and word[1].lower() not in CHANGES_NOTHING
+
+
 class ReplyLines:
     """The command lines of one reply, out of Codex's message events.
 
@@ -802,13 +813,20 @@ class ReplyLines:
     From the first line at a screenshot position on, lines wait for the end of
     the reply. Sent one by one, the effect of the first click reaches the next
     screenshot before the second click goes out, and the stale-target check
-    then often refuses it, which costs a whole step.
+    then often refuses it, which costs a whole step. A `done` that has begun is
+    the end for them: no line after it runs.
+
+    cut_claims: a `done` after a line that may act is a claim, checked on the
+    screen after those lines. Its summary is not waited for: `done` goes out as
+    soon as it begins, and `claimed` says the rest of the reply is not needed.
 
     Text that Codex marks as commentary is not the reply: `chat` keeps it."""
 
-    def __init__(self) -> None:
+    def __init__(self, cut_claims: bool = False) -> None:
         self.attempt = -1
         self.sent = False  # a line went out, in any attempt
+        self.cut_claims = cut_claims
+        self.claimed = False
         self.restart()
 
     def restart(self) -> None:
@@ -854,16 +872,18 @@ class ReplyLines:
 
     def _take(self, whole: bool) -> list[Delta]:
         written = "\n".join(self._items.values()).replace("\r", "\n").split("\n")
-        if not whole:
-            written.pop()  # still being written
+        done_begun = not whole and DONE_BEGUN.match(written.pop()) is not None  # the last one is still being written
         lines = [line.strip()[:MAX_LINE_CHARS] for line in written if line.strip()][:MAX_LINES_PER_REPLY]
         out = []
         for line in lines[self._lines :]:
-            if not whole and at_position(line):
+            if not whole and not done_begun and at_position(line):
                 break
             out.append(Delta(line + "\n", self._offset, self.attempt))
             self._offset += len(line) + 1
         self._lines += len(out)
+        if done_begun and self.cut_claims and any(map(may_act, lines)):
+            out.append(Delta("done\n", self._offset, self.attempt))
+            self.claimed = True
         self.sent = self.sent or bool(out)
         return out
 
@@ -918,6 +938,8 @@ class ChatGPTProvider:
         self.on_notice: Callable[[str], None] | None = None  # told, once each, how a task differs from its speed
         self._noticed: set[str] = set()
         self._rows: dict[str, dict] | None = None  # Codex's models, read once per task by a faster speed
+        self.cut_claims = False  # ReplyLines; set by the brain's done check, which looks at the screen instead
+        self.on_asked: Callable[[], None] | None = None  # called once the model has this step's request
         self._argv = argv
         self._launch_lock = asyncio.Lock()
         self._factory = transport_factory
@@ -1013,14 +1035,30 @@ class ChatGPTProvider:
     async def warm(self) -> None:
         """Start the shared app-server now (no thread, no turn, nothing sent
         about the screen), so the first request does not wait for it. A
-        failure here changes nothing: the first request reports it as before."""
-        await self._client()
+        failure here changes nothing: the first request reports it as before.
+        It also asks Codex which models the account has (offers), a local
+        answer in 7 to 30 ms."""
+        client = await self._client()
+        with contextlib.suppress(ProviderError, KeyError, TypeError, AttributeError):
+            await self._listed(client)
+
+    async def _listed(self, client: CodexClient) -> set[str]:
+        if client.models is None:
+            client.models = set(await self._model_rows(client))
+        return client.models - client.refused
+
+    def offers(self, model: str) -> bool:
+        """Codex lists this model for the account and has not refused it, as
+        far as is known now. Never waits: False until warm() or a step asked."""
+        client = _CLIENTS.get(tuple(self._argv or ()))
+        return bool(client and not client.closed and client.models and model in client.models - client.refused)
 
     def with_model(self, model: str) -> "ChatGPTProvider":
         """Another model on this provider's app-server, with the same lockdown. The user's Speed is the planner's:
         this model never asks for the priority tier, which uses more of the plan."""
         other = copy.copy(self)
         other.speed = "balanced"
+        other.cut_claims, other.on_asked = False, None
         other.model, other.name, other.timing = model, f"chatgpt:{model}", StreamTiming()
         return other
 
@@ -1029,16 +1067,10 @@ class ChatGPTProvider:
         (prestart_thread). False when Codex does not list this model for the
         account, or refused it before. No model is called."""
         client = await self._client()
-        if self.model in client.refused or self.model not in await self._model_rows(client):
+        if self.model not in await self._listed(client):
             return False
         prestart_thread(client, self._thread_params(thread_instructions(instructions), self.model, ""))
         return True
-
-    async def prestart(self, instructions: str) -> None:
-        """The same for this provider's own model and speed, as stream() would ask for them."""
-        client = await self._client()
-        params = self._thread_params(thread_instructions(instructions), *await self._choose(client))
-        prestart_thread(client, params)
 
     async def refuse(self) -> None:
         """Codex would not run this model: never ask this app-server for it again."""
@@ -1102,7 +1134,7 @@ class ChatGPTProvider:
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = ended = False
-        reply = ReplyLines()
+        reply = ReplyLines(self.cut_claims)
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
             if self.effort:
@@ -1153,10 +1185,13 @@ class ChatGPTProvider:
                     if kind == "userMessage":
                         # This thread is set up and the model is being asked: set the next step's up meanwhile.
                         prestart_thread(client, thread_params)
+                        if self.on_asked:
+                            self.on_asked()
                     elif kind == "agentMessage":
                         reply.start(item)
                 elif method == "item/agentMessage/delta":
                     lines = reply.feed(str(params.get("itemId") or ""), str(params.get("delta") or ""))
+                    ended = reply.claimed
                 elif method == "item/completed" and item.get("type") == "agentMessage":
                     lines = reply.finish(item)
                 elif method == "thread/tokenUsage/updated":
