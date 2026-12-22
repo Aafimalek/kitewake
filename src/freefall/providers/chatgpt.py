@@ -134,7 +134,7 @@ INSTALL_HINT = (
 EARLY_END = (0, 141, 0)
 # thread/start answers in 25-185 ms; a thread started ahead that is not answered by then is not waited for.
 SPARE_WAIT_S = 2.0
-MAX_SPARES = 2  # the planner's next step, and the done check (brain/done_check.py)
+MAX_SPARES = 3  # the planner's next step, its step beside a done check, and the check (brain/done_check.py)
 SPEEDS = ("balanced", "fast", "fastest")  # Config.codex_speed
 FAST_MODEL = "gpt-6-luna"  # what "fast" and "fastest" ask for when the user picked no model
 PRIORITY = "priority"  # the service tier "fastest" asks for
@@ -998,6 +998,11 @@ class ChatGPTProvider:
             return False
         prestart_thread(client, self._thread_params(TOOL_PREAMBLE + instructions, self.model, ""))
         return True
+
+    async def prestart(self, instructions: str) -> None:
+        """The same for this provider's own model and speed, as stream() would ask for them."""
+        client = await self._client()
+        prestart_thread(client, self._thread_params(TOOL_PREAMBLE + instructions, *await self._choose(client)))
 
     async def refuse(self) -> None:
         """Codex would not run this model: never ask this app-server for it again."""

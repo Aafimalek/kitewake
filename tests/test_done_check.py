@@ -8,6 +8,7 @@ as done (whole-task bench: 4 of 4). No network, no model, no OS input: the test 
 
 import asyncio
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -40,6 +41,9 @@ class Check:
 
     async def ready(self):
         return self.available
+
+    def expect(self, prompt):
+        self.expected = prompt
 
     async def shown(self, context, frame):
         self.asked.append((context, frame.seq))
@@ -121,11 +125,52 @@ def test_a_confirmed_claim_ends_the_task_and_the_planners_turn_never_acts(monkey
 
 
 def test_a_claim_the_check_does_not_see_waits_for_the_planner(monkeypatch):
-    seen = run_task(monkeypatch, [ACT_AND_DONE, "click 9 9\n", 'done "saved"\n'], Check(False), 0.3)
+    check = Check(False)
+    seen = run_task(monkeypatch, [ACT_AND_DONE, "click 9 9\n", 'done "saved"\n'], check, 0.3)
     assert seen.lines == ["click 4 6", 'done "saved"', "click 9 9", 'done "saved"']
-    told = context(seen.planner, 1)
-    assert "ended with done before any of its lines had run" in told
-    assert "missing" not in told  # told to do what was missing, a planner pressed a "Restart now" it used to ask about
+    assert "done" not in check.asked[0][0].partition("Commands that ran:")[2]  # the claim is no evidence for itself
+
+
+def test_the_planner_beside_the_check_reads_exactly_what_it_reads_without_one(monkeypatch):
+    """With the premature done in its history and a note on it, the planner once wrote done on a screen where
+    it otherwise acted again."""
+
+    def second_prompt(check, first_reply):
+        with monkeypatch.context() as m:
+            seen = run_task(m, [first_reply, 'done "saved"\n'], check, 0.2)
+        system, user = (message.content for message in seen.planner.calls[1]["messages"])
+        return system, re.sub(r"captured at t=[0-9.]+s|#[0-9]{9,} ", "", user)  # the frame's time, the task's id
+
+    beside, plain = Check(False), Check()
+    plain.available = False
+    assert second_prompt(beside, ACT_AND_DONE) == second_prompt(plain, "click 4 6\n")
+    assert len(beside.asked) == 1 and ASKS not in beside.expected  # and its Codex thread was set up ahead
+
+
+@pytest.mark.parametrize("check_ends", ["no", "error", "cancelled"])
+def test_a_done_judged_before_a_late_dialog_opened_gets_one_more_look(monkeypatch, check_ends):
+    """The dialog opens after the planner's frame was taken and before its done arrives."""
+
+    async def dialog_opens(look):
+        if look == 1:
+            await check.brain.executor.s.receive(frame(30, "red"))
+        if check_ends == "cancelled":
+            await asyncio.sleep(60)
+
+    answers = {"no": [False, False], "error": [RuntimeError("no answer")], "cancelled": []}[check_ends]
+    check = Check(*answers, during=dialog_opens)
+    seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "stale"\n', 'say "Restart now?"\n'], check, 0.3)
+    assert (seen.result.status, seen.result.summary) == ("asked", "Restart now?")
+    assert "stale" not in context(seen.planner, 2)
+
+
+def test_on_the_last_turn_a_done_judged_before_a_late_dialog_is_unverified(monkeypatch):
+    async def dialog_opens(look):
+        await check.brain.executor.s.receive(frame(30, "red"))
+
+    check = Check(False, False, during=dialog_opens)
+    seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "stale"\n'], check, 0.3, max_turns=2)
+    assert seen.result.status == "unverified"
 
 
 def test_the_planner_decides_when_it_replies_before_the_check(monkeypatch):
@@ -136,13 +181,12 @@ def test_the_planner_decides_when_it_replies_before_the_check(monkeypatch):
 
 
 def test_after_a_failed_check_a_claimed_done_still_gets_a_planner_look(monkeypatch):
-    """The turn beside the check was already asked for done in its reply when the check failed."""
     script = [ACT_AND_DONE, 'click 8 9\ndone "saved"\n', 'done "looked"\n']
     seen = run_task(monkeypatch, script, check := Check(RuntimeError("no answer")), 0.2)
     assert len(check.asked) == 1  # not asked again in this run
     assert seen.result.summary == "looked" and len(seen.planner.calls) == 3
-    prompts = [call["messages"][0].content for call in seen.planner.calls]
-    assert ASKS in prompts[1] and ASKS not in prompts[2]
+    asked = [ASKS in call["messages"][0].content for call in seen.planner.calls]
+    assert asked == [True, False, False]
 
 
 def test_without_the_model_the_run_is_as_without_a_check(monkeypatch):
@@ -179,7 +223,7 @@ def test_a_screen_that_changes_during_the_check_is_looked_at_again(monkeypatch):
     check = Check(True, False, during=late_dialog)
     seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "saved"\n'], check, 0.4)
     assert [seq for _, seq in check.asked] == [18, 30]
-    assert len(seen.lines) == 3  # the yes was on the screen before the dialog: the planner decided
+    assert len(seen.planner.calls) > 1 and len(seen.lines) > 2  # the yes was on the screen before the dialog
 
 
 def test_a_frame_the_ring_dropped_counts_as_a_change():

@@ -40,6 +40,7 @@ class DoneCheck:
         self.planner = planner
         self.model = model
         self.provider = planner  # with_model(model) once ready
+        self._expecting: asyncio.Task | None = None
 
     async def ready(self) -> bool:
         """The account has the model, and its Codex thread is being set up.
@@ -51,6 +52,11 @@ class DoneCheck:
                 return await self.provider.prepare(PROMPT)
         except Exception:
             return False  # the planner's own turn reports what is wrong with Codex
+
+    def expect(self, prompt: str) -> None:
+        """The planner's turn beside a check will use this prompt: set its Codex thread up now."""
+        self._expecting = asyncio.create_task(self.planner.prestart(prompt))
+        self._expecting.add_done_callback(lambda t: t.cancelled() or t.exception())
 
     async def shown(self, context: str, frame: Frame) -> bool:
         """The model saw the task's result in `frame`. Raises when it cannot be asked."""
