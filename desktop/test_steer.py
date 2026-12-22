@@ -109,7 +109,7 @@ def test_an_update_shows_in_the_activity_and_history_and_the_pill_only_says_it_a
     panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
     panel.event_received("steer", {"text": "and the guest one", "paused": True})
     assert panel.activity[-1] == "Your update: and the guest one  ·  it applies when you resume"
-    assert pill.text.text() == "Got your update" and pill.resume.isVisibleTo(pill)  # still paused, Resume kept
+    assert pill.text.text() == "Paused: you have control" and pill.resume.isVisibleTo(pill)  # Resume stays put
     task.result = "Done"
     task.finished.emit()
     assert "Your update: " + SECRET in panel.history[0].log  # History keeps the task's updates
@@ -146,6 +146,19 @@ def test_a_paused_task_takes_a_typed_update_and_resumes_in_one_press(panel):
     task.result = "Stopped"
     task.finished.emit()
     assert panel.run.text() == "Run"
+
+
+@pytest.mark.parametrize("typed", [{"paused": True}, {"error": "This task already has 10 updates."}])
+def test_a_spoken_update_taken_first_does_not_cancel_send_and_resume(panel, typed):
+    task = run_task(panel)
+    panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
+    panel.ask.setText("use the guest account")
+    panel.run.click()
+    panel.event_received("steer", {"text": "a spoken update", "paused": True})  # its answer comes first
+    assert task.posted == [(task.engine.steer, ("use the guest account",))]  # and resumes nothing itself
+    assert "it applies when you resume" not in panel.log.toPlainText()  # the typed one is about to
+    panel.event_received("steer", {"text": "use the guest account", **typed})
+    assert task.posted[1:] == ([] if "error" in typed else [(task.engine.resume, ())])
 
 
 def test_a_refused_or_spoken_update_leaves_a_paused_task_paused(panel):

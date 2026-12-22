@@ -236,17 +236,29 @@ class Ink(QWidget):
         if not self.region:  # nothing drawn yet
             return
         now = time.monotonic()
-        with QPainter(self) as painter:
-            moving, pacing, next_fade = self.paint(painter, now)
+        try:
+            with QPainter(self) as painter:
+                moving, pacing, next_fade = self.paint(painter, now)
+        except Exception:
+            # It would fail again on every frame: no more until a drawing ends, or the next one starts the clock.
+            self.sleep_until(min((mark[-1] for mark in self.marks), default=math.inf))
+            raise  # to the log (painted)
         if moving:
             delay = FRAME
         elif pacing:
             delay = 33
-        elif math.isinf(next_fade):
+        else:
+            return self.sleep_until(next_fade)
+        self.wake_in(delay)
+        return None
+
+    def sleep_until(self, moment):
+        if math.isinf(moment):
             self.clock.stop()
-            return
-        else:  # sleep until the earliest fade
-            delay = max(FRAME, math.ceil((next_fade - time.monotonic()) * 1000))
+        else:
+            self.wake_in(max(FRAME, math.ceil((moment - time.monotonic()) * 1000)))
+
+    def wake_in(self, delay):
         if delay != self.clock.interval() or not self.clock.isActive():
             # A coarse multi-second timer can miss most of the fade.
             self.clock.setTimerType(Qt.PreciseTimer if delay > 33 else Qt.CoarseTimer)
