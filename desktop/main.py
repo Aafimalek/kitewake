@@ -23,10 +23,10 @@ from hotkeys import Hotkeys
 from shortcuts import Shortcut
 from identity import VERSION
 from companion import Companion, State, injected, region_point
-from ink import Ink
+from ink import Ink, anchor
 from job import Job
 from library import Library
-from narration import narrate
+from narration import narrate, pointing
 import logs
 from prefs import saved, scratch
 import recall
@@ -657,6 +657,7 @@ class Panel(QWidget):
     def erase(self):
         self.ink.clear()
         self.clear_ink.hide()
+        self.companion.forget()
         if self.job and hasattr(self.job.engine, "session"):
             self.job.post(self.job.engine.session.draw_event, {"kind": "cleared", "by": "user"})
 
@@ -1074,6 +1075,11 @@ class Panel(QWidget):
                     data.get("desktop_region"), drawing["shape"], drawing["params"], data.get("ttl_ms", 6000) / 1000
                 )
                 self.clear_ink.setVisible(bool(self.ink.marks))
+                if drawing["shape"] == "clear":
+                    self.companion.forget()
+                if ok and self.planner != DEMO:  # the kite goes to see it too
+                    region = data.get("desktop_region")
+                    self.companion.visit(region_point(region, anchor(drawing["shape"], drawing["params"], region)))
                 if text := drawing["params"].get("text"):
                     self.append(text)
                     if drawing["shape"] == "answer":
@@ -1153,7 +1159,11 @@ class Panel(QWidget):
             if text := narrate(cmd):  # the next label the brain sends (Thinking, Waiting for you) replaces it
                 self.companion.set_state(State.WORKING, "Dry run: " + text if cmd.get("mode") == "dry-run" else text)
             if self.planner != DEMO:  # the Demo's targets are on its sample screen
-                self.companion.fly(region_point(data.get("desktop_region"), cmd.get("target")))
+                point = region_point(data.get("desktop_region"), cmd.get("target"))
+                if (label := pointing(cmd)) is None:
+                    self.companion.fly(point)
+                else:  # a Guide point: shown in turn with the drawings, its label beside the kite
+                    self.companion.visit(point, label)
         self.draw_activity()
 
     def show_clocks(self, job, data):

@@ -44,6 +44,34 @@ def sapi(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def paint_errors():
+    """A window's paint code logs its errors instead of raising them (widgets.painted), so a test that caused one
+    fails here."""
+    import logging
+
+    failed = []
+    handler = logging.Handler(logging.ERROR)
+    handler.emit = lambda record: (
+        failed.append(record.getMessage()) if str(record.msg).startswith("Painting ") else None
+    )
+    log = logging.getLogger("kitewake")
+    log.addHandler(handler)
+    yield failed
+    log.removeHandler(handler)
+    assert not failed, failed[0]
+
+
+@pytest.fixture(autouse=True)
+def full_motion(monkeypatch):
+    """Windows' Animation effects on, whatever this PC's setting. A test turns them off with `reduced[0] = True`."""
+    import motion
+
+    reduced = [False]
+    monkeypatch.setattr(motion, "reduced", lambda: reduced[0])
+    return reduced
+
+
+@pytest.fixture(autouse=True)
 def sign_in(monkeypatch):
     """The Run key that opens Kitewake at sign-in, moved to a key of its own so no test touches the real one."""
     import uuid

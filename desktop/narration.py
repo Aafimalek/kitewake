@@ -134,6 +134,22 @@ STEPS = {
 }
 
 
+LABEL_CHARS = 80
+
+
+def pointing(cmd):
+    """The label a Guide point shows beside the kite: "" for none, or None when the line is not a point.
+
+    Only `point X Y "label"` and `point #N "label"` have one; the model wrote it as the instruction to show. A
+    `point #N` without a label shows the element's name, when it is plain. Typing never reaches it."""
+    ref = cmd.get("element")
+    parsed = parse_line(cmd["line"], elements={ref["n"]: {}} if ref else None)
+    if not isinstance(parsed, Command) or parsed.verb not in ("point_at", "el_point"):
+        return None
+    label = one_line(parsed.args["label"], limit=LABEL_CHARS)
+    return label or (element_name(cmd.get("name", "")) if parsed.verb == "el_point" else "")
+
+
 def narrate(cmd):
     """What one computer.commands entry does, or None when the pill should keep what it says.
 
