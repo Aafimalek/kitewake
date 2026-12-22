@@ -243,31 +243,11 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     );
     assert_eq!(r[0]["observed"]["via"], json!("ax-press"));
     assert_eq!(r[1]["observed"]["via"], json!("ax-insert"));
-    // The brain takes `verified` for proof, so a backend that did not read
-    // the text back leaves it out: absent, not false.
-    assert!(r.iter().all(|r| r["observed"].get("verified").is_none()), "{r:?}");
     assert_eq!(r[2]["error"], json!("element_disabled"));
     assert_eq!(r[3]["error"], json!("stale_target"));
     assert_eq!(r[4]["observed"]["via"], json!("pid-events"));
     assert_eq!(h.acted.borrow().len(), 2);
     assert!(h.posted.borrow().iter().all(|(m, _)| *m == Mode::Background));
-
-    // A backend that read the typed text back says so, for that line only.
-    *h.reads_back.borrow_mut() = true;
-    let r = command(
-        &mut brain,
-        &mut c,
-        json!([
-            {"cmd_id": "c7", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)},
-            {"cmd_id": "c8", "line": "type #1 \"Jev\"", "frame_seq": 2, "mode": "background", "element": el(1)},
-            {"cmd_id": "c9", "line": "type \"Jev\"", "frame_seq": 2, "mode": "background"},
-        ]),
-    );
-    assert_eq!(r[1]["observed"]["verified"], json!(true), "{r:?}");
-    assert!(
-        r[0]["observed"].get("verified").is_none() && r[2]["observed"].get("verified").is_none(),
-        "{r:?}"
-    );
 
     // The element moved and nothing else is like it: it is found again.
     h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];
@@ -308,6 +288,124 @@ fn element_session(tree: Vec<AxNode>) -> (Client<MemTransport>, Brain, FakeHandl
 fn press(n: u64) -> Value {
     json!({"cmd_id": format!("p{n}"), "line": format!("press #{n}"), "frame_seq": 1, "mode": "background",
            "element": {"table": "t1", "n": n}})
+}
+
+fn field(title: &str, y: i64) -> AxNode {
+    AxNode {
+        role: "field".into(),
+        value: Some(String::new()),
+        ..button(title, [100, y, 200, 30], true)
+    }
+}
+
+/// Type these texts by element title, let the app `react`, press Save, and
+/// return what the press result says of the typed lines (`t0`, `t1`, ...).
+fn typed_then_pressed(tree: Vec<AxNode>, typed: &[(&str, &str)], react: impl FnOnce(&mut Vec<AxNode>)) -> Value {
+    let (mut c, mut brain, h, numbers) = element_session(tree);
+    let n = |title: &str| numbers.iter().find(|(t, _)| t == title).unwrap().1;
+    let cmds: Vec<Value> = typed
+        .iter()
+        .enumerate()
+        .map(|(i, (title, text))| {
+            json!({"cmd_id": format!("t{i}"), "line": format!("type #{} {}", n(title), json!(text)), "frame_seq": 1,
+                   "mode": "background", "element": {"table": "t1", "n": n(title)}})
+        })
+        .collect();
+    let results = if cmds.is_empty() {
+        cmds
+    } else {
+        command(&mut brain, &mut c, json!(cmds))
+    };
+    for r in results {
+        assert_eq!(r["observed"]["via"], json!("ax-insert"), "{r}");
+        assert!(
+            r["observed"].get("typed_shown").is_none(),
+            "only a press reads the fields again: {r}"
+        );
+    }
+    react(&mut h.tree.borrow_mut());
+    let r = command(&mut brain, &mut c, json!([press(n("Save"))]));
+    assert_eq!(r[0]["observed"]["via"], json!("ax-press"), "{r:?}");
+    r[0]["observed"].get("typed_shown").cloned().unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_press_names_the_typed_lines_whose_field_still_shows_exactly_their_text() {
+    let form = || {
+        vec![
+            field("Name", 100),
+            field("City", 200),
+            button("Save", [100, 300, 80, 30], true),
+        ]
+    };
+    let shown = |text: &str, value: &str| {
+        let got = typed_then_pressed(form(), &[("Name", text)], |t| t[0].value = Some(value.into()));
+        got == json!(["t0"])
+    };
+    let long = "x".repeat(200);
+    for (text, value, exact) in [
+        ("Ada", "Ada", true),
+        ("a\nb", "a\r\nb", true), // only line endings may differ
+        ("2", "12", false),       // put after what the field held
+        ("Report", "UntitledReport", false),
+        ("Report", "Report.txt", false),
+        ("5", "15", false), // raised by the app
+        ("Ada", "ADA", false),
+        ("Ada", "Ada ", false),
+        ("Ada", "", false),
+        ("Ada", "\u{2022}\u{2022}\u{2022}", false),
+        (" ", " ", false),     // nobody can see it there
+        (&long, &long, false), // the value may go on where the backend cut it
+        (&long[1..], &long[1..], true),
+    ] {
+        assert_eq!(shown(text, value), exact, "typed {text:?}, the field shows {value:?}");
+    }
+}
+
+#[test]
+fn a_press_names_no_typed_line_whose_field_changed_since() {
+    let form = || {
+        vec![
+            field("City", 100),
+            field("Country", 200),
+            button("Save", [100, 300, 80, 30], true),
+        ]
+    };
+    let both = [("City", "Arlington"), ("Country", "France")];
+    let press_after = |react: fn(&mut Vec<AxNode>)| {
+        typed_then_pressed(form(), &both, |t| {
+            t[0].value = Some("Arlington".into());
+            t[1].value = Some("France".into());
+            react(t);
+        })
+    };
+    assert_eq!(press_after(|_| ()), json!(["t0", "t1"]));
+    // Choosing the country clears the city.
+    assert_eq!(press_after(|t| t[0].value = Some(String::new())), json!(["t1"]));
+    assert_eq!(press_after(|t| t[0].value = None), json!(["t1"]));
+    assert_eq!(press_after(|t| t[0].title = Some("Town".into())), json!(["t1"]));
+    assert_eq!(press_after(|t| t[0].rect[1] = 140), json!(["t1"]));
+    assert_eq!(press_after(|t| t[0].role = "document".into()), json!(["t1"]));
+    assert_eq!(press_after(|t| drop(t.remove(0))), json!(["t1"]));
+    // Typed twice into one field: it holds one of the texts at most.
+    let twice = [("City", "Paris"), ("City", "Arlington"), ("Country", "France")];
+    let got = typed_then_pressed(form(), &twice, |t| {
+        t[0].value = Some("Arlington".into());
+        t[1].value = Some("France".into());
+    });
+    assert_eq!(got, json!(["t1", "t2"]));
+}
+
+#[test]
+fn a_document_proves_no_typed_text_and_a_press_alone_says_nothing_of_any() {
+    let page = AxNode {
+        role: "document".into(),
+        ..field("Page", 100)
+    };
+    let tree = vec![page, button("Save", [100, 300, 80, 30], true)];
+    let got = typed_then_pressed(tree.clone(), &[("Page", "Ada")], |t| t[0].value = Some("Ada".into()));
+    assert_eq!(got, Value::Null);
+    assert_eq!(typed_then_pressed(tree, &[], |_| ()), Value::Null);
 }
 
 #[test]

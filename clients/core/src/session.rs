@@ -164,6 +164,35 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
 const KEEP_TABLES: usize = 8;
 
+/// A backend cuts a field value it puts in a table at this many characters or
+/// later, so a value this long may go on, and proves no typed text.
+pub const WHOLE_VALUE_CHARS: usize = 200;
+
+/// A `type #N` line that ran, and the field it typed into.
+struct TypedInto {
+    cmd_id: String,
+    table: String,
+    field: AxElement,
+    text: String,
+}
+
+impl TypedInto {
+    /// The field is still there, unchanged but for its value, and that whole
+    /// value is the text. Only line endings may differ: more text means it was
+    /// put after what the field held, and other text that the app changed it.
+    fn shown_in(&self, now: &[AxElement]) -> bool {
+        let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+        matches!(self.field.role.as_str(), "field" | "combobox")
+            && !self.text.trim().is_empty()
+            && self.text.chars().count() < WHOLE_VALUE_CHARS
+            && now.iter().any(|e| {
+                identity(e) == identity(&self.field)
+                    && same_frame(e, &self.field)
+                    && e.value.as_deref().is_some_and(|v| lines(v) == lines(&self.text))
+            })
+    }
+}
+
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
 const KEYBOARD_REFUSAL_HINT: &str = "Background keyboard/text input refused. Check that the target window is still open and the intended field is selected.";
@@ -211,6 +240,8 @@ pub struct Client<T: Transport> {
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
     table_serial: u32,
+    /// The last `type #N` lines, of one table: a reply names one.
+    typed: Vec<TypedInto>,
     arbiter: InputArbiter,
     turn: Turn,
     /// Commands not finished yet, the running one first.
@@ -256,6 +287,7 @@ impl<T: Transport> Client<T> {
             tables: VecDeque::new(),
             last_table: None,
             table_serial: 0,
+            typed: Vec::new(),
             arbiter,
             turn: Turn::Idle,
             queue: VecDeque::new(),
@@ -903,16 +935,29 @@ impl<T: Transport> Client<T> {
                 let events = plan::plan(&centre, &m)?;
                 self.post(&c.cmd_id, &events)?
             }
-            other => {
-                let acted = other?;
-                let mut observed = json!({ "via": acted.via });
-                if acted.verified && matches!(action, AxAction::Insert(_)) {
-                    observed["verified"] = true.into();
-                }
-                observed
-            }
+            other => json!({ "via": other? }),
         };
         observed["element"] = read_back;
+        match action {
+            // `now` was read after every line before this one and before the press.
+            AxAction::Press => {
+                let shown = self.typed.iter().filter(|t| t.shown_in(&now));
+                let shown: Vec<&str> = shown.map(|t| t.cmd_id.as_str()).collect();
+                if !shown.is_empty() {
+                    observed["typed_shown"] = shown.into();
+                }
+            }
+            AxAction::Insert(text) => {
+                self.typed.retain(|t| t.table == r.table);
+                self.typed.push(TypedInto {
+                    cmd_id: c.cmd_id.clone(),
+                    table: r.table.clone(),
+                    field: current,
+                    text,
+                });
+            }
+            AxAction::Focus => {}
+        }
         Ok(observed)
     }
 

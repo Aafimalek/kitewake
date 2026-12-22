@@ -257,11 +257,11 @@
           "type": "object",
           "properties": {
             "via": {"type": "string", "description": "How the client did it (x-observed-via)."},
-            "verified": {"type": "boolean", "const": true, "description": "Only on `type #N`, and only when the client read the field back after writing and found the typed text there. The brain takes it for proof that the text landed. A client that does not read back, or could not confirm it, leaves the field out; it never sends false."}
+            "typed_shown": {"type": "array", "items": {"type": "string"}, "description": "Only on `press #N`: the cmd_ids of the `type #N` lines before it whose field, read again right before the press, was the same element in the same place and had exactly the typed text as its whole value (only line endings may differ). The brain takes this for proof that the text was in its field when the button was pressed. A client that cannot tell, or a text that is not there, leaves the id out."}
           }
         }
       },
-      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}, {"cmd_id": "0003", "ok": true, "at": 3.5, "observed": {"via": "ax-value", "verified": true}}]
+      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}, {"cmd_id": "0004", "ok": true, "at": 3.5, "observed": {"via": "ax-press", "typed_shown": ["0002", "0003"]}}]
     },
     "InputNack": {
       "x-events": ["computer.input.nack"], "x-direction": "client-to-brain", "x-swift": "InputNack",

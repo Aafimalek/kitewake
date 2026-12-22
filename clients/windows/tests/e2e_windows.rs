@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, Acted, AxAction, Capture, Frame};
+use freefall_client_core::backend::{Accessibility, AxAction, Capture, Frame};
 use freefall_client_core::privacy::{self, AxNode, CapturePlan, CaptureScope, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{AxElement, BrainEvent, DisplayInfo, Mode};
 use freefall_client_core::safety::{Decision, InputArbiter};
@@ -140,7 +140,7 @@ impl Accessibility for RecordingAx {
         self.trees.borrow_mut().push(t.clone());
         Ok(t)
     }
-    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<Acted, String> {
+    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         self.inner.act(target, element, action)
     }
 }
@@ -288,6 +288,17 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     assert!(c.results.iter().all(|r| r.ok), "{:?}", c.results);
     assert!(via.iter().any(|v| v.contains("ax-value")), "{via:?}");
     assert!(via.iter().any(|v| v.contains("ax-press")), "{via:?}");
+    // The press read the real field again and found the typed text there.
+    let result = |via: &str| {
+        let mut found = c
+            .results
+            .iter()
+            .filter_map(|r| r.observed.as_ref().map(|o| (&r.cmd_id, o)));
+        found.find(|(_, o)| o["via"] == via).unwrap()
+    };
+    let (typed, _) = result("ax-value");
+    let shown = result("ax-press").1["typed_shown"].as_array().cloned();
+    assert_eq!(shown.unwrap_or_default(), [typed.as_str()], "{:?}", c.results);
     let pressed = fx
         .out
         .recv_timeout(Duration::from_secs(5))
@@ -753,10 +764,10 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
         .unwrap();
     let insert = |b: &mut Backends, text: &str| {
         let t = Instant::now();
-        let acted =
+        let via =
             b.ax.act(target, &field, &AxAction::Insert(text.into()))
                 .unwrap_or_else(|e| panic!("insert of {} characters: {e}; {}", text.len(), focused().2));
-        (acted, t.elapsed())
+        (via, t.elapsed())
     };
     let key = |b: &mut Backends, k: &str| {
         let events = [
@@ -777,24 +788,20 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
     wait_for("the click focuses the Name field", |_, sel| sel == Some((0, 0)));
 
     let window = edit::focused();
-    let read_back = Acted {
-        via: "ax-insert",
-        verified: true,
-    };
 
     // Five runs, each into the emptied field, so each writes 1,000 characters.
     let line: String = "0123456789".repeat(100);
     let mut uia = Vec::new();
     for _ in 0..5 {
         edit::set(window, "");
-        let (acted, took) = insert(&mut b, &line);
-        assert_eq!(acted, read_back, "the focused field took the line at its caret");
+        let (via, took) = insert(&mut b, &line);
+        assert_eq!(via, "ax-insert", "the focused field took the line at its caret");
         uia.push(took.as_millis());
     }
     // Three characters: what an insert costs apart from its length. The
     // caret went back after the line, so they follow it.
-    let (acted, short) = insert(&mut b, "XYZ");
-    assert_eq!(acted, read_back);
+    let (via, short) = insert(&mut b, "XYZ");
+    assert_eq!(via, "ax-insert");
     // One run of keys: 999 pauses of TYPE_GAP_MS set its floor at 14,985 ms.
     let keys = Instant::now();
     let typed = [PlannedEvent::Unicode { text: line.clone() }];
@@ -809,8 +816,8 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
         key(&mut b, "right");
     }
     wait_for("the caret moves after five characters", |_, sel| sel == Some((5, 5)));
-    let (acted, comma) = insert(&mut b, ",");
-    assert_eq!(acted, read_back);
+    let (via, comma) = insert(&mut b, ",");
+    assert_eq!(via, "ax-insert");
     eprintln!(
         "typing e2e: 1,000 characters through UI Automation in {uia:?} ms (3 characters in {} ms, 1 in {} ms); \
          as keys in {} ms, {:.1} ms a pause",
@@ -820,10 +827,7 @@ fn drive_inserts_a_long_line_at_the_caret_much_faster_than_typing_it() {
         keys.as_secs_f64() * 1000.0 / 999.0
     );
 
-    assert_eq!(
-        b.ax.act(target, &button, &AxAction::Press).unwrap(),
-        Acted::by("ax-press")
-    );
+    assert_eq!(b.ax.act(target, &button, &AxAction::Press).unwrap(), "ax-press");
     let pressed = fx
         .out
         .recv_timeout(Duration::from_secs(5))

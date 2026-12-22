@@ -22,7 +22,7 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, Acted, AxAction};
+use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -308,7 +308,7 @@ impl Accessibility for WinAx {
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
 
-    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<Acted, String> {
+    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)
             .ok_or("stale_target")?
@@ -343,11 +343,11 @@ impl Accessibility for WinAx {
                     .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
                     .and_then(|p| p.DoDefaultAction()),
                 UiaAct::Focus => live.SetFocus(),
-                UiaAct::Insert(insert) => return write(&live, insert, caret.as_ref()).map(|()| act.acted()),
+                UiaAct::Insert(insert) => return write(&live, insert, caret.as_ref()).map(|()| act.via()),
             }
         }
         .map_err(err("act"))?;
-        Ok(act.acted())
+        Ok(act.via())
     }
 }
 

@@ -5,9 +5,10 @@
 
 use std::ops::Range;
 
-use freefall_client_core::backend::{Acted, AxAction, NO_PRESS_ACTION};
+use freefall_client_core::backend::{AxAction, NO_PRESS_ACTION};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
+use freefall_client_core::session::WHOLE_VALUE_CHARS;
 
 /// UIA_*ControlTypeId values.
 pub mod control {
@@ -102,6 +103,7 @@ pub fn is_dialog(e: &UiaElement) -> bool {
 
 /// Longest field value put in an element table.
 pub const MAX_VALUE_CHARS: usize = 200;
+const _: () = assert!(MAX_VALUE_CHARS >= WHOLE_VALUE_CHARS);
 
 /// Is the value of this element read for the table? Text fields and combo
 /// boxes only, never a password field, never anything under one.
@@ -289,17 +291,6 @@ impl UiaAct {
             UiaAct::Focus => "ax-focus",
             UiaAct::Insert(Insert { caret: Some(_), .. }) => "ax-insert",
             UiaAct::Insert(Insert { caret: None, .. }) => "ax-value",
-        }
-    }
-
-    /// This action once it is done. An insert is done only when the field
-    /// read back with the text in it (`Insert::landed`), so it is verified;
-    /// blank text is not, since nobody can see it there.
-    pub fn acted(&self) -> Acted {
-        let verified = matches!(self, UiaAct::Insert(i) if !normalize(&i.text).trim().is_empty());
-        Acted {
-            via: self.via(),
-            verified,
         }
     }
 }
@@ -815,47 +806,6 @@ mod tests {
         // Ends packed in 16 bits cannot tell a longer value's selection.
         let long = "x".repeat(70_000);
         assert_eq!(utf16_selection(&long, 0..0), None);
-    }
-
-    /// `write` returns only after `landed`, so an insert that got this far
-    /// was read back. Text of only spaces or line breaks proves nothing: a
-    /// field can show them without showing them.
-    #[test]
-    fn only_a_confirmed_insert_of_real_text_is_verified() {
-        let insert = |text: &str, caret| {
-            UiaAct::Insert(Insert {
-                value: text.into(),
-                caret,
-                text: text.into(),
-                before: String::new(),
-            })
-        };
-        assert_eq!(
-            insert("Ada", None).acted(),
-            Acted {
-                via: "ax-value",
-                verified: true
-            }
-        );
-        assert_eq!(
-            insert("Ada", Some(3)).acted(),
-            Acted {
-                via: "ax-insert",
-                verified: true
-            }
-        );
-        for blank in ["", " ", "\n", "\u{A0}\t"] {
-            assert!(!insert(blank, None).acted().verified, "{blank:?}");
-        }
-        for other in [
-            UiaAct::Invoke,
-            UiaAct::Toggle,
-            UiaAct::Select,
-            UiaAct::Expand,
-            UiaAct::Focus,
-        ] {
-            assert!(!other.acted().verified, "{other:?}");
-        }
     }
 
     #[test]

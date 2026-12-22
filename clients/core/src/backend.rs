@@ -61,25 +61,8 @@ pub trait Accessibility {
     /// Windows: UI Automation. Linux: AT-SPI.
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String>;
     /// Act on an element without the pointer (invoke, focus, set value).
-    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<Acted, String>;
-}
-
-/// How an element action was done, reported in `observed`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Acted {
-    /// ax-press, ax-focus, ax-insert or ax-value.
-    pub via: &'static str,
-    /// The typed text was read back from the field after it was written, and
-    /// matched. The brain takes this for proof that the text landed, so a
-    /// backend that only saw no error leaves it false.
-    pub verified: bool,
-}
-
-impl Acted {
-    /// Done, and nothing was read back.
-    pub fn by(via: &'static str) -> Acted {
-        Acted { via, verified: false }
-    }
+    /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
+    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
 }
 
 /// What `open` started, reported in `observed` (`open`, `opened_app`) so the

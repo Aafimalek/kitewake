@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, Acted, AxAction, Backends, Capture, Frame, Input, NO_PRESS_ACTION, Opened};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, NO_PRESS_ACTION, Opened};
 use crate::frames::LumaGrid;
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -89,8 +89,6 @@ pub struct FakeAccessibility {
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
     /// Titles of elements with no action to press them with.
     pub no_press: Rc<RefCell<Vec<String>>>,
-    /// The backend reads typed text back from the field, as the Windows one does.
-    pub reads_back: Rc<RefCell<bool>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -101,19 +99,16 @@ impl Accessibility for FakeAccessibility {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
     }
-    fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<Acted, String> {
+    fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
         if *action == AxAction::Press && self.no_press.borrow().contains(&name) {
             return Err(NO_PRESS_ACTION.into());
         }
         self.acted.borrow_mut().push((name, action.clone()));
         Ok(match action {
-            AxAction::Press => Acted::by("ax-press"),
-            AxAction::Focus => Acted::by("ax-focus"),
-            AxAction::Insert(_) => Acted {
-                via: "ax-insert",
-                verified: *self.reads_back.borrow(),
-            },
+            AxAction::Press => "ax-press",
+            AxAction::Focus => "ax-focus",
+            AxAction::Insert(_) => "ax-insert",
         })
     }
 }
@@ -222,8 +217,6 @@ pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
     pub luma: Rc<RefCell<Option<LumaGrid>>>,
     pub no_press: Rc<RefCell<Vec<String>>>,
-    /// The backend reads typed text back from the field, as the Windows one does.
-    pub reads_back: Rc<RefCell<bool>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -260,7 +253,6 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         grabs: capture.grabs.clone(),
         luma: capture.luma.clone(),
         no_press: ax.no_press.clone(),
-        reads_back: ax.reads_back.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
