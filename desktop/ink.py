@@ -17,6 +17,7 @@ from companion import EVENT_TAG, injected
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRegion, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
+from widgets import painted
 
 WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN, VK_ESCAPE = 13, 0x100, 0x104, 0x1B
 INTRO = 0.22  # seconds a drawing takes to appear
@@ -230,8 +231,9 @@ class Ink(QWidget):
         self.update()
         return True
 
+    @painted
     def paintEvent(self, event):
-        if not self.region:
+        if not self.region:  # nothing drawn yet
             return
         now = time.monotonic()
         with QPainter(self) as painter:

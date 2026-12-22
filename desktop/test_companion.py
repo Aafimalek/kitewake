@@ -383,10 +383,58 @@ def ink(app):
     ink.clear()
 
 
-def test_ink_shown_before_its_first_drawing_paints_nothing(ink):
-    # It used to raise with its QPainter open; freeing that traceback after the window went crashed the process.
+def test_ink_shown_before_its_first_drawing_paints_nothing(ink, paint_errors):
+    # It used to raise, and freeing that exception later crashed the process. Now a raise would be logged.
     ink.show()
-    assert ink.grab().toImage().pixelColor(10, 10).alpha() == 0
+    assert ink.grab().toImage().pixelColor(10, 10).alpha() == 0 and paint_errors == []
+
+
+BROKEN_PAINT = """
+import gc, logging, sys
+from PySide6.QtCore import QEvent
+from PySide6.QtWidgets import QApplication
+
+app = QApplication(sys.argv[:1])
+import companion, ink
+
+logged, raised = [], []
+handler = logging.Handler()
+handler.emit = lambda record: logged.append(record.getMessage().split()[1])
+logging.getLogger("kitewake").addHandler(handler)
+kite, bubble, pill, drawings = companion.Kite(), companion.Bubble(), companion.Pill(lambda: None), ink.Ink()
+kite.trail = bubble.full = pill.rect = drawings.paint = None  # each window's paint code fails
+drawings.draw((0, 0, 200, 200, 200, 200), "box", dict(x=10, y=10, w=40, h=40, keep=True))
+for w in (kite, bubble, pill, drawings):
+    try:
+        w.show()
+        w.grab()
+        app.processEvents()
+    except Exception as e:
+        raised.append(type(w).__name__)
+    w.hide()
+    w.deleteLater()
+del kite, bubble, pill, drawings, w
+app.sendPostedEvents(None, QEvent.DeferredDelete)
+gc.collect()  # where an escaped paint error crashed the process
+print(*sorted(set(logged)))  # the windows whose failure was logged
+print(*raised)  # and those whose failure escaped into Qt
+"""
+
+
+def test_a_window_whose_paint_fails_logs_it_and_never_raises_into_qt():
+    # In a process of its own, since an error that escapes a paintEvent can crash the one it happens in.
+    import os
+    import subprocess
+
+    done = subprocess.run(
+        [sys.executable, "-c", BROKEN_PAINT],
+        cwd=os.path.dirname(__file__),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.splitlines() == ["Bubble Ink Kite Pill", ""], done.stdout + done.stderr[-2000:]
 
 
 def test_stationary_ink_waits_for_the_earliest_fade(ink, monkeypatch):

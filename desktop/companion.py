@@ -27,7 +27,7 @@ from PySide6.QtGui import (
     QStaticText,
 )
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QWidget
-from widgets import kite
+from widgets import kite, painted
 
 EVENT_TAG = 0x05C7_D1FE  # dwExtraInfo of the worker's own SendInput records (clients/core/src/safety.rs)
 CANOPY, HOLD, CUTAWAY, LANDED = "#eb481e", "#d49a00", "#d0342c", "#13b569"
@@ -180,6 +180,7 @@ class Kite(QWidget):
             self.moved()
         return super().nativeEvent(kind, message)  # unhandled, so Windows frees the raw input
 
+    @painted
     def paintEvent(self, event):
         with QPainter(self) as painter:
             painter.setRenderHint(QPainter.Antialiasing)
@@ -248,6 +249,7 @@ class Bubble(QWidget):
         self.chars, self.grow, self.opacity, self.left = chars, grow, opacity, left
         self.update()
 
+    @painted
     def paintEvent(self, event):
         shown = self.full[: self.chars]
         box = QRectF(self.GLOW, self.GLOW, *self.box_size(shown).toTuple())
@@ -319,13 +321,13 @@ class Pill(QWidget):
         self.stop.setVisible(stoppable)
         self.adjustSize()
 
+    @painted
     def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(32, 35, 48, 235))
-        painter.drawRoundedRect(self.rect(), self.height() / 2, self.height() / 2)
-        painter.end()
+        with QPainter(self) as painter:
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(32, 35, 48, 235))
+            painter.drawRoundedRect(self.rect(), self.height() / 2, self.height() / 2)
 
 
 class Companion:

@@ -2,8 +2,11 @@
 
 import contextlib
 import ctypes
+import functools
+import logging
 import os
 import threading
+import traceback
 from pathlib import Path
 
 import win32api
@@ -113,6 +116,21 @@ def kite(size):
     facet("#ff9e49", (16, 21), (20, 17), (26, 26))
     p.end()
     return pix
+
+
+def painted(paint_event):
+    """A paintEvent that never raises into Qt. An exception that escaped one crashed Kitewake later, when the garbage
+    collector freed it, whether or not a QPainter was still open. The error goes to the log as text instead, so no
+    handler keeps its traceback alive either."""
+
+    @functools.wraps(paint_event)
+    def guarded(self, event):
+        try:
+            paint_event(self, event)
+        except Exception:
+            logging.getLogger("kitewake").error("Painting %s failed\n%s", type(self).__name__, traceback.format_exc())
+
+    return guarded
 
 
 def icon():
