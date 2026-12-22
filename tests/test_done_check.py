@@ -72,8 +72,8 @@ class Planner(FakeProvider):
             yield chunk
 
 
-def run_task(monkeypatch, script, check, second_s, **config):
-    """Run one Background task to its end; each click changes the screen."""
+def run_task(monkeypatch, script, check, second_s, still=False, **config):
+    """Run one Background task to its end; each action changes the screen, unless it is `still`."""
     planner = planner_for(monkeypatch, Planner(script, second_s))
     monkeypatch.setattr(done_check, "for_planner", lambda *_: check)
     seen = SimpleNamespace(planner=planner, lines=[], result=None)
@@ -99,7 +99,7 @@ def run_task(monkeypatch, script, check, second_s, **config):
                         cmd = data["cmds"][0]
                         seen.lines.append(cmd["line"])
                         await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
-                        if not cmd["line"].startswith("done"):  # the click changes the screen
+                        if not still and not cmd["line"].startswith("done"):
                             await asyncio.sleep(0.03)
                             await ws.send(frame(seq, ("gray", "navy", "olive", "teal")[seq % 4]))
                             seq += 1
@@ -173,6 +173,36 @@ def test_on_the_last_turn_a_done_judged_before_a_late_dialog_is_unverified(monke
     assert seen.result.status == "unverified"
 
 
+@pytest.mark.parametrize("line", ["wait 10", "move 4 6", "release shift", 'type "x"', "click 4 6"])
+def test_a_done_after_any_line_that_can_change_the_screen_gets_a_look(monkeypatch, line):
+    """wait, move and release are not in MUTATING, and their done was once taken without a look."""
+    check = Check(False)
+    seen = run_task(monkeypatch, [f'{line}\ndone "blind"\n', 'done "looked"\n'], check, 0.1)
+    assert seen.result.summary == "looked" and len(check.asked) == 1
+
+
+@pytest.mark.parametrize("line", ['say "Saved."', 'note "saved"', "inspect 0 0 40 40"])
+def test_a_done_after_lines_that_change_nothing_was_written_looking_at_the_result(monkeypatch, line):
+    check = Check()
+    seen = run_task(monkeypatch, [f'{line}\ndone "saved"\n'], check, 0.0)
+    assert seen.result.status == "done" and len(seen.planner.calls) == 1 and check.asked == []
+
+
+def test_a_done_after_a_skipped_third_copy_of_the_same_actions_does_not_count(monkeypatch):
+    """The repeat guard skips the actions, so nothing of that reply ran, and its done was taken without a look."""
+    script = ['type "x"\ndone "blind"\n'] * 3
+    seen = run_task(monkeypatch, script, Check(False, False, False), 0.05, still=True, app_response_timeout_s=0.05)
+    assert len(seen.planner.calls) == 3 and seen.result.status == "stuck"
+
+
+@pytest.mark.parametrize("done", ['finish "saved"', 'Done "saved"', "- done saved"])
+def test_every_spelling_of_done_is_taken_back(monkeypatch, done):
+    check = Check(False)
+    seen = run_task(monkeypatch, [f"click 4 6\n{done}\n", 'done "looked"\n'], check, 0.1)
+    assert "saved" not in check.asked[0][0]
+    assert "saved" not in context(seen.planner, 1) and "click 4 6 (ok)" in context(seen.planner, 1)
+
+
 def test_the_planner_decides_when_it_replies_before_the_check(monkeypatch):
     """A slow check never makes the task slower than the planner's own look at the result."""
     check = Check(True, during=lambda look: asyncio.sleep(60))
@@ -226,6 +256,17 @@ def test_a_screen_that_changes_during_the_check_is_looked_at_again(monkeypatch):
     assert len(seen.planner.calls) > 1 and len(seen.lines) > 2  # the yes was on the screen before the dialog
 
 
+def test_a_yes_on_a_screen_that_keeps_changing_does_not_count(monkeypatch):
+    """The second look is the last one, and its screen is gone too by the time it answers."""
+
+    async def another_window(look):
+        await check.brain.executor.s.receive(frame(29 + look, ("red", "blue")[look - 1]))
+
+    check = Check(True, True, during=another_window)
+    seen = run_task(monkeypatch, [ACT_AND_DONE], check, SLOW, max_turns=1)
+    assert len(check.asked) == 2 and seen.result.status == "unverified"
+
+
 def test_a_frame_the_ring_dropped_counts_as_a_change():
     """A check slower than the ring (8 frames, about 3 s) once missed a dialog that opened meanwhile."""
     still = [SimpleNamespace(seq=n, changed=False) for n in range(10, 18)]
@@ -259,6 +300,19 @@ def test_a_takeover_during_the_check_voids_the_claim(monkeypatch):
     check = Check(True, during=take_over)
     seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "saved"\n', 'done "checked"\n'], check, 0.5)
     assert seen.result.summary == "checked"  # planned again on the user's screen
+
+
+@pytest.mark.parametrize("how", ["pause", "update"])
+def test_the_user_ends_the_check_of_the_last_turn_at_once(monkeypatch, how):
+    """No planner turn runs beside it there, so nothing else would have ended it before its timeout."""
+
+    async def user_acts(look):
+        assert check.brain.pause() if how == "pause" else check.brain.steer("and close it")
+        await asyncio.sleep(60)
+
+    check = Check(during=user_acts)
+    seen = run_task(monkeypatch, [ACT_AND_DONE], check, SLOW, max_turns=1)  # ends within run_task's 4 s
+    assert check.cancelled and seen.result.status != "done"
 
 
 def test_a_pause_during_the_check_cancels_both_looks_until_resume(monkeypatch):
@@ -366,6 +420,12 @@ def test_the_prompt_asks_for_such_a_done_only_when_it_is_checked(platform):
         ('say "no: No changes applied is still shown"\n', False),
         ('done "Saved."\n', False),
         ('done "yes: Saved"\nsay "no: an error"\n', False),
+        ('done "yes: Saved" "no"\n', False),
+        ('done "yes: Saved" but the dialog is open"\n', False),
+        # Seen from gpt-6-luna on a screen where the button did nothing:
+        ('done "yes: E9 is selected, but Choose seat has not visibly taken effect"\n', False),
+        ('done "yes: the form is filled; no confirmation yet"\n', False),
+        ('done "yes: Seat E9 chosen is shown"\n', True),
         ("", False),
     ],
 )

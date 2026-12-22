@@ -224,6 +224,10 @@ class BrainConfig:
 # The done check (Brain._result_shown): how long its model may take, how much
 # of the frame must change for a second look, and how many frames back it looks.
 DONE_CHECK_TIMEOUT_S = 8.0
+# Lines that leave the app as the planner saw it: what Guide lets through, but
+# not `wait` (the screen moves on meanwhile). A done after any other line is a
+# claim, so a verb added later is one until it is listed.
+CHANGES_NOTHING = GUIDE_VERBS - {"wait"}
 DONE_CHECK_MIN_AREA = 0.001
 DONE_CHECK_FRAMES = 64
 
@@ -571,6 +575,8 @@ class Brain:
         self._first: FirstAnswer | None = None  # who decides the claim this turn looks at
         self._checked_run = False  # the run began with a done check: a done written with actions is a claim
         self._turn_frame: Frame | None = None  # what this turn's planner looks at
+        self._turn_began = 0  # len(confirmed) when this turn began
+        self._done_at: int | None = None  # where this turn's done is in confirmed
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
@@ -1696,6 +1702,8 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
+        if cmd.verb == "done":
+            self._done_at = len(self.confirmed)
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
@@ -1920,6 +1928,7 @@ class Brain:
         frame = frames[-1]
         self.draw_budget.new_turn()
         first, self._turn_frame = self._first, frame
+        self._turn_began, self._done_at = len(self.confirmed), None
         # Beside a check the planner gets the prompt it would get without one.
         invite = self.done_check is not None and first is None
         # The element table read for this frame (the client sends it just
@@ -2496,10 +2505,10 @@ class Brain:
 
     @property
     def _claimed_done(self) -> bool:
-        """This turn's done was written before its actions ran. In a run that
-        began with a check it never counts on its own, also when the check has
-        failed since."""
-        return self._checked_run and self._turn_mutated
+        """This turn's done was written before other lines of its reply ran (or
+        were refused or skipped). In a run that began with a check it never
+        counts on its own, also when the check has failed since."""
+        return self._checked_run and not self._turn_verbs <= CHANGES_NOTHING
 
     @property
     def _user_changes(self) -> tuple[int, int]:
@@ -2508,29 +2517,38 @@ class Brain:
 
     def _lines_run(self) -> str:
         """This turn's lines and how each went, without its done: the claim is no evidence for itself."""
-        ran = self.confirmed[-self._turn_commands :] if self._turn_commands else []
-        return "; ".join(one_line(line) for line in ran if not line.startswith("done ")) or "none"
+        lines = enumerate(self.confirmed[self._turn_began :], self._turn_began)
+        return "; ".join(one_line(line) for i, line in lines if i != self._done_at) or "none"
 
     def _take_back_done(self) -> None:
         """A done that did not count leaves the planner's history, so its next
         turn reads as if it had not been written."""
         self._done_summary = None
-        if self.confirmed and self.confirmed[-1].startswith("done "):
-            self.confirmed.pop()
+        if self._done_at is not None:
+            del self.confirmed[self._done_at]
+            self._done_at = None
 
     async def _claim_shown(self, claim: Claim, turn: asyncio.Task, first: FirstAnswer) -> bool:
         """The done check confirms the claim before the planner, which looks
         at the same screen in `turn`, has written a line. False as soon as the
         planner did or its turn ended, or the user took over or updated the
         task: then the planner's turn decides, as without a check."""
-        self._updated.clear()
-        check = asyncio.create_task(self._result_shown(claim.ran))
-        others = [asyncio.ensure_future(e.wait()) for e in (first.taken, self._updated, self.interrupted)]
+        taken = asyncio.ensure_future(first.taken.wait())
         try:
-            await asyncio.wait((check, turn, *others), return_when=asyncio.FIRST_COMPLETED)
-            if not check.done() or not check.result() or self._stopping() or claim.at != self._user_changes:
-                return False
-            return first.take("check")
+            shown = await self._look(claim.ran, turn, taken)
+            return shown and claim.at == self._user_changes and first.take("check")
+        finally:
+            taken.cancel()
+
+    async def _look(self, ran: str, *until: asyncio.Future) -> bool:
+        """_result_shown, ended at once when the user takes over or updates
+        the task, or when one of `until` is done."""
+        self._updated.clear()
+        check = asyncio.create_task(self._result_shown(ran))
+        others = [asyncio.ensure_future(e.wait()) for e in (self._updated, self.interrupted)]
+        try:
+            await asyncio.wait((check, *until, *others), return_when=asyncio.FIRST_COMPLETED)
+            return check.done() and check.result() and not self._stopping()
         finally:
             for task in (check, *others):
                 task.cancel()
@@ -2538,10 +2556,10 @@ class Brain:
 
     async def _result_shown(self, ran: str) -> bool:
         """The done check sees the task's result on the screen after the lines
-        in `ran`. A screen that changed while the model looked (a dialog
-        that opens late, a page that loads) is looked at once more: the
-        verdict was on the older one."""
-        for last in (False, True):
+        in `ran`. A verdict counts only for a screen that is still there: one
+        that changed while the model looked (a dialog that opens late, a page
+        that loads) is looked at once more, then left to the planner."""
+        for _ in range(2):
             frame = self.ring.newest()
             if frame is None or self._stopping() or self._frames_held_now() or self._app_check():
                 return False  # a stop, a takeover, an update or a hold: no frame goes to a model
@@ -2556,7 +2574,7 @@ class Brain:
                 self.done_check = None
                 return False
             self._log("done_check", ok=shown, frame_seq=frame.seq)
-            if last or not self._changed_since(frame):
+            if not self._changed_since(frame):
                 return shown
         return False
 
@@ -2581,7 +2599,7 @@ class Brain:
             self.print(f"done not judged: the app is holding screen frames ({why})")
             self._verify_held = why
             return None
-        if self._claimed_done and not (self.done_check and await self._result_shown(self._lines_run())):
+        if self._claimed_done and not (self.done_check and await self._look(self._lines_run())):
             self.print("done not confirmed: nothing saw the result on screen")  # the last turn: no look is left
             return 0.0
         frame = self.ring.newest()
