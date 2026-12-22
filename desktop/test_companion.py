@@ -65,6 +65,23 @@ def until(c, seconds):
     c.tick()
 
 
+def run(c, seconds=60.0, frame=lambda: None):
+    """Let the companion's own timer drive it, as the event loop does: wake when it asks, for `seconds` or until it
+    stops. Unlike settle(), nothing ticks a kite that has stopped its timer. frame() runs after each wake."""
+    end = c.time.t + seconds
+    while c.timer.isActive() and c.time.t < end:
+        c.time.t = min(c.time.t + c.timer.interval() / 1000, end)
+        c.timer.timeout.emit()
+        frame()
+
+
+def finish(c, result):
+    """End the task as Panel.complete does: one that did not finish clears its drawings first."""
+    if result != "Done":
+        c.forget()
+    c.end(result)
+
+
 def test_the_pill_names_what_the_brain_says():
     assert [State.from_label(w) for w in ("Listening", "Thinking", "Working", "Waiting for you", "Paused")] == [
         State.LISTENING,
@@ -225,6 +242,48 @@ def test_a_resting_kite_wakes_to_clear_done_and_still_follows_the_pointer(kite):
     kite.time.t += HOLD_AFTER
     kite.timer.timeout.emit()  # the timer's wake
     assert kite.state == State.IDLE and not kite.pill.isVisible() and not kite.kite.isVisible()
+
+
+def assert_at_rest(kite, follow):
+    """Follow on: resting beside the pointer, which wakes it. Off: hidden, no frames, the mouse not watched."""
+    assert not kite.timer.isActive() and not kite.bubble.isVisible() and not kite.pill.isVisible()
+    if follow:
+        assert kite.kite.isVisible() and kite.tip == QPointF(kite.pointer[0] + REST)
+        assert kite.watching and kite.watched[-1] == int(kite.kite.winId())
+    else:
+        assert not kite.kite.isVisible() and not kite.watching and kite.watched[-1:] in ([], [None])
+        kite.pointer[0] = QPoint(250, 250)
+        kite.pointer_moved()
+        assert not kite.kite.isVisible() and not kite.timer.isActive()
+
+
+GUIDE_PLACES = [(QPoint(100, 100), "Open the File menu"), (QPoint(900, 150), ""), (QPoint(150, 600), "Click Save")]
+
+
+@pytest.mark.parametrize("follow", [False, True], ids=["follow-off", "follow-on"])
+@pytest.mark.parametrize("ending", ["Done", "Failed", "Stopped"])
+@pytest.mark.parametrize(
+    "work, lead",
+    [("guide", 0.0), ("guide", 1.2), ("guide", 3.0), ("guide", 5.0)]  # Guide: three places, then the end
+    + [("drive", 0.0), ("drive", 0.3), ("drive", 1.0), ("drive", 2.0)],  # Drive: one far action, then the end
+)
+def test_once_a_task_ends_the_kite_hides_or_rests_beside_the_pointer(kite, follow, ending, work, lead):
+    # Each `lead` ends the task at a different point of the flights; some used to leave a follow-off kite on screen.
+    kite.configure(True, follow, "Normal")
+    kite.begin(State.WORKING, stoppable=work == "guide")
+    run(kite)
+    if work == "guide":
+        for point, label in GUIDE_PLACES:
+            kite.visit(point, label)
+    else:
+        kite.fly(QPoint(1900, 1050))  # 1.4 s there, 1.6 s on it and 1.4 s back: longer than Done stays
+    run(kite, lead)
+    finish(kite, ending)
+    run(kite)
+    assert_at_rest(kite, follow)
+    kite.begin(State.THINKING, stoppable=True)  # the next task finds it upright beside the pointer
+    assert kite.kite.isVisible() and kite.tip == QPointF(kite.pointer[0] + REST) and kite.flight is None
+    assert (kite.kite.angle, kite.kite.scale) == (0, 1)
 
 
 def test_with_less_motion_the_kite_jumps_and_the_label_shows_whole(kite, full_motion):
@@ -930,6 +989,7 @@ def test_the_kite_visits_guide_drawings_and_points_with_their_labels(app, task_p
 
 def test_a_label_shows_markup_as_written(kite):
     kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=True)  # Guide points come only while a task runs
     kite.visit(QPoint(700, 300), "<b>Save</b>")
     until(kite, kite.flight.seconds + 1)
     assert kite.bubble.text.text() == "<b>Save</b>" and kite.bubble.text.textFormat() == Qt.PlainText

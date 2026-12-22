@@ -441,18 +441,22 @@ class Companion:
 
     @property
     def showing(self):
-        return self.enabled and (self.task or self.follow or self.state != State.IDLE or self.flight is not None)
+        """Whether the kite belongs on screen: while a task runs, while its result stays on the pill, and whenever it
+        follows the pointer. Every frame asks, so a flight or a Guide visit never outlasts it."""
+        return self.enabled and (self.task or self.follow or self.state != State.IDLE)
 
     def refresh(self):
         if self.showing:
             self.tick()
-        else:
+        else:  # hidden, and as a new kite: upright, going nowhere, deaf to the mouse
             self.timer.stop()
             self.watch(False)
             self.flight = None
             self.visits.clear()
             self.label, self.said_at = "", None
             self.hold_until = 0.0
+            self.away = False
+            self.angle, self.scale = 0.0, 1.0
             self.trail = []
             self.velocity = QPointF()
             self.last = None
@@ -476,8 +480,10 @@ class Companion:
         if self.reset_at is not None and now >= self.reset_at:
             self.reset_at = None
             self.state, self.text = State.IDLE, ""
-            if not self.showing:
-                return self.refresh()
+        if not self.showing:
+            return self.refresh()
+        if not self.kite.isVisible():  # appearing: beside the pointer, not where it was last hidden
+            self.tip = QPointF(self.cursor() + REST)
         moving = self.advance(now, dt)
         talking, word_at = self.speak(now)
         self.kite.place(self.tip, self.trail, self.angle, self.scale)
