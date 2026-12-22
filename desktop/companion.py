@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QRadialGradient,
     QStaticText,
 )
@@ -40,6 +41,8 @@ class State(Enum):
     WORKING = "Working"
     WAITING = "Waiting for you"
     PAUSED = "Paused"
+    TAKEN_OVER = "Paused: you have control"  # the user took over; the task waits for Resume (never a label)
+    RESUMING = "Resuming"
     ERROR = "Error"
     DONE = "Done"
 
@@ -50,7 +53,8 @@ class State(Enum):
 
     @property
     def dot(self):
-        return {State.WAITING: HOLD, State.PAUSED: HOLD, State.ERROR: CUTAWAY, State.DONE: LANDED}.get(self, CANOPY)
+        held = (State.WAITING, State.PAUSED, State.TAKEN_OVER)
+        return HOLD if self in held else {State.ERROR: CUTAWAY, State.DONE: LANDED}.get(self, CANOPY)
 
 
 SPEEDS = {"Slow": 0.65, "Normal": 1.0, "Fast": 1.6}  # Settings > Companion, the Mac's Theme.Buddy.Speed
@@ -163,6 +167,14 @@ class Kite(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.resize(self.SIZE, self.SIZE)
         self.picture = kite(56)
+        self.paused = False  # amber while the user has control of a paused task
+        self.amber = QPixmap(self.picture)
+        tint = QPainter(self.amber)
+        tint.setCompositionMode(QPainter.CompositionMode_SourceAtop)  # only over the kite
+        amber = QColor(HOLD)
+        amber.setAlphaF(0.75)  # its facets still show through
+        tint.fillRect(self.amber.rect(), amber)
+        tint.end()
         self.moved = moved
         self.tip = QPointF()
         self.trail = []
@@ -175,6 +187,11 @@ class Kite(QWidget):
         self.move(round(tip.x()) - self.SIZE // 2, round(tip.y()) - self.SIZE // 2)
         self.update()
 
+    def set_paused(self, paused):
+        if paused != self.paused:
+            self.paused = paused
+            self.update()
+
     def nativeEvent(self, kind, message):
         if wintypes.MSG.from_address(int(message)).message == WM_INPUT:
             self.moved()
@@ -186,9 +203,10 @@ class Kite(QWidget):
             painter.setRenderHint(QPainter.Antialiasing)
             origin = self.tip - QPointF(self.SIZE / 2, self.SIZE / 2)
             painter.setPen(Qt.NoPen)
+            hue = HOLD if self.paused else CANOPY
             for i, dot in enumerate(self.trail):
                 share = (i + 1) / (len(self.trail) + 1)
-                color = QColor(CANOPY)
+                color = QColor(hue)
                 color.setAlphaF(0.45 * share)
                 painter.setBrush(color)
                 painter.drawEllipse(dot - origin, 2 + 3 * share, 2 + 3 * share)
@@ -198,14 +216,14 @@ class Kite(QWidget):
                 painter.rotate(self.angle)
                 painter.scale(self.scale, self.scale)
             if self.scale > 1:  # in flight: a glow that swells as the kite does
-                glow = QColor(CANOPY)
+                glow = QColor(hue)
                 glow.setAlphaF(min(1.0, (self.scale - 1) / 0.3) * 0.35)
                 halo = QRadialGradient(QPointF(14, 14), 30)
                 halo.setColorAt(0, glow)
                 halo.setColorAt(1, Qt.transparent)
                 painter.setBrush(halo)
                 painter.drawEllipse(QPointF(14, 14), 30, 30)
-            painter.drawPixmap(QRect(0, 0, 28, 28), self.picture)
+            painter.drawPixmap(QRect(0, 0, 28, 28), self.amber if self.paused else self.picture)
 
 
 class Bubble(QWidget):
@@ -279,8 +297,8 @@ class Bubble(QWidget):
             painter.drawStaticText(box.topLeft() + QPointF(self.PAD.width(), self.PAD.height()), self.text)
 
 
-class StopButton(QPushButton):
-    """Stop on the pill. A press the worker posted (its Drive pointer) is never the user's."""
+class UserButton(QPushButton):
+    """Stop or Resume on the pill. A press the worker posted (its Drive pointer) is never the user's."""
 
     def mousePressEvent(self, event):
         if injected():
@@ -290,9 +308,9 @@ class StopButton(QPushButton):
 
 
 class Pill(QWidget):
-    """What Kitewake is doing, next to the kite, with Stop while a task runs."""
+    """What Kitewake is doing, next to the kite, with Stop while a task runs and Resume while it is paused."""
 
-    def __init__(self, on_stop):
+    def __init__(self, on_stop, on_resume):
         flags = Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
         super().__init__(None, flags)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
@@ -304,20 +322,24 @@ class Pill(QWidget):
         self.dot = QLabel("●")
         self.text = QLabel("")
         self.text.setTextFormat(Qt.PlainText)  # it can show an element's name, which the app chose
-        self.stop = StopButton("Stop")
-        self.stop.setObjectName("run")
-        self.stop.setCursor(Qt.PointingHandCursor)
-        self.stop.clicked.connect(on_stop)
-        for w in (self.dot, self.text, self.stop):
+        self.resume = UserButton("Resume")
+        self.stop = UserButton("Stop")
+        for button, act in ((self.resume, on_resume), (self.stop, on_stop)):
+            button.setObjectName("run")
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(act)
+        self.resume.hide()
+        for w in (self.dot, self.text, self.resume, self.stop):
             layout.addWidget(w)
         self.setStyleSheet(
             "QWidget#pill {background:transparent} QLabel {color:white; font-size:12px; font-weight:600}"
             " QPushButton#run {padding:2px 9px; border-radius:9px; font-size:12px}"
         )
 
-    def show_state(self, state, text, stoppable):
+    def show_state(self, state, text, stoppable, resumable=False):
         self.dot.setStyleSheet(f"color:{state.dot}")
         self.text.setText(text)
+        self.resume.setVisible(resumable)
         self.stop.setVisible(stoppable)
         self.adjustSize()
 
@@ -336,13 +358,15 @@ class Companion:
 
     follow: rest next to the pointer when no task runs. speed: a SPEEDS name. While a task runs the kite
     rests next to the pointer between flights. stoppable: the task's Stop is offered on the pill; Drive
-    offers "Esc twice to stop" instead, because the agent's own pointer could land on the pill.
+    offers "Esc twice to stop" instead, because the agent's own pointer could land on the pill. A task the
+    user took over offers Resume and Stop in every mode: the agent does not move the pointer then, and the amber kite
+    stays where it is so Resume can be clicked.
     """
 
-    def __init__(self, on_stop, cursor=QCursor.pos, clock=time.monotonic):
+    def __init__(self, on_stop, on_resume=lambda: None, cursor=QCursor.pos, clock=time.monotonic):
         self.kite = Kite(self.pointer_moved)
         self.bubble = Bubble()
-        self.pill = Pill(on_stop)
+        self.pill = Pill(on_stop, on_resume)
         self.cursor, self.clock = cursor, clock
         self.enabled = True  # Settings: Show the companion
         self.follow = True
@@ -389,14 +413,22 @@ class Companion:
         self.reset_at = self.clock() + HOLD_AFTER if state != State.IDLE else None
         self.refresh()  # again, now that there is a time to clear the pill at
 
-    def set_label(self, label):
-        self.set_state(State.from_label(label))
+    def set_label(self, label, paused=False):
+        """paused: the user took over and the task waits for Resume. A stop's "Paused" is not that."""
+        self.set_state(State.TAKEN_OVER if paused else State.from_label(label))
 
     def set_state(self, state, text=None):
         self.state, self.text = state, text if text is not None else state.value
         self.reset_at = None
-        self.pill.show_state(state, self.text, self.task and self.stoppable)
+        yours = self.task and state == State.TAKEN_OVER
+        self.pill.show_state(state, self.text, self.task and (self.stoppable or yours), yours)
+        self.kite.set_paused(yours)
         self.refresh()
+
+    @property
+    def still(self):
+        """Paused for the user: the kite starts no flight and leaves the pointer be, so Resume stays put."""
+        return self.state == State.TAKEN_OVER
 
     def fly(self, point):
         """An action's target: fly the kite's tip there now, ahead of any Guide places waiting, then stay a moment."""
@@ -518,8 +550,9 @@ class Companion:
             self.wake_in(FRAME)
             return None
         deadlines = [t for t in (self.reset_at, self.hold_until, word_at) if t is not None and t > now]
-        # Resting beside the pointer, a mouse move wakes it; staying on a target, nothing the pointer does matters.
-        if not self.watch(now >= self.hold_until) and now >= self.hold_until:
+        # Resting beside the pointer, a mouse move wakes it; on a target or paused, the pointer does not matter.
+        beside = now >= self.hold_until and not self.still
+        if not self.watch(beside) and beside:
             deadlines.append(now + 0.1)  # no word from Windows on mouse moves: look for the pointer ten times a second
         if deadlines:
             self.wake_in(max(FRAME, math.ceil((min(deadlines) - now) * 1000)))
@@ -542,7 +575,7 @@ class Companion:
 
     def advance(self, now, dt):
         """Move the kite one frame. True while it moves."""
-        if self.flight is None and now >= self.hold_until:
+        if self.flight is None and now >= self.hold_until and not self.still:
             if self.said_at is not None:  # its label has had its time
                 self.label, self.said_at = "", None
             if self.visits:
@@ -561,7 +594,7 @@ class Companion:
                 self.trail = (self.trail + [QPointF(self.tip)])[-TRAIL:]
             return True
         self.trail = self.trail[1:]
-        if now < self.hold_until:
+        if now < self.hold_until or self.still:
             return bool(self.trail)
         return self.follow_pointer(dt) or bool(self.trail)
 

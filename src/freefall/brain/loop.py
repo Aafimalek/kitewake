@@ -15,6 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from enum import Enum
 from typing import Callable, TextIO, Protocol
 
 from ..console import pad, truncate
@@ -213,6 +214,26 @@ class BrainConfig:
     # the system, reach another app or copy the whole screen. Refused here
     # like Background's, with the rest of that turn.
     private_drive: bool = False
+    # After the user resumes a run they took over (Brain.resume), the wait
+    # before it plans again, so the hand that pressed Resume can leave the
+    # mouse without taking over at once.
+    resume_grace_s: float = 0.0
+
+
+class RunState(Enum):
+    """Where a planner run is. A takeover pauses it (Brain.pause) instead of ending it."""
+
+    IDLE = "idle"  # no planner run: before or after run(), a routine replay, direct lines
+    RUNNING = "running"
+    PAUSED = "paused"  # the user took over: nothing is planned or sent until resume()
+    RESUMED = "resumed"  # handed back: the next turn starts after the grace, on a fresh frame
+
+
+# What the planner hears on the first turn after a takeover (Brain.resume).
+TOOK_OVER = (
+    "The user took control of the computer and has now handed it back. Your lines that had not run when "
+    "they took over never ran, and the screen may have changed: look at this screenshot before acting."
+)
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -360,6 +381,11 @@ class CommandSink(Protocol):
     def release_all(self) -> list[OSEvent]: ...
 
 
+async def _no_reply():
+    """The reply of a turn interrupted before it asked: one empty chunk, no request."""
+    yield ""
+
+
 class Brain:
     # A mutating line, or a line a `point` returns, that is denied, declined
     # or fails stops the run (public #296): the lines after it were planned
@@ -464,6 +490,12 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        # A takeover pauses the run (pause, resume, _wait_resume). paused_s:
+        # time spent paused, which max_seconds does not count.
+        self.state = RunState.IDLE
+        self.paused_s = 0.0
+        self._paused_since = 0.0
+        self._resumed = asyncio.Event()
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
         self._answering = False
@@ -557,6 +589,51 @@ class Brain:
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
         self.interrupted.set()
         self._log("interrupt", reason=reason)
+
+    def pause(self) -> bool:
+        """The user took over (server/session.py, on the client's NACK): the
+        turn in flight stops at its next chunk, none of its lines left runs,
+        and the run waits in _wait_resume, planning and sending nothing,
+        until resume(). False outside a planner run (before or after run(),
+        a routine replay, direct lines) and when already paused."""
+        if not (self.state is RunState.RUNNING or self.state is RunState.RESUMED):
+            return False
+        self.interrupt("user took over")
+        self.state, self._paused_since = RunState.PAUSED, self.clock.now()
+        self._resumed.clear()  # also takes back a resume the run has not acted on yet
+        return True
+
+    def resume(self) -> bool:
+        """The user hands the paused run back. False when it is not paused."""
+        if self.state is not RunState.PAUSED:
+            return False
+        self.state = RunState.RESUMED
+        self.paused_s += self.clock.now() - self._paused_since
+        self._resumed.set()
+        return True
+
+    @property
+    def taken_over(self) -> bool:
+        """The user took over and the run has not planned since (paused, or resumed and not yet going)."""
+        return self.state is RunState.PAUSED or self.state is RunState.RESUMED
+
+    async def _wait_resume(self) -> None:
+        """Wait out a takeover: nothing is planned or sent until resume(),
+        then the grace (cfg.resume_grace_s). The client let go of held input
+        when the user took over, so nothing moves back or lets go here."""
+        self._held_at = None
+        self.executor.release_all()  # anything this side still holds (the client already let go)
+        self.print("paused: the user took over; waiting for them to resume")
+        self._log("paused")
+        while self.state is not RunState.RUNNING:
+            await self._resumed.wait()
+            await asyncio.sleep(self.cfg.resume_grace_s)
+            if self.state is RunState.RESUMED:  # not taken over again during the grace
+                self.state = RunState.RUNNING
+        self.interrupted.clear()
+        self._done_summary = None  # a done written, or being judged, before the user changed the screen
+        self.feedback.append(TOOK_OVER)
+        self._log("resumed", paused_s=round(self.paused_s, 3))
 
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
@@ -965,8 +1042,10 @@ class Brain:
         interrupt, an error or a cancel) with the mouse button still down.
         Letting go where the pointer is would fire the control under it: move
         back to where the button went down and let go there first, even after
-        a stop. Best effort: if the move does not run, the button stays down."""
-        if self._held_at is None:
+        a stop. Best effort: if the move does not run, the button stays down.
+        Never after a takeover: the client let go itself, and the move would
+        take the pointer from under the user's hand."""
+        if self._held_at is None or self.taken_over:
             return
         frame = self.ring.newest()
         release = parse_line("release mouse")
@@ -1821,7 +1900,13 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        if self.killswitch.stopped or self.interrupted.is_set():
+            # The user took over (or a stop came) while this turn was set up:
+            # the loop below reads this empty reply as interrupted, and no
+            # request goes to the planner.
+            stream = _no_reply()
+        else:
+            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -1980,7 +2065,7 @@ class Brain:
                 f"The {len(skipped)} line(s) after the rejected line did not run: {shown}. "
                 "Look at the new screenshot and plan from there."
             )
-        if n_cmds == 0 and not cut and not skipped:
+        if n_cmds == 0 and not cut and not skipped and not stopped:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
@@ -2038,6 +2123,8 @@ class Brain:
         base = self.ring.newest()  # what the planner was shown
         while True:
             await asyncio.sleep(0.1)
+            if self.interrupted.is_set():
+                return  # this turn is over (a takeover, a stop): its plan is moot, and no frame goes to a model
             f = self.ring.newest()
             if f is None or not f.changed or f.t <= request_t or f.seq <= checked_seq:
                 continue
@@ -2056,6 +2143,8 @@ class Brain:
                 self.replans_skipped += 1
                 self._log("replan_skipped", frame_seq=f.seq, why="same elements, area already changing")
                 continue
+            if self.interrupted.is_set():
+                return  # the user took over while the checks above ran: the frame is theirs now
             plan = "; ".join(self.confirmed[-6:]) or self.task
             answers = await self._decide(
                 [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
@@ -2293,6 +2382,7 @@ class Brain:
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
         with self.acting():
+            self.state = RunState.RUNNING
             try:
                 return await self._run(task)
             except BaseException:
@@ -2304,6 +2394,8 @@ class Brain:
                 if released:
                     self.print(f"released held input: {' '.join(e.describe() for e in released)}")
                 raise
+            finally:
+                self.state = RunState.IDLE
 
     def acting(self):
         """The acting lock when this brain posts real input (not Dry-run or
@@ -2336,7 +2428,9 @@ class Brain:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
                 break
-            if self.clock.now() - start > self.cfg.max_seconds:
+            if self.taken_over:
+                await self._wait_resume()
+            if self.clock.now() - start - self.paused_s > self.cfg.max_seconds:
                 result.status = "timeout"
                 break
             if self.interrupted.is_set():
@@ -2353,6 +2447,8 @@ class Brain:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")
                 break
+            if self.taken_over:
+                continue  # taken over while the frame came: no turn goes to the model
             turn += 1
             early = None
             if (
@@ -2387,7 +2483,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if p is not None and p >= self.cfg.early_done_threshold and not self.taken_over:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -2454,6 +2550,14 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self.taken_over:
+                # What was left of this turn never ran, and a done or a question
+                # in it was written for a screen the user has since changed.
+                if self._turn_commands == 0:
+                    # Nothing of it ran: planned again after the resume, with its feedback.
+                    self.feedback, self.extra_images = feedback_before, images_before + self.extra_images
+                    turn -= 1
+                continue
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -2472,7 +2576,10 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                if (self.cfg.verify_done or acted) and await self._settle():
+                unchanged = (self.cfg.verify_done or acted) and await self._settle()
+                if self.taken_over:
+                    continue  # taken over while the screen settled: the user's screen is not judged
+                if unchanged:
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
@@ -2491,6 +2598,8 @@ class Brain:
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
+                if self.taken_over:
+                    continue  # taken over while it was judged: the verdict may be on what the user did
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
@@ -2526,7 +2635,7 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
-            if self._after_repeat(changes0, result):
+            if not self.taken_over and self._after_repeat(changes0, result):
                 break
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.

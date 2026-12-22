@@ -593,6 +593,108 @@ def test_a_step_ends_when_the_reply_that_carried_its_lines_ends():
     assert {"id": 8, "error": {"code": -32601, "message": "not supported by Freefall"}} in t.sent
 
 
+async def numbered_codex(t: MemoryTransport, refuse=(), unanswered=(), stalled=()):
+    """Codex with numbered threads (T1, T2, ...). A turn records the user
+    message, then calls the tool once and reports usage, on its own thread.
+    A turn on a thread in `refuse` fails; a thread/start in `unanswered` and a turn/start
+    on a thread in `stalled` get no reply."""
+    threads = 0
+    while True:
+        msg = await t.to_codex.get()
+        m, rid, p = msg.get("method"), msg.get("id"), msg.get("params") or {}
+        if m == "initialize":
+            await t.from_codex.put({"id": rid, "result": {"userAgent": "freefall/0.179.0 (Windows)"}})
+        elif m == "account/read":
+            await t.from_codex.put({"id": rid, "result": {"account": {"type": "chatgpt"}}})
+        elif m == "mcpServerStatus/list":
+            await t.from_codex.put({"id": rid, "result": {"data": [], "nextCursor": None}})
+        elif m == "thread/start":
+            threads += 1
+            if f"T{threads}" not in unanswered:
+                await t.from_codex.put({"id": rid, "result": {"thread": {"id": f"T{threads}"}}})
+        elif m == "turn/start" and p["threadId"] in stalled:
+            continue
+        elif m == "turn/start" and p["threadId"] in refuse:
+            await t.from_codex.put({"id": rid, "error": {"code": -32600, "message": "thread not found"}})
+        elif m == "turn/start":
+            on = {"threadId": p["threadId"], "turnId": "U"}
+            await t.from_codex.put({"id": rid, "result": {"turn": {"id": "U", "status": "inProgress"}}})
+            await t.from_codex.put({"method": "item/started", "params": {**on, "item": {"type": "userMessage"}}})
+            await asyncio.sleep(0.05)  # the model writes its reply
+            call = {**on, "callId": p["threadId"], "tool": "freefall_commands", "arguments": {"lines": ["click 10 10"]}}
+            await t.from_codex.put({"id": 100 + threads, "method": "item/tool/call", "params": call})
+            await t.from_codex.put({"method": "thread/tokenUsage/updated", "params": {**on, "tokenUsage": USAGE}})
+        elif m == "turn/interrupt":
+            await t.from_codex.put({"id": rid, "result": {}})
+
+
+def run_steps(steps, refuse=(), unanswered=(), stalled=()):
+    """Run each list of messages as one planner step; returns each step's lines,
+    the thread/start count when each step began, and everything sent."""
+
+    async def go():
+        t = MemoryTransport()
+        peer = asyncio.create_task(numbered_codex(t, refuse, unanswered, stalled))
+        p = chatgpt.ChatGPTProvider("", argv=["codex", "app-server"], transport_factory=lambda argv, cwd: t)
+        out, started = [], []
+        try:
+            for messages in steps:
+                started.append(sum(m.get("method") == "thread/start" for m in t.sent))
+                async with asyncio.timeout(5):
+                    out.append([c async for c in p.stream(messages, images=[FRAME])])
+            return out, started, t.sent
+        finally:
+            peer.cancel()
+            await chatgpt.close_all()
+
+    return asyncio.run(go())
+
+
+def sent_params(sent, method):
+    return [m["params"] for m in sent if m.get("method") == method]
+
+
+def test_the_next_step_runs_on_a_thread_started_during_this_one():
+    """Codex sets a new thread up for 0.5-1.6 s before its first turn reaches
+    the model. The next step's thread is started while this step's reply is
+    written, so the next step does not wait for that."""
+    out, started, sent = run_steps([MSGS, MSGS])
+    assert out == [["click 10 10\n"], ["click 10 10\n"]]
+    assert started == [0, 2]  # the second step's thread existed before that step began
+    assert [p["threadId"] for p in sent_params(sent, "turn/start")] == ["T1", "T2"]
+    first, spare = sent_params(sent, "thread/start")[:2]
+    assert spare == first  # the same locked-down thread: ephemeral, read-only, one tool, the same instructions
+
+
+def test_a_thread_started_with_other_instructions_is_not_used():
+    other = [Message("system", "ANOTHER PROMPT"), MSGS[1]]
+    out, started, sent = run_steps([MSGS, other])
+    assert out == [["click 10 10\n"], ["click 10 10\n"]]
+    starts = sent_params(sent, "thread/start")
+    turn_thread = sent_params(sent, "turn/start")[1]["threadId"]
+    assert turn_thread == "T3" and starts[2]["baseInstructions"].endswith("ANOTHER PROMPT")
+
+
+def test_a_thread_started_ahead_that_codex_refuses_is_replaced_once():
+    out, started, sent = run_steps([MSGS, MSGS], refuse={"T2"})
+    assert out == [["click 10 10\n"], ["click 10 10\n"]]
+    assert [p["threadId"] for p in sent_params(sent, "turn/start")] == ["T1", "T2", "T3"]
+
+
+def test_a_turn_codex_never_answers_on_a_thread_started_ahead_is_not_started_twice(monkeypatch):
+    """No answer to turn/start may still mean a turn that runs: the step fails rather than start another."""
+    monkeypatch.setattr(chatgpt.CodexClient.request, "__defaults__", (0.2,))  # every request times out after 0.2 s
+    with pytest.raises(ProviderError, match="did not answer turn/start"):
+        run_steps([MSGS, MSGS], stalled={"T2"})
+
+
+def test_a_thread_started_ahead_that_codex_never_answers_does_not_hold_the_step(monkeypatch):
+    monkeypatch.setattr(chatgpt, "SPARE_WAIT_S", 0.1)
+    out, started, sent = run_steps([MSGS, MSGS], unanswered={"T2"})  # each step must end within 5 s
+    assert out == [["click 10 10\n"], ["click 10 10\n"]]
+    assert [p["threadId"] for p in sent_params(sent, "turn/start")] == ["T1", "T3"]
+
+
 def test_every_tool_call_in_the_reply_runs_in_order():
     async def turn(t):
         await t.from_codex.put(tool_call(7, "c1", ["click 10 10"]))
