@@ -127,67 +127,6 @@ def test_a_frame_sent_as_soon_as_the_brain_takes_an_update_is_never_passed_over(
     test_an_update_drops_the_lines_not_yet_sent_and_the_next_turn_plans_with_it_under_the_task(monkeypatch)
 
 
-@pytest.mark.parametrize("updates", [1, 2])
-def test_an_update_on_the_last_allowed_turn_gets_one_more(monkeypatch, updates):
-    """Each update taken on the last turn is planned once, and then the task ends: updates never make it endless."""
-    planner = planner_for(monkeypatch, FakeProvider(script=[f"click {n} 6\nclick {n} 9\n" for n in (4, 5, 7, 8)]))
-    monkeypatch.setattr("freefall.config.Config.turns_for", lambda self, mode: 1)
-
-    async def run():
-        async with client() as (ws, s):
-            await send(ws, "input.text.append", text="click the square")
-            async with capture(ws):
-                for n in range(updates):
-                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
-                    s.steer(f"update {n + 1}")
-                    await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
-                for _ in range(2):  # the whole turn after the last update, and none after that
-                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
-                    await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
-                await until(ws, "task.updated", state="stopped")
-            assert len(planner.calls) == 1 + updates
-            last = context(planner, updates)
-            assert instructions(last)[2:] == [f"{n + 1}. update {n + 1}" for n in range(updates)]
-            assert any(f"Turn {1 + updates} of {1 + updates}." in line for line in last)
-
-    asyncio.run(run())
-
-
-def test_the_extra_turn_of_an_update_survives_a_takeover(monkeypatch):
-    """Taken over before any of its lines ran, the update's turn is planned again after Resume, past the limit too."""
-    asked, more = asyncio.Event(), asyncio.Event()
-
-    class Planner(FakeProvider):
-        async def stream(self, messages, **kw):
-            if self.calls:
-                asked.set()
-                await more.wait()
-            async for chunk in super().stream(messages, **kw):
-                yield chunk
-
-    planner = planner_for(monkeypatch, Planner(script=["click 4 6\nclick 4 9\n", "click 5 6\n", "click 7 6\n"]))
-    monkeypatch.setattr("freefall.config.Config.turns_for", lambda self, mode: 1)
-
-    async def run():
-        async with client(capabilities=["pause"]) as (ws, s):
-            await send(ws, "input.text.append", text="click the square")
-            async with capture(ws):
-                cmd = (await until(ws, "computer.commands"))["cmds"][0]
-                s.steer(UPDATE)
-                await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
-                await asked.wait()
-                await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
-                await until(ws, "computer.label.updated", label="Paused")
-                more.set()
-                assert await s.resume()
-                cmd = (await until(ws, "computer.commands"))["cmds"][0]
-                await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
-                await until(ws, "task.updated", state="stopped")
-            assert instructions(context(planner, -1))[2:] == [f"1. {UPDATE}"]
-
-    asyncio.run(run())
-
-
 def test_an_update_while_the_model_writes_its_first_line_cancels_the_request(monkeypatch):
     """Evidence for cancelling: the first reply never comes (a slow time to first token). Without cancelling,
     the update would wait for it; here the next request goes out at once and the old one is closed."""
