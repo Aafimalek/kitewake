@@ -127,8 +127,19 @@ def painted(paint_event):
     def guarded(self, event):
         try:
             paint_event(self, event)
-        except Exception:
-            logging.getLogger("kitewake").error("Painting %s failed\n%s", type(self).__name__, traceback.format_exc())
+        except Exception as exc:
+            # Once per window: a broken paint fails again on every frame and would push earlier errors out of the
+            # log. Only the error's type and where it was raised: its message can carry text a model wrote.
+            if not getattr(self, "paint_failed", False):
+                self.paint_failed = True
+                where = traceback.extract_tb(exc.__traceback__)[-1]
+                logging.getLogger("kitewake").error(
+                    "Painting %s failed: %s at %s:%d",
+                    type(self).__name__,
+                    type(exc).__name__,
+                    os.path.basename(where.filename),
+                    where.lineno,
+                )
 
     return guarded
 

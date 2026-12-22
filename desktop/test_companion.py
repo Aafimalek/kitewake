@@ -487,6 +487,49 @@ def test_a_window_whose_paint_fails_logs_it_and_never_raises_into_qt():
     assert done.stdout.splitlines() == ["Bubble Ink Kite Pill", ""], done.stdout + done.stderr[-2000:]
 
 
+REPEATED_PAINT_ERROR = """
+import logging, sys
+from PySide6.QtWidgets import QApplication
+
+app = QApplication(sys.argv[:1])
+import ink
+
+logged = []
+handler = logging.Handler()
+handler.emit = lambda record: logged.append(record.getMessage())
+logging.getLogger("kitewake").addHandler(handler)
+
+
+def broken(*args):
+    raise ValueError("text a model wrote")
+
+
+drawings = ink.Ink()
+drawings.paint = broken
+drawings.draw((0, 0, 200, 200, 200, 200), "box", dict(x=10, y=10, w=40, h=40, keep=True))
+for _ in range(5):
+    drawings.grab()
+print(len(logged))
+print(logged[0])
+"""
+
+
+def test_a_paint_that_keeps_failing_logs_once_and_never_its_message():
+    import os
+    import subprocess
+
+    done = subprocess.run(
+        [sys.executable, "-c", REPEATED_PAINT_ERROR],
+        cwd=os.path.dirname(__file__),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    count, line = done.stdout.splitlines()
+    assert count == "1" and line.startswith("Painting Ink failed: ValueError at ") and "model wrote" not in line
+
+
 def test_stationary_ink_waits_for_the_earliest_fade(ink, monkeypatch):
     from ink import FADE, INTRO
 
