@@ -99,6 +99,12 @@ ADOPT_NEVER = frozenset(
     }
 )
 RETARGET_POLL_S = 0.05
+# Turns in a row whose every line the brain itself refused (_refuse) before
+# a run stops as stuck (public #1226): such a line never reaches the client,
+# so the screen cannot change and more turns only repeat the refusal. A line
+# the client turned down (a stale target) is not one: a new frame can fix it.
+REFUSED_TURNS_LIMIT = 3
+REFUSED_STUCK = "every line was refused"
 
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
@@ -554,6 +560,9 @@ class Brain:
         self._turn_actions: list[str] = []
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
+        self._refused_streak = 0  # turns in a row in which the brain refused every line
+        self._brain_refused = False  # this turn: the brain refused a line (_refuse)
+        self._line_passed = False  # this turn: a line got past the brain's own refusals
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
@@ -624,6 +633,7 @@ class Brain:
             return False
         self.state = RunState.RESUMED
         self.paused_s += self.clock.now() - self._paused_since
+        self._refused_streak = 0  # the user may have changed what the planner sees
         self._resumed.set()
         return True
 
@@ -664,6 +674,7 @@ class Brain:
         if not text or self.state is RunState.IDLE or self._closed:
             return False
         self.updates.append(text)
+        self._refused_streak = 0  # the user's words may change what the planner writes
         self._updated.set()
         self._log("steer", updates=len(self.updates), state=self.state.value)
         return True
@@ -857,7 +868,7 @@ class Brain:
             if self._refused_turn:
                 self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
             else:
-                self._refused_turn = True
+                self._refused_turn = self._brain_refused = True
                 if (why := self._type_too_long(cmd)) is not None:
                     n = len(cmd.args.get("text", ""))
                     self.confirmed.append(f"type ({n} characters) (refused: too long for one type line)")
@@ -1488,6 +1499,7 @@ class Brain:
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
+        self._line_passed = True
         if "draw_checked" not in timing.extra and self.refuses_draw(cmd, timing, assessment):
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
@@ -2193,6 +2205,17 @@ class Brain:
         the same scroll down a page, that keeps changing the screen is making
         progress, not stuck."""
         acts = self._turn_actions
+        # A refused line is never recorded as an action, so a planner that
+        # keeps writing one (`press win+r` in Background mode) used to burn
+        # every turn and end as max_turns with nothing sent (public #1226).
+        if self._brain_refused and not self._line_passed:
+            self._refused_streak += 1
+            if self._refused_streak >= REFUSED_TURNS_LIMIT:
+                result.status = "stuck"
+                result.error = f"{REFUSED_STUCK} in {self._refused_streak} turns in a row, so nothing ran"
+                return True
+        else:
+            self._refused_streak = 0
         if not acts:
             return False  # a turn without actions (say, wait) neither repeats nor resets
         # Counted, not timed: a changed frame pushed during the turn can carry
@@ -2568,6 +2591,7 @@ class Brain:
             judged = len(self.updates)  # the updates an early done verdict is on, at most
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
+            self._brain_refused = self._line_passed = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
             self._turn_verbs = set()
