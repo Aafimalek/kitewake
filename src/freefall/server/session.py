@@ -1273,7 +1273,7 @@ class Session:
                 finally:
                     self.planning = None
             if b.cfg.guide:
-                shown = "; ".join(b.confirmed)
+                shown = b.recent()
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))
                 del self.guide_history[:-GUIDE_HISTORY]
             else:
@@ -1292,7 +1292,9 @@ class Session:
                 self.tasks.note(result.summary or result.status, t.id)
                 if result.status == "asked":
                     self.asked.add(t.id)
-                if getattr(b, "recording", None) is not None:
+                # A run the user updated did something else than its request:
+                # saved under that request, it would replay the changed steps.
+                if getattr(b, "recording", None) is not None and not b.updates:
                     candidate = b.recording.candidate(result.status)
             else:
                 message = failure_message(result)
@@ -1385,7 +1387,7 @@ class Session:
                 await self.publish_tasks()
                 await b.raw(lines)
             failed = [m for m in b.timings if m.extra.get("error") or m.extra.get("verdict") == "deny"]
-            self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
+            self.tasks.note("instant: " + b.recent(), t.id)
             if failed or len(b.timings) < len(lines):
                 self.stopped.add(t.id)
                 why = (

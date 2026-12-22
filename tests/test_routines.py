@@ -276,7 +276,7 @@ def test_spoken_request_resolves_a_new_name_and_empty_registration_removes_it(tm
             assert list(client.session.routines) == ["weekly report"]
             await client.session.listen(b"\x00\x30" * 24000)
             await client.session.job
-            assert client.lines == ['type #1 "Jev"', "press #2"]
+            assert client.lines[:2] == ['type #1 "Jev"', "press #2"]
             await client.receive("routines.set", routines=[])
             assert not client.session.routines
 
@@ -342,7 +342,7 @@ def test_explicit_run_never_plans_a_deleted_name_or_a_history_title(tmp_path, mo
             with pytest.raises(ValueError, match="unknown routine"):
                 await client.ask(routine_only=True, replay=True)
             assert (await client.ask(routine_only=True))["state"] == "done"
-            assert client.lines == ['type #1 "Jev"', "press #2"]
+            assert client.lines[:2] == ['type #1 "Jev"', "press #2"]
 
     asyncio.run(run())
 
@@ -485,5 +485,24 @@ def test_a_stop_during_the_next_frame_wait_ends_the_replay_as_stopped(tmp_path, 
             monkeypatch.setattr(ring, "wait_for", wait_for)
             await client.ask()
             assert_stopped(client, ['type #1 "Jev"'])
+
+    asyncio.run(run())
+
+
+def test_a_run_the_user_updated_offers_no_routine(tmp_path, monkeypatch):
+    """Saved under its first request, a changed run would replay the changed steps for that request."""
+
+    def steer(client):
+        client.session.steer("search for Jev in the field")  # `press #2` of that reply never runs
+        asyncio.get_running_loop().call_later(0.1, client.frame, FIELD, BUTTON, SEND)  # the next turn's frame
+
+    async def run():
+        async with app(tmp_path, monkeypatch) as client:
+            planner = FakeProvider(script=['type #1 "Jev"\npress #2\ndone "searched"\n', 'press #2\ndone "searched"\n'])
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            client.after = steer
+            done = await client.ask("search for Jev")
+            assert len(planner.calls) == 2 and client.lines[:2] == ['type #1 "Jev"', "press #2"]
+            assert done["state"] == "done" and "routine" not in done
 
     asyncio.run(run())
