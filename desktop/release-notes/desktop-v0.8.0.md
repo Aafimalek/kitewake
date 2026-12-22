@@ -13,7 +13,8 @@ Kitewake 0.8.0 lets you take over and hand a task back, change a task while it r
 ## Change a task while it runs
 
 - Type in the command box and select **Send**, or hold the talk shortcut and speak. The planner follows your update from its next step. Steps it planned but had not sent are dropped.
-- In Drive, holding the talk shortcut does not pause the task. Typing an update does, because you need the mouse. The button then reads **Send and resume**.
+- In Drive, you can speak an update without pausing the task when **Submit dictation as soon as I release the shortcut** is on in **Settings > Voice**. While you hold a shortcut that includes Ctrl, Alt, Shift or Win, Kitewake sends no clicks or keys.
+- With that setting off, or when you type an update, the task pauses first. The button then reads **Send and resume**.
 - An update changes only what the task does. The mode, app, display and safety settings stay as they were.
 - The companion says **Got your update** and never shows its text. The activity and History keep it.
 
