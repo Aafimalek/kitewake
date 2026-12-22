@@ -558,6 +558,7 @@ def test_the_next_steps_run_on_the_threads_set_up_during_the_first():
         started = thread_starts(t)
         await planner_step(planner)
         await check.shown("Task: save", FRAME)
+        assert not check.provider.cut_claims and check.provider.on_asked is None  # the planner's, not the check's
         return started, [m["params"]["threadId"] for m in t.sent if m.get("method") == "turn/start"]
 
     (first, plan, check), turns = codex(["gpt-6-luna"], steps)
@@ -714,3 +715,88 @@ def test_a_claim_ends_the_step_and_stops_codex_there():
 
     lines, sent = asyncio.run(go())
     assert lines == ["press #3\n", "done\n"] and "turn/interrupt" in sent
+
+
+async def answering_codex(t, reply):
+    """Codex as far as the brain sees it: `reply(model, n)` is what the n-th turn on that model writes, piece by
+    piece; None: it never gets to write anything."""
+    threads, turns = {}, {}
+    while True:
+        msg = await t.to_codex.get()
+        m, p, answer = msg.get("method"), msg.get("params") or {}, {}
+        if m == "account/read":
+            answer = {"account": {"type": "chatgpt", "planType": "plus"}}
+        elif m == "mcpServerStatus/list":
+            answer = {"data": [], "nextCursor": None}
+        elif m == "model/list":
+            answer = {"data": [{"model": "gpt-6-luna", "inputModalities": ["text", "image"]}]}
+        elif m == "thread/start":
+            tid = f"T{len(threads) + 1}"
+            threads[tid] = p.get("model", "")
+            answer = {"thread": {"id": tid}}
+        elif m == "turn/start":
+            answer = {"turn": {"id": "U", "status": "inProgress", "items": []}}
+        if "id" in msg:
+            await t.from_codex.put({"id": msg["id"], "result": answer})
+        if m != "turn/start":
+            continue
+        tid, model = p["threadId"], threads[p["threadId"]]
+        turns[model] = turns.get(model, 0) + 1
+
+        async def say(method, tid=tid, **params):
+            await t.from_codex.put({"method": method, "params": {"threadId": tid, **params}})
+
+        await say("item/started", item={"type": "userMessage", "id": "u"})
+        text = reply(model, turns[model])
+        if text is None:
+            continue
+        item = {"type": "agentMessage", "id": "a", "phase": "final_answer"}
+        await say("item/started", item=item)
+        for i in range(0, len(text), 4):
+            await say("item/agentMessage/delta", itemId="a", delta=text[i : i + 4])
+        await say("item/completed", item={**item, "text": text})
+        await say("turn/completed", turn={"id": "U", "status": "completed"})
+
+
+@pytest.mark.parametrize(
+    "verdict, summary", [('done "yes: Contact added"', "Contact added"), ('say "no: an error"', "")]
+)
+def test_the_whole_way_from_a_claim_to_the_checks_answer(monkeypatch, verdict, summary):
+    """The brain, the ChatGPT provider and the check as they ship. Each part can work while the check never starts,
+    and that looks like a check that says no."""
+    said = {"": ['click 4 6\ndone "Saved the form"', None if summary else 'done "looked"'], "gpt-6-luna": [verdict]}
+    seen = {}
+    original = loop.Brain._run
+
+    async def _run(self, task):
+        seen["result"] = await original(self, task)
+        return seen["result"]
+
+    monkeypatch.setattr(loop.Brain, "_run", _run)
+
+    async def run():
+        t = MemoryTransport()
+        peer = asyncio.create_task(answering_codex(t, lambda model, n: said[model][n - 1]))
+        planner = chatgpt.ChatGPTProvider("", argv=["codex", "app-server"], transport_factory=lambda argv, cwd: t)
+        planner_for(monkeypatch, planner)
+        try:
+            await planner.warm()
+            async with app_client() as (ws, _), asyncio.timeout(5):
+                await send(ws, "input.text.append", text="save the form")
+                click = (await until(ws, "computer.commands"))["cmds"][0]
+                await send(ws, "computer.command.results", results=[dict(cmd_id=click["cmd_id"], at=1, ok=True)])
+                await asyncio.sleep(0.03)
+                await ws.send(frame(18, "gray"))
+                for _ in range(1 if summary else 2):
+                    done = (await until(ws, "computer.commands"))["cmds"][0]
+                    await send(ws, "computer.command.results", results=[dict(cmd_id=done["cmd_id"], at=1, ok=True)])
+                await until(ws, "task.updated", state="done")
+        finally:
+            peer.cancel()
+            await chatgpt.close_all()
+        started = {f"T{i}": p.get("model", "") for i, p in enumerate(thread_starts(t), 1)}
+        return [started[m["params"]["threadId"]] for m in t.sent if m.get("method") == "turn/start"]
+
+    asked = asyncio.run(run())
+    assert asked == ["", "", "gpt-6-luna"]  # the planner's look at the result, and only then the check's
+    assert (seen["result"].status, seen["result"].summary) == ("done", summary or "looked")
