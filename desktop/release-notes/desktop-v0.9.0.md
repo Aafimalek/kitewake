@@ -4,7 +4,9 @@ Kitewake 0.9.0 starts acting on ChatGPT's answer sooner, adds a speed choice, an
 
 ## Faster ChatGPT steps
 
-Kitewake now reads ChatGPT's commands while the model writes them, so typing, keys and named controls can start before the answer ends. On one Windows laptop, the first command arrived after a median of 2.8 seconds instead of 3.3 seconds, and the whole answer after 3.0 seconds instead of 3.3 seconds. From the first command that aims at a position on the screenshot, Kitewake waits for the whole answer, so each click still matches what the model saw. Tasks made only of such clicks gain about 0.3 seconds per step. [See the measurements](https://github.com/Aafimalek/kitewake/blob/desktop-v0.9.0/desktop/performance/streamed-commands.md).
+Kitewake now reads ChatGPT's commands while the model writes them, so typing, keys and named controls can start before the answer ends. On one Windows laptop, the first command arrived after a median of 2.9 seconds instead of 3.3 seconds, and the whole answer after 3.0 seconds instead of 3.3 seconds. From the first command that aims at a position on the screenshot, Kitewake waits for the whole answer, so each click still matches what the model saw. Tasks made only of such clicks gain about 0.3 seconds per step. [See the measurements](https://github.com/Aafimalek/kitewake/blob/desktop-v0.9.0/desktop/performance/streamed-commands.md).
+
+Kitewake also keeps more recent screenshots, so it no longer waits up to 1.5 seconds at the end of a task for a change it has already seen. We measured this with simulated answers, not with real tasks.
 
 ## Choose your ChatGPT speed
 
