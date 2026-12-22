@@ -369,7 +369,9 @@ def build_context(
     if tasks_summary and tasks_summary != "none":
         lines.append("Tasks:\n" + tasks_summary)
     if notes:
-        lines.append("Notes: " + " | ".join(notes[-5:]))
+        # One line each: a note the model wrote (a quoted `\n` becomes a line
+        # break) must not lay out lines that pass for the user's updates above.
+        lines.append("Notes: " + " | ".join(" ".join(note.split()) for note in notes[-5:]))
     if app_notes:
         app, app_lines = app_notes
         app_lines = [plain for plain in map(plain_note, app_lines) if plain]

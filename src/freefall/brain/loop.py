@@ -2452,7 +2452,8 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"{self._instruction()}\nExpected effect: {summary}" + await self._app_state(frame),
+            # The model's summary on one line: it cannot add a "User update" line under the user's.
+            text=f"{self._instruction()}\nExpected effect: {' '.join(summary.split())}" + await self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:

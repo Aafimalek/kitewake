@@ -9,7 +9,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from engine import Desktop, Request
+from engine import Desktop, Request, keys
 from job import Job
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtTest import QTest
@@ -89,6 +89,16 @@ def test_the_demo_and_live_voice_take_no_updates(panel, kind):
     assert not panel.push_to_talk() and panel.listening is None
 
 
+def test_a_routine_replay_takes_no_updates(panel):
+    from dataclasses import replace
+
+    task = run_task(panel)
+    task.engine.req = replace(task.engine.req, routine_only=True)  # the same task as a saved routine's replay
+    panel.ask.setText("use the blue square instead")
+    panel.submit()
+    assert not panel.steerable() and task.posted == []  # a replay plans nothing, so it is never sent an update
+
+
 def test_an_update_shows_in_the_activity_and_history_and_the_pill_only_says_it_arrived(panel):
     task = run_task(panel)
     panel.event_received("computer.label.updated", {"label": "Working", "paused": False})
@@ -132,14 +142,12 @@ def test_an_update_the_task_cannot_take_yet_keeps_its_words(panel):
 def test_a_task_and_its_spoken_update_leave_no_key_behind(monkeypatch, first):
     """Push to talk beside a running task overlaps two keys() blocks. Whichever ends first, the task keeps its key
     while it runs, and none stays in the environment once both end."""
-    import engine
-
     from freefall.config import DEFAULT_KEY_ENVS
 
     name = DEFAULT_KEY_ENVS["openai"][0]
-    monkeypatch.setattr(engine, "credential", lambda vendor, value=None: "sk-test-" + vendor)
+    monkeypatch.setattr("engine.credential", lambda vendor, value=None: "sk-test-" + vendor)
     monkeypatch.delenv(name, raising=False)
-    task, update = engine.keys("openai:gpt-6-luna"), engine.keys("openai:gpt-4o-mini-transcribe")
+    task, update = keys("openai:gpt-6-luna"), keys("openai:gpt-4o-mini-transcribe")
     task.__enter__()
     update.__enter__()
     if first == "update":

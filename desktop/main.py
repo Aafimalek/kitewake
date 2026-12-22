@@ -754,11 +754,11 @@ class Panel(QWidget):
 
     def steerable(self):
         """A task runs that takes updates while it works (Session.steer): one the model plans, not a recording, the
-        demo's fixed script, Live voice or an Insert."""
+        demo's fixed script, Live voice, an Insert or a routine replay."""
         if not self.job or self.job.speech:
             return False
         req = self.job.engine.req
-        return req.model != DEMO and not req.live and not req.insert
+        return req.model != DEMO and not req.live and not req.insert and not req.routine_only
 
     def talk(self, *, shortcut=False):
         if self.steerable() and not self.listening:
