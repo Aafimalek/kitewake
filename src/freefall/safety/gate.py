@@ -503,6 +503,29 @@ _WIN_COMMAND = r"""
           | vssadmin(?:\.exe)?\s+delete\b
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
         )"""
+# del, rd, rm and ri are also names and abbreviations ("Call RM about the
+# loan", unit=RM), and a sentence can name a shell command. So outside a shell
+# launch with switches, a command word counts here only with evidence of a
+# command as the next token, after spaces, commas and quotes: a switch, a
+# drive or path, a wildcard, && or ||, a download command (iex (irm ...)) or an
+# encoded payload. WINDOWS_DENY_TEXT still denies without it what main denied.
+# A payload is base64 with padding, 20 characters of it, or eight that read as
+# UTF-16 text (every other byte zero).
+_WIN_BASE64 = r"""(?:[\w+/]{2,}+={1,2}|[\w+/]{20}|[\w+/][aqgw][ab][\w+/]a[a-h][\w+/]a)"""
+_WIN_EVIDENCE = (
+    r"""(?:(?![\r\n])\s|[,"'])*+
+        (?:[-/][a-z?]
+          |[a-z]:(?:[\\/*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\\[\\\w]|\.\.?[\\/]|~[\\/]|[\w.-]++\\[\w.*%$-]
+          |%\w++(?::[^%\r\n]*+)?%(?:[\\/*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\$env:\w|\$[a-z_]\w*+(?:[\\/]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\*(?:\.[\w*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))|[\w.-]++\*\.\w
+          |&&|\|\|
+          |\(?(?:(?![\r\n])\s)*+(?:irm|iwr|curl|wget|new-object|invoke-(?:web|rest)\w+)\s
+          |"""
+    + _WIN_BASE64
+    + ")"
+)
 # The switches before the command read one way and are matched possessively:
 # a switch never starts where the command could. A run of them also stops at
 # a switch that is itself a shell word (/cmd, -pwsh): that word starts its own
@@ -520,13 +543,20 @@ _WIN_COMMAND = r"""
 # back never finds a match, and backtracking through a long run of U+2028
 # after `powershell` took 44 ms at the type cap.
 _WIN_GAP = r"""(?:[\s,;=]++|(?=/\w+\s))"""
+_WIN_SHELL_GAP = r"""\b(?:cmd|powershell|pwsh)(?:\.exe)?""" + _WIN_GAP
 WINDOWS_DENY_COMMAND = re.compile(
-    r"""(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?"""
-    + _WIN_GAP
+    # After a shell and at least one switch: the command word is enough.
+    _WIN_SHELL_GAP
     + r"""(?:(?![/-](?:cmd|powershell|pwsh)\b|"""
     + _WIN_COMMAND
-    + r""")[/-]\w+\s+)*+"""
-    r"""|\bset\s+(?:/[ap]\s+)?["']?[\w.#$@-]+=)\s*+(?:call\s+)?""" + _WIN_COMMAND,
+    + r""")[/-]\w+\s+)++(?:call\s+)?"""
+    + _WIN_COMMAND
+    # At a command position: with evidence.
+    + r"""|(?:^|[;&|({'\r\n"]|"""
+    + _WIN_SHELL_GAP
+    + r"""|\bset\s+(?:/[ap]\s+)?["']?[\w.#$@-]+=)\s*+(?:call\s+)?"""
+    + _WIN_COMMAND
+    + _WIN_EVIDENCE,
     re.I | re.X,
 )
 # Shell launches WINDOWS_DENY_COMMAND does not see, in a second pattern so its
@@ -585,7 +615,7 @@ def _win_valued(value: str, shell: str) -> str:
           |(?>[\s:]+:)(?=\s))"""
 
 
-def _win_switches(value: str, shell: str, encoded: bool) -> str:
+def _win_switches(value: str, shell: str, encoded: bool, count: str = "*+") -> str:
     # Possessive: once read, the switches are never read another way. A run
     # stops at a switch that is, or whose value ends in, a shell word of this
     # launch's kind (-pwsh, /cmd, -w:pwsh): that word starts its own match
@@ -595,7 +625,7 @@ def _win_switches(value: str, shell: str, encoded: bool) -> str:
     (?:(?!{_WIN_DASH}{shell}\s){_WIN_DASH}
         (?:{_win_valued(value, shell)}
          |{other}(?::{_win_last(shell)}[^\s;&|]*+)?)
-    \s+)*+"""
+    \s+){count}"""
 
 
 _WIN_PLAIN_VALUE = r"[^\s;&|]++"
@@ -610,17 +640,30 @@ _WIN_QUOTED_VALUE = (
 )
 _WIN_PS_VALUE = rf"""(?!["']{_WIN_DASH})(?:{_WIN_QUOTED_VALUE}|{_WIN_PLAIN_VALUE})"""
 # The encoded switch may open a quoted argument line
-# (`Start-Process powershell -ArgumentList '-enc ...'`).
-_WIN_PS_TAIL = rf"""(?:["']?{_WIN_DASH}{_WIN_ENCODED}[\s:]|\s*+{_WIN_COMMAND})"""
+# (`Start-Process powershell -ArgumentList '-enc ...'`), and needs a payload,
+# as it is or from a variable or expression: "What does the pwsh -e switch
+# do?" is a question.
+_WIN_PAYLOAD = rf"""["']?(?:{_WIN_BASE64}|\$[a-z_{{(]|\([$'"\[(]|%\w+%)"""
+_WIN_PS_ENCODED_RUN = rf"""["']?{_WIN_DASH}{_WIN_ENCODED}[\s:]++{_WIN_PAYLOAD}"""
+
+
+def _win_ps_launch(value: str) -> str:
+    """PowerShell with an encoded command after any switches, with a command
+    after at least one, or with a command and evidence of it."""
+    return rf"""{_WIN_PS_WORD}\s++(?:
+            {_win_switches(value, _WIN_PS_WORD, True)}{_WIN_PS_ENCODED_RUN}
+           |{_win_switches(value, _WIN_PS_WORD, True, "++")}\s*+{_WIN_COMMAND}
+           |\s*+{_WIN_COMMAND}{_WIN_EVIDENCE})"""
+
+
 WINDOWS_DENY_LAUNCH = re.compile(
     # cmd and its switches (/c, /d, /s, /e, /e:on, /v:off, /t:0a), and
     # Start-Process's (-Verb RunAs, -ArgumentList '/c del x'), then the
     # command. A cmd value is never quoted: the quote of -ArgumentList
     # '/c del x' opens the command line.
-    rf"""{_WIN_CMD_WORD}{_WIN_GAP}{_win_switches(_WIN_PLAIN_VALUE, _WIN_CMD_WORD, False)}\s*+{_WIN_COMMAND}
-        |{_WIN_PS_WORD}\s++{_win_switches(_WIN_PLAIN_VALUE, _WIN_PS_WORD, True)}{_WIN_PS_TAIL}
-        |{_WIN_PS_WORD}\s++{_win_switches(_WIN_PS_VALUE, _WIN_PS_WORD, True)}
-            {_WIN_PS_TAIL}""",
+    rf"""{_WIN_CMD_WORD}{_WIN_GAP}{_win_switches(_WIN_PLAIN_VALUE, _WIN_CMD_WORD, False, "++")}\s*+{_WIN_COMMAND}
+        |{_win_ps_launch(_WIN_PLAIN_VALUE)}
+        |{_win_ps_launch(_WIN_PS_VALUE)}""",
     re.I | re.X,
 )
 # Cheap literal checks before the two patterns above, on each reading. A
@@ -650,7 +693,16 @@ _PS_BUILT_CALL = re.compile(rf"""[&.]\s*+\(\s*+({_PS_STRING}(?:\s*+\+\s*+{_PS_ST
 
 
 def _ps_built_name(match: re.Match[str]) -> str:
-    return "& " + "".join(a or b for a, b in re.findall(_PS_STRING, match.group(1)))
+    # The && stands for evidence (_WIN_EVIDENCE): nobody builds a name from
+    # strings and calls it in a sentence.
+    return "& " + "".join(a or b for a, b in re.findall(_PS_STRING, match.group(1))) + " && "
+
+
+# A PowerShell backtick before a letter, digit, _, . or -, but not one that
+# opens a Markdown code span (`rm -r build` deletes ...): no word character or
+# backtick before it, and a closing one on the same line, after a character
+# other than a space and before one that is no word character.
+_PS_BACKTICK = r"`(?=[A-Za-z0-9_.-])(?!(?<![\w`]`)[^`\r\n]*[^`\s]`(?![\w`]))"
 
 
 def normalize_windows_for_deny(text: str, expand: bool = False) -> str:
@@ -674,7 +726,7 @@ def normalize_windows_for_deny(text: str, expand: bool = False) -> str:
     # (grep "^del", s/^del //) and stays, as in windows_deny, except after
     # cmd /c ", whose quotes cmd strips (cmd /c "^del x").
     out = _CMD_QUOTE_CARET.sub(r"\1", out)
-    out = re.sub(r"(?<![\"'/])\^(?=[A-Za-z0-9_.-])|`(?=[A-Za-z0-9_.-])", "", out)
+    out = re.sub(rf"(?<![\"'/])\^(?=[A-Za-z0-9_.-])|{_PS_BACKTICK}", "", out)
     # A variable inside a word splits it: cmd expands d%x%el (x empty, or a
     # :~0,0 substring) and, with delayed expansion, d!x!el to del. Only a
     # variable touching a letter goes, so %COMSPEC% /c stays for the launch check.
@@ -710,7 +762,7 @@ def _windows_caret_reading(text: str) -> str:
     out = re.sub(r"[\^`]\r?\n", " ", text)
     out = re.sub(r"""(['"])([\w./-]*)\1""", r"\2", out)
     out = _CARET.sub("", _CMD_QUOTE_CARET.sub(r"\1", out))
-    return re.sub(r"`(?=[A-Za-z0-9_.-])", "", out)
+    return re.sub(_PS_BACKTICK, "", out)
 
 
 def windows_deny(text: str) -> bool:

@@ -71,7 +71,7 @@ pub const WINDOWS_DENY_TEXT_ANYWHERE: &str = r#"(?:^|[;&|({'\r\n"]|(?:(?:\b(?:cm
 pub const INVISIBLE_MARKS: &str = r#"\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"#;
 
 /// `freefall.safety.gate.WINDOWS_DENY_COMMAND`, as written (re.I | re.X).
-pub const WINDOWS_DENY_COMMAND: &str = r#"(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?(?:[\s,;=]++|(?=/\w+\s))(?:(?![/-](?:cmd|powershell|pwsh)\b|
+pub const WINDOWS_DENY_COMMAND: &str = r#"\b(?:cmd|powershell|pwsh)(?:\.exe)?(?:[\s,;=]++|(?=/\w+\s))(?:(?![/-](?:cmd|powershell|pwsh)\b|
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
@@ -84,7 +84,7 @@ pub const WINDOWS_DENY_COMMAND: &str = r#"(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
-        ))[/-]\w+\s+)*+|\bset\s+(?:/[ap]\s+)?["']?[\w.#$@-]+=)\s*+(?:call\s+)?
+        ))[/-]\w+\s+)++(?:call\s+)?
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
@@ -97,7 +97,29 @@ pub const WINDOWS_DENY_COMMAND: &str = r#"(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
-        )"#;
+        )|(?:^|[;&|({'\r\n"]|\b(?:cmd|powershell|pwsh)(?:\.exe)?(?:[\s,;=]++|(?=/\w+\s))|\bset\s+(?:/[ap]\s+)?["']?[\w.#$@-]+=)\s*+(?:call\s+)?
+        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+        (?:
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
+               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
+          | (?:invoke-expression|iex)\(
+          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | sc(?:\.exe)?\s+delete\b
+          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
+          | vssadmin(?:\.exe)?\s+delete\b
+          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+        )(?:(?![\r\n])\s|[,"'])*+
+        (?:[-/][a-z?]
+          |[a-z]:(?:[\\/*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\\[\\\w]|\.\.?[\\/]|~[\\/]|[\w.-]++\\[\w.*%$-]
+          |%\w++(?::[^%\r\n]*+)?%(?:[\\/*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\$env:\w|\$[a-z_]\w*+(?:[\\/]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\*(?:\.[\w*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))|[\w.-]++\*\.\w
+          |&&|\|\|
+          |\(?(?:(?![\r\n])\s)*+(?:irm|iwr|curl|wget|new-object|invoke-(?:web|rest)\w+)\s
+          |(?:[\w+/]{2,}+={1,2}|[\w+/]{20}|[\w+/][aqgw][ab][\w+/]a[a-h][\w+/]a))"#;
 
 /// `freefall.safety.gate.WINDOWS_DENY_LAUNCH`, as written (re.I | re.X).
 pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:comspec\}?)["']?(?:[\s,;=]++|(?=/\w+\s))
@@ -120,7 +142,7 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
           |[\s:]++(?<=[\s:]:)(?![^\s;&|]*?(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:comspec\}?)["']?\s)[^\s;&|]*+
           |(?>[\s:]+:)(?=\s))
          |\w+(?::(?![^\s;&|]*?(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:comspec\}?)["']?\s)[^\s;&|]*+)?)
-    \s+)*+\s*+
+    \s+)++\s*+
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
@@ -134,7 +156,8 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
           | vssadmin(?:\.exe)?\s+delete\b
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
         )
-        |\b(?:powershell|pwsh)(?:\.exe)?["']?\s++
+        |\b(?:powershell|pwsh)(?:\.exe)?["']?\s++(?:
+            
     (?:(?![-/–—―]\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[-/–—―]
         (?:(?:w\w*|ex\w*|ep|arg\w*|ve?|ver\w*|in(?:p\w*)?|if|o(?:ut\w*)?|of|conf\w*|psc\w*|settings\w*|custom\w*|ea|cp)
         (?:[\s:]++(?![-/–—―]|
@@ -154,7 +177,11 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
           |[\s:]++(?<=[\s:]:)(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[^\s;&|]*+
           |(?>[\s:]+:)(?=\s))
          |(?!(?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?:[\s:]|$))\w+(?::(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[^\s;&|]*+)?)
-    \s+)*+(?:["']?[-/–—―](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)[\s:]|\s*+
+    \s+)*+["']?[-/–—―](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)[\s:]++["']?(?:(?:[\w+/]{2,}+={1,2}|[\w+/]{20}|[\w+/][aqgw][ab][\w+/]a[a-h][\w+/]a)|\$[a-z_{(]|\([$'"\[(]|%\w+%)
+           |
+    (?:(?![-/–—―]\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[-/–—―]
+        (?:(?:w\w*|ex\w*|ep|arg\w*|ve?|ver\w*|in(?:p\w*)?|if|o(?:ut\w*)?|of|conf\w*|psc\w*|settings\w*|custom\w*|ea|cp)
+        (?:[\s:]++(?![-/–—―]|
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
@@ -167,8 +194,49 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
-        ))
-        |\b(?:powershell|pwsh)(?:\.exe)?["']?\s++
+        ))(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)(?=\S)[^\s;&|]++
+          |[\s:]++(?<=[\s:]:)(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[^\s;&|]*+
+          |(?>[\s:]+:)(?=\s))
+         |(?!(?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?:[\s:]|$))\w+(?::(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[^\s;&|]*+)?)
+    \s+)++\s*+
+        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+        (?:
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
+               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
+          | (?:invoke-expression|iex)\(
+          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | sc(?:\.exe)?\s+delete\b
+          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
+          | vssadmin(?:\.exe)?\s+delete\b
+          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+        )
+           |\s*+
+        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+        (?:
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
+               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
+          | (?:invoke-expression|iex)\(
+          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | sc(?:\.exe)?\s+delete\b
+          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
+          | vssadmin(?:\.exe)?\s+delete\b
+          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+        )(?:(?![\r\n])\s|[,"'])*+
+        (?:[-/][a-z?]
+          |[a-z]:(?:[\\/*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\\[\\\w]|\.\.?[\\/]|~[\\/]|[\w.-]++\\[\w.*%$-]
+          |%\w++(?::[^%\r\n]*+)?%(?:[\\/*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\$env:\w|\$[a-z_]\w*+(?:[\\/]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\*(?:\.[\w*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))|[\w.-]++\*\.\w
+          |&&|\|\|
+          |\(?(?:(?![\r\n])\s)*+(?:irm|iwr|curl|wget|new-object|invoke-(?:web|rest)\w+)\s
+          |(?:[\w+/]{2,}+={1,2}|[\w+/]{20}|[\w+/][aqgw][ab][\w+/]a[a-h][\w+/]a)))
+        |\b(?:powershell|pwsh)(?:\.exe)?["']?\s++(?:
+            
     (?:(?![-/–—―]\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[-/–—―]
         (?:(?:w\w*|ex\w*|ep|arg\w*|ve?|ver\w*|in(?:p\w*)?|if|o(?:ut\w*)?|of|conf\w*|psc\w*|settings\w*|custom\w*|ea|cp)
         (?:[\s:]++(?![-/–—―]|
@@ -188,8 +256,11 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
           |[\s:]++(?<=[\s:]:)(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[^\s;&|]*+
           |(?>[\s:]+:)(?=\s))
          |(?!(?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?:[\s:]|$))\w+(?::(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[^\s;&|]*+)?)
-    \s+)*+
-            (?:["']?[-/–—―](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)[\s:]|\s*+
+    \s+)*+["']?[-/–—―](?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)[\s:]++["']?(?:(?:[\w+/]{2,}+={1,2}|[\w+/]{20}|[\w+/][aqgw][ab][\w+/]a[a-h][\w+/]a)|\$[a-z_{(]|\([$'"\[(]|%\w+%)
+           |
+    (?:(?![-/–—―]\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[-/–—―]
+        (?:(?:w\w*|ex\w*|ep|arg\w*|ve?|ver\w*|in(?:p\w*)?|if|o(?:ut\w*)?|of|conf\w*|psc\w*|settings\w*|custom\w*|ea|cp)
+        (?:[\s:]++(?![-/–—―]|
         @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
         (?:
             (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
@@ -202,7 +273,47 @@ pub const WINDOWS_DENY_LAUNCH: &str = r#"(?:\bcmd(?:\.exe)?|%comspec%|\$\{?env:c
           | reg(?:\.exe)?\s+(?:delete|import|restore)\b
           | vssadmin(?:\.exe)?\s+delete\b
           | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
-        ))"#;
+        ))(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)(?=\S)(?!["'][-/–—―])(?:(?:"(?:(?!\b(?:powershell|pwsh)\b)[^"\r\n])*+"|'(?:(?!\b(?:powershell|pwsh)\b)[^'\r\n])*+')(?:[^\s;&|]++)?|[^\s;&|]++)
+          |[\s:]++(?<=[\s:]:)(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[^\s;&|]*+
+          |(?>[\s:]+:)(?=\s))
+         |(?!(?:ec|e(?:n(?:c(?:o(?:d(?:e(?:d(?:c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?)?)?)?)?)?)?)?)(?:[\s:]|$))\w+(?::(?![^\s;&|]*?\b(?:powershell|pwsh)(?:\.exe)?["']?\s)[^\s;&|]*+)?)
+    \s+)++\s*+
+        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+        (?:
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
+               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
+          | (?:invoke-expression|iex)\(
+          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | sc(?:\.exe)?\s+delete\b
+          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
+          | vssadmin(?:\.exe)?\s+delete\b
+          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+        )
+           |\s*+
+        @?(?:(?:[a-z]:)?[\\/\w.-]*[\\/])?
+        (?:
+            (?:del|erase|rd|rmdir|deltree|diskpart|shutdown|taskkill|bcdedit|cipher\s+/w|
+               remove-item|ri|rm|clear-disk|initialize-disk|format-volume|remove-partition|
+               remove-volume|stop-computer|restart-computer|stop-process|invoke-expression|iex)
+               (?:\.exe)?(?=[\s/;&"']|,(?=[a-z]:|[\\/.%"'])|$)
+          | (?:invoke-expression|iex)\(
+          | format(?:\.com|\.exe)?\s+(?:[a-z]:|/)
+          | sc(?:\.exe)?\s+delete\b
+          | reg(?:\.exe)?\s+(?:delete|import|restore)\b
+          | vssadmin(?:\.exe)?\s+delete\b
+          | (?:powershell|pwsh)(?:\.exe)?\s+(?:-\w+\s+)*-e(?:nc(?:odedcommand)?)?\s
+        )(?:(?![\r\n])\s|[,"'])*+
+        (?:[-/][a-z?]
+          |[a-z]:(?:[\\/*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\\[\\\w]|\.\.?[\\/]|~[\\/]|[\w.-]++\\[\w.*%$-]
+          |%\w++(?::[^%\r\n]*+)?%(?:[\\/*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\$env:\w|\$[a-z_]\w*+(?:[\\/]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))
+          |\*(?:\.[\w*]|(?:(?![\r\n])\s)*+(?:["';&|\r\n]|$))|[\w.-]++\*\.\w
+          |&&|\|\|
+          |\(?(?:(?![\r\n])\s)*+(?:irm|iwr|curl|wget|new-object|invoke-(?:web|rest)\w+)\s
+          |(?:[\w+/]{2,}+={1,2}|[\w+/]{20}|[\w+/][aqgw][ab][\w+/]a[a-h][\w+/]a)))"#;
 
 /// `freefall.safety.gate._WIN_SPLIT_VAR`: a cmd variable touching a letter.
 pub const WIN_SPLIT_VAR: &str = r#"(?<=[A-Za-z])%[A-Za-z_][\w#$@.{}()-]*+(?::[^%\r\n]*+)?%|%[A-Za-z_][\w#$@.{}()-]*+(?::[^%\r\n]*+)?%(?=[A-Za-z])|(?<=[A-Za-z])![A-Za-z_][\w#$@.{}()-]*+(?::[^!\r\n]*+)?!|![A-Za-z_][\w#$@.{}()-]*+(?::[^!\r\n]*+)?!(?=[A-Za-z])"#;

@@ -272,7 +272,7 @@ fn ps_string_re() -> &'static Fancy {
 }
 
 /// Python `_PS_BUILT_CALL.sub(_ps_built_name, text)`: `& ('Remove'+'-Item')`
-/// becomes `& Remove-Item`.
+/// becomes `& Remove-Item && `.
 fn join_built_calls(text: &str) -> Result<String, fancy_regex::Error> {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -286,16 +286,41 @@ fn join_built_calls(text: &str) -> Result<String, fancy_regex::Error> {
             let piece = piece?;
             out.push_str(piece.get(1).or_else(|| piece.get(2)).map_or("", |m| m.as_str()));
         }
+        // Python: the && stands for evidence (_WIN_EVIDENCE).
+        out.push_str(" && ");
         last = whole.end();
     }
     out.push_str(&text[last..]);
     Ok(out)
 }
 
-/// Python `re.sub(r"(?<![\"'/])\^(?=[A-Za-z0-9_.-])|`(?=[A-Za-z0-9_.-])", "", text)`:
-/// drop a cmd caret or a PowerShell backtick before a letter, digit, `_`,
-/// `.` or `-`, but not a caret right after a quote or a slash (a regex
-/// anchor). Both look-arounds read the text before this step.
+/// Python `_PS_BACKTICK` at `chars[i]`: a PowerShell backtick before an ASCII
+/// letter, digit, `_`, `.` or `-` that does not open a Markdown code span
+/// (`` `rm -r build` deletes ... ``).
+fn escaping_backtick(chars: &[char], i: usize) -> bool {
+    let next = chars
+        .get(i + 1)
+        .is_some_and(|n| n.is_ascii_alphanumeric() || matches!(n, '_' | '.' | '-'));
+    if chars[i] != '`' || !next {
+        return false;
+    }
+    let word_or_tick = |c: char| matches!(c, '`' | '_') || is_alnum(c);
+    if i.checked_sub(1).is_some_and(|j| word_or_tick(chars[j])) {
+        return true;
+    }
+    let Some(end) = chars[i + 1..].iter().position(|&c| matches!(c, '`' | '\r' | '\n')) else {
+        return true;
+    };
+    let end = i + 1 + end;
+    let closes =
+        chars[end] == '`' && !is_space(chars[end - 1]) && !chars.get(end + 1).is_some_and(|&c| word_or_tick(c));
+    !closes
+}
+
+/// Python `re.sub(rf"(?<![\"'/])\^(?=[A-Za-z0-9_.-])|{_PS_BACKTICK}", "", text)`:
+/// drop a cmd caret before a letter, digit, `_`, `.` or `-`, but not one
+/// right after a quote or a slash (a regex anchor), and an escaping
+/// PowerShell backtick. The look-arounds read the text before this step.
 fn drop_escapes(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -304,8 +329,8 @@ fn drop_escapes(text: &str) -> String {
             .get(i + 1)
             .is_some_and(|n| n.is_ascii_alphanumeric() || matches!(n, '_' | '.' | '-'));
         let prev = i.checked_sub(1).map(|j| chars[j]);
-        let drop = next && (c == '`' || (c == '^' && !matches!(prev, Some('"' | '\'' | '/'))));
-        if !drop {
+        let caret = c == '^' && next && !matches!(prev, Some('"' | '\'' | '/'));
+        if !(caret || escaping_backtick(&chars, i)) {
             out.push(c);
         }
     }
@@ -370,8 +395,8 @@ fn windows_extra_search(text: &str) -> Result<bool, fancy_regex::Error> {
 
 /// Python `_windows_caret_reading(text)` (public #607): caret and backtick
 /// line ends become a space, quotes around a bare word go, every cmd `^`
-/// goes as `_CARET` drops it, and a backtick before a letter, digit, `_`,
-/// `.` or `-` goes. `WINDOWS_DENY_TEXT` reads it as one more text.
+/// goes as `_CARET` drops it, and so does an escaping backtick
+/// ([`escaping_backtick`]). `WINDOWS_DENY_TEXT` reads it as one more text.
 fn windows_caret_reading(text: &str) -> String {
     let n = normalizer();
     let out = n.escape_line.replace_all(text, " ");
@@ -382,10 +407,7 @@ fn windows_caret_reading(text: &str) -> String {
     let chars: Vec<char> = drop_carets(&out).chars().collect();
     let mut result = String::with_capacity(chars.len());
     for (i, &c) in chars.iter().enumerate() {
-        let next = chars
-            .get(i + 1)
-            .is_some_and(|n| n.is_ascii_alphanumeric() || matches!(n, '_' | '.' | '-'));
-        if !(c == '`' && next) {
+        if !escaping_backtick(&chars, i) {
             result.push(c);
         }
     }
@@ -1778,6 +1800,74 @@ mod tests {
             assert!(!windows_deny_text(t), "{t}");
         }
         assert_eq!(drop_carets("^^d^el \"^a '^b /^c"), "del \"^a '^b /^c");
+    }
+
+    #[test]
+    fn a_command_word_in_a_sentence_is_not_a_command() {
+        // tests/test_windows_policy.py ORDINARY_SENTENCES.
+        for t in [
+            "Call RM about the home loan",
+            "Call RD about the diet plan",
+            "Call Del and ask about the invoice",
+            "Shopping\ncall RD clinic\nbuy milk",
+            "call RM",
+            "Please call RM.\nThanks",
+            "To do:\ncall Del, then Grace",
+            "Call RM and/or RD before Friday",
+            "Call RD w/ questions about lunch",
+            "Call RM - urgent",
+            "Call RM -- she is in at 9",
+            "call Del @ 5pm",
+            "Call RM (home loans) at 10:30",
+            "call RM \"Grace\" first",
+            "call RM 'Grace' first",
+            "call RM; then email Del",
+            "Call RD & ask for the plan",
+            "call RD? yes",
+            "Call RM $500 short",
+            "Call RM 24/7",
+            "Call RM ~5pm",
+            "call RM *today*",
+            "Call IEX about the listing",
+            "Call Ri about the shutdown",
+            "call shutdown a success",
+            "Call ERASE, the cleaning company",
+            "(call RM about the rate)",
+            "UPDATE t SET unit=RM WHERE id=1",
+            "UPDATE staff SET role=RD, team=Del WHERE id IN (1, 2)",
+            "set currency=RM",
+            "set unit=RM for Malaysia",
+            "set state=RI in the form",
+            "UPDATE keys SET name=Del WHERE code=46",
+            "\"Del,\" she said",
+            "\"RM,\" wrote Grace, \"is the ringgit\"",
+            "'Del,' said Grace",
+            "\"Rd,\" as in road",
+            "She said: \"Del, come here\"",
+            "In PowerShell, rm is an alias of Remove-Item",
+            "In PowerShell, Remove-Item deletes files",
+            "In cmd, del removes files and rd removes folders",
+            "With pwsh, ri is short for Remove-Item",
+            "Press Cmd, Del and then Return",
+            "Cmd, rm and other words",
+            "What does the pwsh -e switch do?",
+            "What does the powershell -enc switch do?",
+            "Is pwsh -ec the same as -EncodedCommand?",
+            "The powershell -EncodedCommand option takes base64",
+            "Does pwsh -e work on a Mac?",
+            "Use cmd = del on that keyboard",
+            "`rm -r build` deletes the build folder",
+            "`rm -r build`: deletes the build folder",
+            "`del` removes a file and `rd` a folder",
+            "`rd /s` also removes what is inside",
+            "- `rm` removes files\n- `ri` does too",
+            "`Remove-Item -Recurse` deletes a folder.",
+            "`shutdown /r` restarts the PC",
+            "Run it, then:\n`del notes.txt` cleans up",
+        ] {
+            assert!(!windows_deny_text(t), "{t}");
+            assert!(!deny_text(&normalize_for_deny(t)), "{t}");
+        }
     }
 
     #[test]
