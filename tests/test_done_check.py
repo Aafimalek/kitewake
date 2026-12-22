@@ -347,7 +347,8 @@ def codex(listed, steps):
         async def answer(msg):
             await send_message(msg)
             if msg.get("method") == "model/list":
-                rows = [dict(model=m, inputModalities=["text", "image"]) for m in listed]
+                tiers = [dict(id="priority")]
+                rows = [dict(model=m, inputModalities=["text", "image"], serviceTiers=tiers) for m in listed]
                 await t.from_codex.put({"id": msg["id"], "result": {"data": rows}})
 
         t.send = answer
