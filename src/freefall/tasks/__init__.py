@@ -158,4 +158,7 @@ class TaskStore:
 
     def summary(self) -> str:
         rows = self.db.execute("SELECT id, title, status FROM tasks WHERE status!='done' ORDER BY id")
-        return "\n".join(f"#{task_id} [{status}] {title}" for task_id, title, status in rows) or "none"
+        # A title is one line in the planner's context, whatever the model wrote into it.
+        return (
+            "\n".join(f"#{task_id} [{status}] {' '.join(title.split())}" for task_id, title, status in rows) or "none"
+        )

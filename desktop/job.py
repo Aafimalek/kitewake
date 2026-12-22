@@ -235,11 +235,14 @@ class Job(QThread):
                 await aclose_all()
 
     def post(self, fn, *args):
+        """Run fn on the job's loop. False when it has no loop yet or any more: fn never runs."""
         if self.loop and not self.loop.is_closed():
             try:
                 self.loop.call_soon_threadsafe(fn, *args)
+                return True
             except RuntimeError:
                 pass  # loop closed between the check and delivery
+        return False
 
     def finish_recording(self):
         self.release.set()  # The microphone callback must stop accepting chunks immediately.
