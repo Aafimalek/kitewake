@@ -195,7 +195,9 @@ class Config:
     jpeg_quality: int = 70
     change_threshold: float = 1.5  # mean abs diff (0..255) on a small gray thumbnail
     heartbeat_s: float = 2.0  # keep a frame at least this often even if unchanged
-    ring_size: int = 8
+    # About 11 s at the Windows worker's 350 ms a frame. The wait after an action (Brain._settle) looks for the frame
+    # that showed its effect, and a planner's reply takes about 3 s: with 8 frames that one was gone by then.
+    ring_size: int = 32
     display: int = 0  # 0 = display under the cursor, else CGDirectDisplayID index (1-based)
     exclude_bundle_ids: list[str] = field(default_factory=list)
 
