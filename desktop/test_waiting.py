@@ -232,3 +232,59 @@ def test_the_count_leaves_a_selection_in_the_activity_alone(panel):
     panel.log.moveCursor(panel.log.textCursor().MoveOperation.End)
     panel.update_elapsed()
     assert lines(panel)[-1] == "›  Thinking   ·   3 s"
+
+
+def drive(panel, text="rename the file"):
+    """Start a Drive task, as the user does with Drive enabled in Personalize."""
+    panel.prefs["drive"] = True
+    panel.group.buttons()[3].setChecked(True)
+    panel.update_mode()
+    panel.ask.setText(text)
+    panel.submit()
+    return panel.job
+
+
+def act(panel, cmd_id, line):
+    panel.event_received("computer.commands", {"cmds": [dict(cmd_id=cmd_id, line=line)], "desktop_region": None})
+
+
+def test_the_first_time_drive_acts_the_pill_says_how_to_take_over_and_stop(panel):
+    from main import TAKE_OVER
+
+    c = panel.companion
+    c.clock = clock = Clock()
+    task = drive(panel)
+    act(panel, "c_1", "click 640 360")
+    assert pill(panel) == TAKE_OVER == "Move the mouse to take over, Esc twice to stop"
+    assert c.pill.text.accessibleName() == TAKE_OVER
+    clock.t += 2
+    act(panel, "c_2", "press ctrl+s")
+    assert pill(panel) == TAKE_OVER  # for a moment, whatever the steps say meanwhile
+    clock.t += 2
+    c.tick()
+    assert pill(panel) == "Pressing Ctrl+S" and c.pill.text.accessibleName() == "Pressing Ctrl+S"
+    task.result = "Done"
+    panel.complete()
+    drive(panel, "rename it again")
+    act(panel, "c_3", "click 640 360")
+    assert pill(panel) == "Clicking"  # once a session
+
+
+def test_a_takeover_or_question_takes_the_pill_back_from_the_hint(panel):
+    from main import TAKE_OVER
+
+    drive(panel)
+    act(panel, "c_1", "click 640 360")
+    assert pill(panel) == TAKE_OVER
+    panel.summon = lambda: None
+    label(panel, "Paused", paused=True)
+    assert pill(panel) == "Paused: you have control"
+    label(panel, "Resuming")
+    assert pill(panel) == "Resuming"
+
+
+def test_only_drive_says_how_to_take_over(panel):
+    panel.ask.setText("rename the file")
+    panel.submit()  # Dry-run: nothing to take over
+    act(panel, "c_1", "click 640 360")
+    assert pill(panel) == "Clicking" and not panel.told_take_over

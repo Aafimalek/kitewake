@@ -86,6 +86,7 @@ class OnlyTheUser(QObject):
         return time.monotonic() - self.shown < APPROVE_SETTLE or injected()
 
 
+TAKE_OVER = "Move the mouse to take over, Esc twice to stop"  # Drive's first action each session (show_commands)
 MODES = {
     "dry-run": "Plans actions without moving your mouse or typing.",
     "guide": "Points out what to do. You make the clicks.",
@@ -129,6 +130,8 @@ class Panel(QWidget):
         self.wizard = None  # the first-run window, while it is open: no task starts meanwhile
         self.questions = []  # nested: a new request can arrive while an older box is open
         self.restore_after_drive = False
+        self.told_take_over = False  # the pill said TAKE_OVER this session
+        self.live_task = False  # the running task is Live voice (start)
         self.quitting = False
         self.checking = False  # an update check is on its way back
         self.hotkeys = Hotkeys(self)
@@ -938,7 +941,8 @@ class Panel(QWidget):
         self.insert_answer.hide()
         self.save_plan.hide()
         self.steps = {}
-        self.thinking_since = None if job.speech or job.engine.req.live else self.clock()
+        self.live_task = bool(not job.speech and job.engine.req.live)  # Live voice listens: its labels stand
+        self.thinking_since = None if job.speech or self.live_task else self.clock()
         self.began = time.monotonic()
         self.started_at = time.time()
         self.timer.start(500)
@@ -1024,7 +1028,7 @@ class Panel(QWidget):
             self.companion.set_state(State.TRANSCRIBING)
 
     def show_label(self, job, data):
-        if data["label"] == "Listening" and not job.engine.req.live:
+        if data["label"] == "Listening" and not self.live_task:
             # What the brain says before a typed or spoken task starts planning and after it ends: the task is
             # neither listening nor idle then, so the pill keeps saying Thinking (start) or the result (complete).
             return
@@ -1043,7 +1047,7 @@ class Panel(QWidget):
         self.label_ask(self.steering)
         self.status.setText("●  " + data["label"])
         self.companion.set_label(data["label"], paused, step=len(self.steps) + 1)  # the next row of the activity
-        thinking = data["label"] == "Thinking" and not paused and not job.engine.req.live
+        thinking = data["label"] == "Thinking" and not paused and not self.live_task
         if thinking != (self.thinking_since is not None):
             self.thinking_since = self.clock() if thinking else None
             self.draw_activity()
@@ -1208,6 +1212,9 @@ class Panel(QWidget):
             self.step_for(cmd["cmd_id"]).line = safe_line(cmd["line"])
             if text := narrate(cmd):  # the next label the brain sends (Thinking, Waiting for you) replaces it
                 self.companion.set_state(State.WORKING, "Dry run: " + text if cmd.get("mode") == "dry-run" else text)
+                if self.mode == "drive" and not self.told_take_over and self.companion.enabled:  # locked while it runs
+                    self.told_take_over = True  # the first time Drive acts: how to get the computer back
+                    self.companion.notice(TAKE_OVER)
             if self.planner != DEMO:  # the Demo's targets are on its sample screen
                 point = region_point(data.get("desktop_region"), cmd.get("target"))
                 if (label := pointing(cmd)) is None:

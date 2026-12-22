@@ -73,6 +73,7 @@ STIFFNESS = (2 * math.pi / 0.2) ** 2
 DAMPING = 2 * 0.6 * (2 * math.pi / 0.2)
 RETURN_FLIGHT = 40  # px: a kite this far from the pointer after a hold flies back instead of springing
 COUNT_AFTER = 2  # seconds of Thinking before the pill counts them: a quick answer never shows a number
+NOTE_FOR = 4.0  # seconds a note (notice) stays on the pill
 
 
 def flight_seconds(distance, factor=1.0):
@@ -341,13 +342,14 @@ class Pill(QWidget):
     def show_state(self, state, text, stoppable, resumable=False, name=None):
         """name: what a screen reader hears, when the text counts seconds it should not read out each time."""
         self.dot.setStyleSheet(f"color:{state.dot}")
-        self.text.setAccessibleName(name or text)
-        self.say(text)
+        self.say(text, name or text)
         self.resume.setVisible(resumable)
         self.stop.setVisible(stoppable)
         self.adjustSize()
 
-    def say(self, text):
+    def say(self, text, name):
+        if name != self.text.accessibleName():  # an unchanged name is not announced again
+            self.text.setAccessibleName(name)
         if text != self.text.text():
             self.text.setText(text)
             self.adjustSize()
@@ -384,6 +386,7 @@ class Companion:
         self.text = ""
         self.since = 0.0  # when the pill began to show this state
         self.step = 0  # while a task thinks: the number of the step the model plans, from 2 on
+        self.note, self.note_until = "", 0.0  # a few words the pill says over the task's state for a moment
         self.task = False
         self.stoppable = False
         self.reset_at = None
@@ -432,6 +435,8 @@ class Companion:
     def set_state(self, state, text=None, step=0):
         if state != self.state:
             self.since = self.clock()
+        if state not in (State.THINKING, State.WORKING):  # the user is needed, or the task ended: no more note
+            self.note_until = 0.0
         self.state, self.text, self.step = state, text if text is not None else state.value, step
         self.reset_at = None
         yours = self.task and state == State.TAKEN_OVER
@@ -439,6 +444,13 @@ class Companion:
         self.pill.show_state(state, self.words(), stoppable, yours, name=self.words(counted=False))
         self.kite.set_paused(yours)
         self.refresh()
+
+    def notice(self, text):
+        """Say `text` on the pill for a few seconds over what the task does, which it says again after. A state
+        that needs the user, or the task's end, takes the pill back at once."""
+        if self.task and self.state in (State.THINKING, State.WORKING):
+            self.note, self.note_until = text, self.clock() + NOTE_FOR
+            self.set_state(self.state, self.text, self.step)
 
     @property
     def thinking(self):
@@ -448,6 +460,8 @@ class Companion:
     def words(self, now=None, counted=True):
         """What the pill says. While a task thinks, which step it plans and, after a moment, for how long: never
         anything the task types or reads. counted=False: without the seconds."""
+        if (self.clock() if now is None else now) < self.note_until:
+            return self.note
         if not self.thinking:
             return self.text
         parts = [self.text] + ([f"step {self.step}"] if self.step > 1 else [])
@@ -568,7 +582,7 @@ class Companion:
         if self.state == State.IDLE:
             self.pill.hide()
         else:
-            self.pill.say(self.words(now))
+            self.pill.say(self.words(now), self.words(now, counted=False))
             x = round(self.tip.x()) + 34
             screen = QApplication.screenAt(self.tip.toPoint())
             if screen and x + self.pill.width() > screen.geometry().right():
@@ -581,7 +595,8 @@ class Companion:
             return None
         # While a task thinks, the pill's count goes up once a second: the only wake it needs then.
         count_at = self.since + max(COUNT_AFTER, math.floor(now - self.since) + 1) if self.thinking else None
-        deadlines = [t for t in (self.reset_at, self.hold_until, word_at, count_at) if t is not None and t > now]
+        moments = (self.reset_at, self.hold_until, word_at, count_at, self.note_until)
+        deadlines = [t for t in moments if t is not None and t > now]
         # Resting beside the pointer, a mouse move wakes it; on a target or paused, the pointer does not matter.
         beside = now >= self.hold_until and not self.still
         if not self.watch(beside) and beside:
