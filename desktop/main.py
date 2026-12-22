@@ -17,7 +17,7 @@ import pywintypes
 import win32api
 import win32con
 import win32file
-from engine import DEMO, SPEECH, Config, Request
+from engine import ASKING, DEMO, SPEECH, Config, Request
 from history import show_history
 from hotkeys import Hotkeys
 from shortcuts import Shortcut
@@ -132,6 +132,7 @@ class Panel(QWidget):
         self.restore_after_drive = False
         self.told_take_over = False  # the pill said TAKE_OVER this session
         self.live_task = False  # the running task is Live voice (start)
+        self.starting = False  # the running task has not begun to plan or act (start)
         self.quitting = False
         self.checking = False  # an update check is on its way back
         self.hotkeys = Hotkeys(self)
@@ -840,7 +841,8 @@ class Panel(QWidget):
                 with contextlib.suppress(pywintypes.error, OSError):
                     self.dictation.point = win32api.GetCursorPos()
             self.job.finish_recording()
-            self.show_status(self.job, "Transcribing")  # now, not once the recording thread gets to it
+            if not self.job.cancelled.is_set():  # a stopped recording is not transcribed
+                self.show_status(self.job, "Transcribing")  # now, not once the recording thread gets to it
 
     def steer(self, text):
         """Send an update to the task that runs, typed (Send) or spoken. It changes what the task does, never how
@@ -864,7 +866,7 @@ class Panel(QWidget):
             return
         waits = data["paused"] and not resumes
         self.append("Your update: " + data["text"] + ("  ·  it applies when you resume" if waits else ""))
-        self.companion.set_state(self.companion.state, "Got your update")
+        self.companion.notice("Got your update")
         if resumes:
             self.resume_task()
 
@@ -933,7 +935,7 @@ class Panel(QWidget):
         self.erase()
         drive = not job.speech and job.engine.req.mode == "drive"
         self.ink.set_clickable(not drive)
-        self.companion.begin(State.LISTENING if job.speech else State.THINKING, stoppable=not drive)
+        self.companion.begin(State.LISTENING if job.speech else State.STARTING, stoppable=not drive)
         self.candidate = None
         if not job.engine.req.insert:  # an Insert keeps the reply it types
             self.last_answer = ""
@@ -942,7 +944,8 @@ class Panel(QWidget):
         self.save_plan.hide()
         self.steps = {}
         self.live_task = bool(not job.speech and job.engine.req.live)  # Live voice listens: its labels stand
-        self.thinking_since = None if job.speech or self.live_task else self.clock()
+        self.starting = not job.speech  # until the brain says what the task does (show_label)
+        self.thinking_since = None  # the user may still be asked to allow it: the wait for the model starts later
         self.began = time.monotonic()
         self.started_at = time.time()
         self.timer.start(500)
@@ -1026,12 +1029,18 @@ class Panel(QWidget):
         self.status.setText("●  " + status)
         if job.speech and status == "Transcribing":  # a release, or a recording that stopped by itself
             self.companion.set_state(State.TRANSCRIBING)
+        elif status == ASKING:
+            self.companion.set_state(State.WAITING)
 
     def show_label(self, job, data):
         if data["label"] == "Listening" and not self.live_task:
-            # What the brain says before a typed or spoken task starts planning and after it ends: the task is
-            # neither listening nor idle then, so the pill keeps saying Thinking (start) or the result (complete).
+            # What the brain says once a typed or spoken task is allowed, before it plans, and again after it ends:
+            # the task listens to nothing. It starts, or its result is on the way (complete).
+            if self.starting:
+                self.status.setText("●  " + State.STARTING.value)
+                self.companion.set_state(State.STARTING)
             return
+        self.starting = False
         paused = data.get("paused", False)  # the user took over; a stop's "Paused" is not this (Desktop.send)
         if paused and not self.paused:
             self.append(PAUSED_NOTE)
@@ -1068,7 +1077,7 @@ class Panel(QWidget):
         self.ask.setText(text)
         self.show_activity("Transcribed" if self.prefs["autorun"] else "Review your transcript and press Enter to run.")
         if self.runs_dictation():
-            self.companion.set_state(State.THINKING)  # the request runs as soon as the recording's thread ends
+            self.companion.set_state(State.STARTING)  # the request runs as soon as the recording's thread ends
 
     def runs_dictation(self):
         """The dictation's transcript runs as a task on its own when the recording ends (complete)."""
@@ -1298,7 +1307,9 @@ class Panel(QWidget):
         )
         self.timer.stop()
         self.thinking_since = None
-        self.update_elapsed()  # and the activity, without a row still counting, before History keeps it
+        self.update_elapsed()
+        if self.thinking_shown:  # even over a selection: History keeps the activity without the row still counting
+            self.draw_activity()
         if job.result != "Done":
             self.erase()
         for box in self.questions:

@@ -71,19 +71,19 @@ def test_a_recording_that_stops_by_itself_says_transcribing_too(panel):
     assert pill(panel) == "Transcribing"
 
 
-def test_a_spoken_request_goes_from_transcribing_to_thinking_with_nothing_in_between(panel):
+def test_a_spoken_request_goes_from_transcribing_to_its_task_with_nothing_in_between(panel):
     panel.talk()
     recording = panel.job
     panel.release()
     hides = Hides(panel.companion.pill)
     panel.event_received("transcript", "open notepad")
-    assert pill(panel) == "Thinking"  # the request runs next: no wait for the recording's thread to end
+    assert pill(panel) == "Starting"  # the request runs next: no wait for the recording's thread to end
     recording.result = "Ready"
     panel.complete()
     task = panel.job
     assert task is not recording and task.engine.req.text == "open notepad"
     label(panel, "Listening")  # the brain, before it plans: the task is not listening
-    assert pill(panel) == "Thinking" and hides.count == 0
+    assert pill(panel) == "Starting" and hides.count == 0
     label(panel, "Thinking")
     assert pill(panel) == "Thinking" and hides.count == 0
 
@@ -91,22 +91,29 @@ def test_a_spoken_request_goes_from_transcribing_to_thinking_with_nothing_in_bet
 def test_a_typed_request_never_says_listening_while_it_starts(panel):
     panel.ask.setText("open notepad")
     panel.submit()
-    assert pill(panel) == "Thinking"
+    assert pill(panel) == "Starting"
     label(panel, "Listening")
-    assert pill(panel) == "Thinking" and panel.status.text() != "●  Listening"
+    assert pill(panel) == "Starting" and panel.status.text() == "●  Starting"
 
 
-def test_a_spoken_request_that_cannot_run_leaves_no_thinking_pill(panel):
+def test_a_spoken_request_that_cannot_run_leaves_no_pill(panel):
     panel.talk()
     recording = panel.job
     panel.release()
     panel.event_received("transcript", "open notepad")
-    assert pill(panel) == "Thinking"
+    assert pill(panel) == "Starting"
     panel.prefs["drive"] = False
     panel.mode = "drive"  # Drive is off in Personalize: the request does not start
     recording.result = "Ready"
     panel.complete()
     assert panel.job is None and panel.companion.state == State.IDLE and not panel.companion.pill.isVisible()
+
+
+def test_a_release_after_stop_does_not_say_transcribing(panel):
+    panel.talk()
+    panel.cancel()  # Stop, with the talk key still down
+    panel.release()
+    assert panel.status.text() == "Stopping" and pill(panel) != "Transcribing"
 
 
 class Clock:
@@ -173,13 +180,61 @@ def test_the_count_stops_while_the_task_waits_for_the_user_or_has_ended(kite):
     kite.set_label("Waiting for you")
     wake(kite, 5)
     assert kite.pill.text.text() == "Waiting for you"
-    kite.set_state(State.THINKING, "Got your update")
-    wake(kite, 5)
-    assert kite.pill.text.text() == "Got your update"
     kite.set_label("Thinking")
     kite.end("Done")
     wake(kite, 10)
     assert not kite.timer.isActive()  # Done cleared, and an idle kite keeps no timer
+
+
+def test_the_wait_counts_from_when_the_brain_plans_not_from_the_permission_box(panel):
+    from engine import ASKING
+
+    panel.clock = panel.companion.clock = clock = Clock()
+    panel.ask.setText("open notepad")
+    panel.submit()
+    assert pill(panel) == "Starting" and lines(panel) == ["open notepad"]
+    panel.event_received("status", ASKING)  # the worker's "Allow this task?" box is open
+    assert pill(panel) == "Waiting for you"
+    clock.t += 12
+    panel.update_elapsed()
+    panel.companion.tick()
+    assert pill(panel) == "Waiting for you" and lines(panel) == ["open notepad"]
+    label(panel, "Listening")  # allowed: the brain has the task
+    assert pill(panel) == "Starting"
+    clock.t += 1
+    label(panel, "Thinking")
+    assert pill(panel) == "Thinking" and lines(panel)[-1] == "›  Thinking"
+    clock.t += 2
+    panel.update_elapsed()
+    panel.companion.tick()
+    assert pill(panel) == "Thinking · 2 s" and lines(panel)[-1] == "›  Thinking   ·   2 s"
+
+
+def test_stop_stays_put_while_the_seconds_count_up(kite):
+    kite.begin(State.THINKING, stoppable=True)
+    kite.set_label("Thinking", step=2)
+    stop = kite.pill.stop.mapToGlobal(QPoint(0, 0))
+    seen = set()
+    for _ in range(130):  # two minutes of one wait: 1, 2 and 3 digits
+        wake(kite, 1)
+        seen.add(kite.pill.text.text())
+        assert kite.pill.stop.mapToGlobal(QPoint(0, 0)) == stop, kite.pill.text.text()
+    assert "Thinking · step 2 · 111 s" in seen
+    kite.set_label("Working")
+    assert kite.pill.text.minimumWidth() == 0  # and no gap after any other words
+
+
+def test_got_your_update_outlasts_the_next_turns_thinking(panel):
+    panel.companion.clock = clock = Clock()
+    panel.ask.setText("open notepad")
+    panel.submit()
+    label(panel, "Working")
+    panel.event_received("steer", {"text": "use the other one", "paused": False})
+    label(panel, "Thinking")  # the step it waited for ended a moment later
+    assert pill(panel) == "Got your update"
+    clock.t += 4
+    panel.companion.tick()
+    assert pill(panel) == "Thinking · 4 s"
 
 
 def test_the_pill_names_the_step_the_activity_will_show_next(panel):
@@ -199,6 +254,7 @@ def test_the_activity_counts_the_models_wait_live_and_each_step_keeps_its_time(p
     clock = panel.clock = Clock()
     panel.ask.setText("open notepad")
     panel.submit()
+    label(panel, "Thinking")
     assert lines(panel) == ["open notepad", "›  Thinking"]
     clock.t += 2.4
     panel.update_elapsed()  # the panel's own half-second timer while a task runs
@@ -225,6 +281,7 @@ def test_the_count_leaves_a_selection_in_the_activity_alone(panel):
     clock = panel.clock = Clock()
     panel.ask.setText("open notepad")
     panel.submit()
+    label(panel, "Thinking")
     panel.log.selectAll()
     clock.t += 3
     panel.update_elapsed()
@@ -232,6 +289,20 @@ def test_the_count_leaves_a_selection_in_the_activity_alone(panel):
     panel.log.moveCursor(panel.log.textCursor().MoveOperation.End)
     panel.update_elapsed()
     assert lines(panel)[-1] == "›  Thinking   ·   3 s"
+
+
+def test_stopping_with_a_selection_leaves_no_count_in_history(panel):
+    clock = panel.clock = Clock()
+    panel.ask.setText("open notepad")
+    panel.submit()
+    label(panel, "Thinking")
+    clock.t += 5
+    panel.update_elapsed()
+    assert lines(panel)[-1] == "›  Thinking   ·   5 s"
+    panel.log.selectAll()
+    panel.cancel()
+    panel.complete()
+    assert lines(panel) == ["open notepad"] and panel.history[0].log == "open notepad"
 
 
 def drive(panel, text="rename the file"):

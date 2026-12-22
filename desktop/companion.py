@@ -38,6 +38,7 @@ class State(Enum):
     IDLE = ""
     LISTENING = "Listening"
     TRANSCRIBING = "Transcribing"  # the talk key is up: the app, not the brain, says it
+    STARTING = "Starting"  # a task is on its way and its model has not been asked yet: the app says it too
     THINKING = "Thinking"
     WORKING = "Working"
     WAITING = "Waiting for you"
@@ -352,18 +353,25 @@ class Pill(QWidget):
             " QPushButton#run {padding:2px 9px; border-radius:9px; font-size:12px}"
         )
 
-    def show_state(self, state, text, stoppable, resumable=False, name=None):
-        """name: what a screen reader hears, when the text counts seconds it should not read out each time."""
+    def show_state(self, state, text, stoppable, resumable=False, name=None, counts=False):
         self.dot.setStyleSheet(f"color:{state.dot}")
-        self.say(text, name or text)
+        self.say(text, name or text, counts)
         self.resume.setVisible(resumable)
         self.stop.setVisible(stoppable)
         self.adjustSize()
 
-    def say(self, text, name):
+    def say(self, text, name, counts=False):
+        """name: what a screen reader hears, when the text counts seconds it should not read out each time. counts:
+        the text keeps room for its seconds from the start, so Stop never moves from under the pointer."""
         if name != self.text.accessibleName():  # an unchanged name is not announced again
             self.text.setAccessibleName(name)
-        if text != self.text.text():
+        room = 0
+        if counts:
+            self.text.ensurePolished()  # with the style sheet's font
+            advance = self.text.fontMetrics().horizontalAdvance
+            room = max(advance(f"{name} · {str(digit) * 3} s") for digit in range(10)) + 1
+        if text != self.text.text() or room != self.text.minimumWidth():
+            self.text.setMinimumWidth(room)
             self.text.setText(text)
             self.adjustSize()
 
@@ -456,16 +464,19 @@ class Companion:
             self.halt()
         yours = self.task and state == State.TAKEN_OVER
         stoppable = self.task and (self.stoppable or yours)
-        self.pill.show_state(state, self.words(), stoppable, yours, name=self.words(counted=False))
+        self.pill.show_state(state, self.words(), stoppable, yours, self.words(counted=False), self.thinking)
         self.kite.set_paused(yours)
         self.refresh()
 
     def notice(self, text):
         """Say `text` on the pill for a few seconds over what the task does, which it says again after. A state
-        that needs the user, or the task's end, takes the pill back at once."""
+        that needs the user, or the task's end, takes the pill back at once. In any other state it stays until the
+        next one."""
         if self.task and self.state in (State.THINKING, State.WORKING):
             self.note, self.note_until = text, self.clock() + NOTE_FOR
             self.set_state(self.state, self.text, self.step)
+        else:
+            self.set_state(self.state, text)
 
     @property
     def thinking(self):
@@ -608,7 +619,7 @@ class Companion:
         if self.state == State.IDLE:
             self.pill.hide()
         else:
-            self.pill.say(self.words(now), self.words(now, counted=False))
+            self.pill.say(self.words(now), self.words(now, counted=False), self.thinking)
             self.pill.move(self.pill_place())
             self.pill.show()
         if moving or talking:

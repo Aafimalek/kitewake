@@ -857,7 +857,7 @@ def test_a_task_drives_the_pill_from_start_to_done(app, tmp_path):
     try:
         panel.prefs["drive"] = True
         panel.start(job, "Permission")
-        assert c.state == State.THINKING and not c.pill.stop.isVisibleTo(c.pill)  # Drive: Esc twice
+        assert c.state == State.STARTING and not c.pill.stop.isVisibleTo(c.pill)  # Drive: Esc twice
         assert panel.ink.testAttribute(Qt.WA_TransparentForMouseEvents)
         panel.event_received("computer.label.updated", {"label": "Working"})
         assert c.pill.text.text() == "Working"
