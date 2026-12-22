@@ -359,6 +359,18 @@ EMPTY = state(("field", "City", ""))
         (["7"], [("text", "17 contacts", "")], False),
         ([""], [("field", "City", "Arlington")], False),
         ([" \n"], [("field", "City", "Arlington")], False),
+        (["Report"], [("field", "Name", "UntitledReport")], False),  # added to what was there
+        (["Report"], [("field", "Name", "Untitled Report")], False),
+        (["Report"], [("field", "Name", "Untitled Report"), ("text", "Report saved", "")], False),
+        (["200"], [("field", "Price", "1200")], False),
+        (["200"], [("row", "Desk, 1200 USD", "")], False),
+        (["200"], [("row", "Desk, 1,200 USD", "")], False),
+        (["200"], [("row", "Desk, 1 200 USD", "")], False),
+        (["200"], [("row", "Desk, 200.50 USD", "")], False),
+        (["200"], [("row", "Balance -200", "")], False),
+        (["200"], [("row", "Desk, $200", "")], True),
+        (["Ada"], [("row", "Adam Hopper", "")], False),
+        (["C++ (draft)"], [("row", "Added C++ (draft).", "")], True),
     ],
 )
 def test_a_typed_text_has_landed_when_the_app_shows_it(typed, after, landed):
@@ -370,6 +382,14 @@ def test_a_text_the_app_already_showed_proves_nothing():
     listed = [("row", "Arlington", ""), ("field", "City", "")]
     assert not texts_landed(["Arlington"], state(*listed), state(*listed, ("text", "Saved", "")))
     assert texts_landed(["Arlington"], state(*listed), state(*listed, ("text", "Added Arlington", "")))
+
+
+@pytest.mark.parametrize("row", ["Untitled Report", "UntitledReport", "Report Untitled"])
+def test_a_text_added_to_what_a_field_held_proves_nothing(row):
+    """The field said Untitled, `type` added Report to it, and Save cleared the field."""
+    held, after = state(("field", "Name", "Untitled")), state(("field", "Name", ""), ("row", row, ""))
+    assert not texts_landed(["Report"], held, after)
+    assert texts_landed(["Report"], held, state(("field", "Name", ""), ("row", "Report", "")))
 
 
 def test_only_what_the_user_can_read_as_the_text_proves_it():

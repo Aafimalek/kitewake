@@ -108,25 +108,45 @@ def plain(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def shown_texts(table: ElementTable) -> set[str]:
-    """What the app's elements read: their values and names. Not a hint in an
-    empty field, a tooltip or an id. A masked field reads as dots, and a
-    password field is not in the table at all."""
-    return {
-        plain(text) for el in table.elements.values() for key in ("value", "title", "label") if (text := el.get(key))
-    }
+def shown_texts(table: ElementTable, *keys: str) -> set[str]:
+    """What the app's elements read under `keys`: "value", or a name ("title",
+    "label"). Not a hint in an empty field, a tooltip or an id. A masked field
+    reads as dots, and a password field is not in the table at all."""
+    return {plain(text) for el in table.elements.values() for key in keys if (text := el.get(key))}
+
+
+def names_it(name: str, text: str) -> bool:
+    """`name` has `text` as whole words, and a number whole: not 200 in 1200, 1,200, 200.50 or -200."""
+    before, after = r"(?<!\w)", r"(?!\w)"
+    if text[:1].isdigit():
+        before += r"(?<!\d[.,'’\s])(?<![-−])"
+    if text[-1:].isdigit():
+        after += r"(?![.,'’\s]\d)"
+    return re.search(before + re.escape(text) + after, name) is not None
 
 
 def texts_landed(typed: Sequence[str], before: ElementTable | None, after: ElementTable | None) -> bool:
     """Every typed text is in the app now, in an element that did not read so
-    when the reply was planned. Kitewake reads this itself: the check also gets
-    the lines that typed the texts, and has taken them for the screen."""
+    when the reply was planned: as a field's whole value, or in a name as whole
+    words. Typing can add to what a field held (Untitled, then UntitledReport),
+    so a text that shows up only inside a longer value, or next to what a field
+    held, has not landed. Kitewake reads this itself: the check also gets the
+    lines that typed the texts, and has taken them for the screen."""
     if before is None or after is None:
         return False
-    new = shown_texts(after) - shown_texts(before)
-    return all(
-        text in new if len(text) < TOLD_APART else any(text in shown for shown in new) for text in map(plain, typed)
-    )
+    old = shown_texts(before, "value", "title", "label")
+    values, names = shown_texts(after, "value") - old, shown_texts(after, "title", "label") - old
+    held = shown_texts(before, "value")
+
+    def landed(text: str) -> bool:
+        if len(text) < TOLD_APART:
+            return text in values | names
+        joined = {part for v in held for part in (v + text, f"{v} {text}", text + v, f"{text} {v}")}
+        if any(text in v and text != v for v in values) or any(part in shown for part in joined for shown in names):
+            return False
+        return text in values or any(names_it(name, text) for name in names)
+
+    return all(landed(text) for text in map(plain, typed))
 
 
 def for_planner(planner: object, decider: str, config) -> DoneCheck | None:
