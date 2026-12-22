@@ -22,7 +22,7 @@ from history import show_history
 from hotkeys import Hotkeys
 from shortcuts import Shortcut
 from identity import VERSION
-from companion import COUNT_AFTER, Companion, State, injected, region_point
+from companion import COUNT_AFTER, GOT_UPDATE, Companion, State, injected, region_point
 from ink import Ink, anchor
 from job import Job
 from library import Library
@@ -868,7 +868,7 @@ class Panel(QWidget):
             return
         waits = data["paused"] and not resumes and self.resume_with is None
         self.append("Your update: " + data["text"] + ("  ·  it applies when you resume" if waits else ""))
-        self.companion.notice("Got your update")
+        self.companion.notice(GOT_UPDATE)
         if resumes:
             self.resume_task()
 

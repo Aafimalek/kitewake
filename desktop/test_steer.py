@@ -109,7 +109,7 @@ def test_an_update_shows_in_the_activity_and_history_and_the_pill_only_says_it_a
     panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
     panel.event_received("steer", {"text": "and the guest one", "paused": True})
     assert panel.activity[-1] == "Your update: and the guest one  ·  it applies when you resume"
-    assert pill.text.text() == "Got your update" and pill.resume.isVisibleTo(pill)  # still paused, Resume kept
+    assert pill.text.text() == "Paused: you have control" and pill.resume.isVisibleTo(pill)  # Resume stays put
     task.result = "Done"
     task.finished.emit()
     assert "Your update: " + SECRET in panel.history[0].log  # History keeps the task's updates
