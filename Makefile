@@ -179,13 +179,14 @@ TPY := .tools/venv/bin
 # rustfmt all come from it (a Homebrew Rust on PATH has no Windows std).
 TOOLCHAIN_BIN = $(dir $(shell rustup which --toolchain $(RUST_TOOLCHAIN) cargo))
 CARGO = PATH="$(TOOLCHAIN_BIN):$$PATH" cargo
-# Line coverage of the brain on macOS was 81.11% on 15 Dec 2026; the floor
-# sits one point under it. Raise it when coverage goes up, never lower it.
-# Linux and Windows skip the macOS-only modules, so they report coverage
-# without a floor.
-COV_FLOOR := 80.11
+# Line coverage of the brain; each floor sits one point under a measured run.
+# Raise it when coverage goes up, never lower it. CI's python-ubuntu enforces
+# the Linux floor (89.22% on 22 Dec 2026). A Mac also counts the macOS-only
+# modules (81.11% on 15 Dec 2026). Windows CI runs the tests without coverage.
 ifeq ($(shell uname -s),Darwin)
-COV_FAIL_UNDER := $(COV_FLOOR)
+COV_FAIL_UNDER := 80.11
+else ifeq ($(shell uname -s),Linux)
+COV_FAIL_UNDER := 88.22
 else
 COV_FAIL_UNDER := 0
 endif
