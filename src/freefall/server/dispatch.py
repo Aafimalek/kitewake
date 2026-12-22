@@ -569,6 +569,8 @@ class SessionBrain(Brain):
             # goes on. Interrupting here dropped the turn's `done` (public #938).
             return
         if error or timing.extra.get("verdict") == "deny":
+            if self.taken_over:
+                return  # the user took over: the client failed it as interrupted, and the pause decides what follows
             self._done_summary = None
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
@@ -665,6 +667,12 @@ class SessionBrain(Brain):
         result = await super().run(task)
         await self.report_updates()
         return result
+
+    async def _wait_resume(self):
+        await super()._wait_resume()
+        s = self.executor.s
+        s.fresh_after = s.clock.now()  # the next turn plans on a frame from after the grace
+        await s.label("Thinking")  # the client's takeover watch is on again
 
     async def raw(self, lines):
         frame = self.ring.newest()

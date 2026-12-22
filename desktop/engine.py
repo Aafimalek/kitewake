@@ -273,7 +273,14 @@ class Desktop:
         if kind in ("computer.commands", "session.created", "computer.label.updated", "ax.query"):
             self.writer.write((message + "\n").encode())
             await self.writer.drain()
+        if kind == "computer.label.updated":
+            # A stop says "Paused" too. Only a task the user took over waits for Resume. For the panel only.
+            data["paused"] = self.session.paused
         self.notify(kind, data)
+
+    def resume(self):
+        """The panel's or the pill's Resume, on the session's loop (Job.post)."""
+        self.resuming = asyncio.ensure_future(self.session.resume())
 
     async def receive(self, stream):
         started = False
@@ -290,6 +297,8 @@ class Desktop:
                 from freefall.server import routines
 
                 data.setdefault("capabilities", []).append("routines")
+                if not self.req.live:
+                    data["capabilities"].append("pause")  # a takeover pauses the task until Resume (Session.pause)
                 if self.req.drawing:
                     data["capabilities"].extend(["draw", "desktop.draw"])
                 self.approved.set()

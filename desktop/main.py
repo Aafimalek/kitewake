@@ -61,6 +61,7 @@ from freefall.audio import local_speech
 
 
 APPROVE_SETTLE = 0.5  # seconds after a confirmation opens in which Yes does not count, as the Mac's approveSettle
+PAUSED_NOTE = "Paused: you have control. Resume continues the task; Stop or Esc twice ends it."
 APPROVING = {
     QEvent.MouseButtonPress,
     QEvent.MouseButtonRelease,
@@ -144,7 +145,7 @@ class Panel(QWidget):
         self.speaker = None
         self.setObjectName("home")
         self.prefs = scratch() if testing else saved()
-        self.companion = Companion(self.cancel)
+        self.companion = Companion(self.cancel, self.resume_task)
         self.setWindowTitle("Kitewake")
         self.setMinimumWidth(415)
         self.resize(480, 595)
@@ -265,6 +266,10 @@ class Panel(QWidget):
         activity.addWidget(self.save_plan)
         self.live = button("Start Live", lambda: self.submit(True), "normal")
         activity.addWidget(self.live)
+        self.resume = button("▶   Resume", self.resume_task, "run")
+        activity.addWidget(self.resume)
+        self.resume.hide()
+        self.paused = False  # the user took over the running task and it waits for Resume
         self.stop = button("■   Stop", self.cancel, "run")
         activity.addWidget(self.stop)
         self.stop.hide()
@@ -465,8 +470,9 @@ class Panel(QWidget):
         self.mic.setToolTip(self.voice.text())
 
     def open_shortcut(self):
-        """Bring Kitewake forward, but never in the middle of Drive: it would take the focus from the target."""
-        if self.job and self.job.engine.req.mode == "drive":
+        """Bring Kitewake forward, but never in the middle of Drive: it would take the focus from the target.
+        A paused Drive task is the user's until they resume it: the panel offers Resume."""
+        if self.job and self.job.engine.req.mode == "drive" and not self.paused:
             return False
         self.summon()
         return True
@@ -713,6 +719,8 @@ class Panel(QWidget):
             w.setEnabled(not value)
         self.mic.setEnabled(not value or bool(self.job and self.job.speech))
         self.stop.setVisible(value)
+        self.paused = False  # a task starts running and ends unpaused
+        self.resume.hide()
         self.live.setVisible(not value and not demo)
         self.target.setVisible(not demo)
         self.target.setEnabled(not value)
@@ -891,8 +899,29 @@ class Panel(QWidget):
         self.status.setText("●  " + status)
 
     def show_label(self, job, data):
+        paused = data.get("paused", False)  # the user took over; a stop's "Paused" is not this (Desktop.send)
+        if paused and not self.paused:
+            self.append(PAUSED_NOTE)
+            for box in self.questions:
+                box.reject()  # the line it asks about does not run once the user has control
+            if not self.companion.enabled and not self.testing and (not self.isVisible() or self.isMinimized()):
+                # No pill and no panel on screen: the user would not know the task waits for them.
+                self.tray.showMessage("Kitewake", "Paused: you have control. Open Kitewake to resume or stop it.")
+        elif self.paused and data["label"] == "Resuming":
+            self.append("Resumed")
+        self.paused = paused
+        self.resume.setVisible(paused)
         self.status.setText("●  " + data["label"])
-        self.companion.set_label(data["label"])
+        self.companion.set_label(data["label"], paused)
+
+    def resume_task(self):
+        """Resume, on the pill or the panel: hand the paused task back. The brain says Resuming, then Thinking."""
+        if self.job and self.paused:
+            if self.job.engine.req.mode == "drive" and self.isVisible() and not self.isMinimized():
+                # Drive acts on the screen and the panel is hidden from its frames: never leave it in the way.
+                self.restore_after_drive = True
+                self.showMinimized()
+            self.job.post(self.job.engine.resume)
 
     def review_transcript(self, job, text):
         if not job.speech or self.sender() not in (None, job):

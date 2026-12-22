@@ -31,9 +31,9 @@ class Clock:
 @pytest.fixture
 def kite(app):
     """A companion with a fixed pointer and a clock the test moves."""
-    pointer, clock, stops = [QPoint(400, 300)], Clock(), []
-    c = Companion(lambda: stops.append(True), cursor=lambda: pointer[0], clock=clock)
-    c.pointer, c.time, c.stops = pointer, clock, stops
+    pointer, clock, stops, resumes = [QPoint(400, 300)], Clock(), [], []
+    c = Companion(lambda: stops.append(True), lambda: resumes.append(True), cursor=lambda: pointer[0], clock=clock)
+    c.pointer, c.time, c.stops, c.resumes = pointer, clock, stops, resumes
     yield c
     c.configure(False, False, "Normal")
 
@@ -131,6 +131,32 @@ def test_stop_ignores_a_press_the_worker_posted(kite, monkeypatch):
     kite.begin(State.WORKING, stoppable=True)
     QTest.mouseClick(kite.pill.stop, Qt.LeftButton)
     assert kite.stops == []
+    kite.set_label("Paused", paused=True)
+    QTest.mouseClick(kite.pill.resume, Qt.LeftButton)
+    assert kite.resumes == [] and kite.stops == []
+
+
+def test_a_task_the_user_took_over_turns_the_kite_amber_and_offers_resume_and_stop_even_in_drive(kite, monkeypatch):
+    monkeypatch.setattr("companion.injected", lambda: False)
+    kite.configure(True, False, "Normal")
+    kite.begin(State.THINKING, stoppable=False)  # Drive: no Stop while the agent's pointer moves
+    kite.set_label("Working")
+    pill = kite.pill
+    assert not pill.stop.isVisibleTo(pill) and not pill.resume.isVisibleTo(pill) and not kite.kite.paused
+    kite.set_label("Paused", paused=True)
+    assert kite.state == State.TAKEN_OVER and pill.text.text() == "Paused: you have control"
+    assert pill.resume.isVisibleTo(pill) and pill.stop.isVisibleTo(pill)
+    assert kite.kite.paused and State.TAKEN_OVER.dot == State.PAUSED.dot != State.WORKING.dot
+    assert kite.kite.amber.toImage() != kite.kite.picture.toImage()  # the kite itself is drawn amber
+    QTest.mouseClick(pill.resume, Qt.LeftButton)
+    assert kite.resumes == [True]
+    QTest.mouseClick(pill.stop, Qt.LeftButton)
+    assert kite.stops == [True]
+    kite.set_label("Resuming")
+    assert pill.text.text() == "Resuming" and not kite.kite.paused
+    assert not pill.resume.isVisibleTo(pill) and not pill.stop.isVisibleTo(pill)  # Drive again
+    kite.set_label("Paused")  # what a stop says: nothing to resume
+    assert kite.state == State.PAUSED and not pill.resume.isVisibleTo(pill) and not kite.kite.paused
 
 
 @pytest.fixture
@@ -357,6 +383,100 @@ def test_a_task_drives_the_pill_from_start_to_done(app, tmp_path):
     finally:
         c.configure(False, False, "Normal")
         panel.deleteLater()
+
+
+def test_a_paused_pill_stays_put_so_resume_can_be_clicked(kite):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.THINKING, stoppable=False)
+    settle(kite)
+    kite.set_label("Paused", paused=True)
+    settle(kite)
+    button = kite.pill.resume
+    target = button.mapToGlobal(button.rect().center())
+    kite.pointer[0] = target  # the user heads for Resume: the pill must not run ahead of the pointer
+    settle(kite)
+    assert button.rect().contains(button.mapFromGlobal(target))
+    kite.set_label("Resuming")
+    settle(kite)
+    assert (kite.tip - QPointF(target + REST)).manhattanLength() < 1  # it follows the pointer again
+
+
+def test_with_the_companion_off_a_pause_says_so_from_the_tray(task_panel):
+    shown = []
+    task_panel.companion.configure(False, False, "Normal")
+    task_panel.tray.showMessage = lambda *args: shown.append(args)
+    task_panel.testing = False
+    try:
+        task_panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
+    finally:
+        task_panel.testing = True
+    assert len(shown) == 1 and shown[0][1].startswith("Paused: you have control")
+
+
+def test_a_paused_task_offers_resume_on_the_panel_and_its_history_says_paused_and_resumed(app, tmp_path):
+    from engine import Request
+    from job import Job
+    from main import PAUSED_NOTE, Panel
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    c = panel.companion
+    c.configure(True, False, "Normal")
+    job = Job(Request("rename the file", "anthropic:claude-sonnet-4-6", "drive"))
+    job.run = lambda: None
+    posted = []
+    job.post = lambda fn, *args: posted.append(fn)
+    try:
+        panel.prefs["drive"] = True
+        panel.start(job, "Permission")
+        panel.event_received("computer.label.updated", {"label": "Working", "paused": False})
+        assert panel.resume.isHidden() and not panel.open_shortcut()  # Drive keeps the panel away
+        panel.summon = lambda: None
+        panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
+        assert not panel.resume.isHidden() and panel.status.text() == "●  Paused"
+        assert panel.activity[-1] == PAUSED_NOTE and c.state == State.TAKEN_OVER
+        assert panel.open_shortcut()  # the user has control: the panel and its Resume can come forward
+        panel.resume.click()
+        assert posted == [job.engine.resume]
+        panel.event_received("computer.label.updated", {"label": "Resuming", "paused": False})
+        panel.event_received("computer.label.updated", {"label": "Thinking", "paused": False})
+        assert panel.resume.isHidden() and panel.activity[-1] == "Resumed" and c.state == State.THINKING
+        job.result = "Done"  # the task's own result after the resume
+        job.wait()
+        panel.complete()
+        task = panel.history[0]
+        assert task.result == "Done" and PAUSED_NOTE + "\nResumed" in task.log
+        assert panel.status.text() == "●  Done" and panel.resume.isHidden()
+    finally:
+        c.configure(False, False, "Normal")
+        panel.deleteLater()
+
+
+def test_resume_from_the_panel_in_drive_puts_the_panel_away(app, tmp_path):
+    from engine import Request
+    from job import Job
+    from main import Panel
+
+    panel = Panel(testing=True)
+    panel.library.path = tmp_path / "library"
+    job = Job(Request("rename the file", "anthropic:claude-sonnet-4-6", "drive"))
+    job.run = lambda: None
+    job.post = lambda fn, *args: None
+    try:
+        panel.prefs["drive"] = True
+        panel.start(job, "Permission")
+        panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
+        panel.show()  # the user brought the panel forward to press Resume
+        panel.resume.click()
+        assert panel.isMinimized()  # the agent's clicks and keys must not land on it
+    finally:
+        panel.deleteLater()
+
+
+def test_a_stop_says_paused_too_but_offers_no_resume(task_panel):
+    task_panel.event_received("computer.label.updated", {"label": "Paused", "paused": False})
+    assert task_panel.resume.isHidden() and task_panel.companion.state == State.PAUSED
+    assert not task_panel.activity or task_panel.activity[-1] != "Resumed"
 
 
 def test_the_companion_flies_to_the_planners_target(app, tmp_path):
