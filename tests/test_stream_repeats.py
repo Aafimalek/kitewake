@@ -182,108 +182,72 @@ def test_a_live_tool_call_delivered_again_runs_once():
     assert replies == [("c1", {"ok": True, "n": 1}), ("c1", {"ok": True, "n": 1})]
 
 
-# ---------------------------------------------------------------- Codex calls
+# ---------------------------------------------------------------- Codex replies
 
 
-def _codex(turn):
-    from test_chatgpt_provider import MSGS, run_memory
+def _codex(*events):
+    """What the brain runs from these Codex events, and the guard that decided."""
+    from test_chatgpt_provider import MSGS, run_memory, send_all
+
+    async def turn(t):
+        await send_all(t, *events)
 
     async def consume(p):
         g = StreamGuard()
-        return "".join([g.feed(c) async for c in p.stream(MSGS)])
+        out = []
+        async for c in p.stream(MSGS):
+            out.append(g.feed(c))
+            if g.diverged is not None:
+                break
+        return "".join(out), g
 
-    return run_memory(turn, consume)
+    return run_memory(turn, consume)[0]
 
 
-def _call(rid, call, lines):
+def _retry():
     from test_chatgpt_provider import note
 
-    return {"id": rid, **note("item/tool/call", callId=call, tool="freefall_commands", arguments={"lines": lines})}
+    return note("error", error={"message": "stream reset"}, willRetry=True)
 
 
-def test_a_codex_tool_call_delivered_again_runs_once():
-    from test_chatgpt_provider import note
+def test_a_codex_retry_that_writes_the_reply_again_runs_each_line_once():
+    from test_chatgpt_provider import message, usage
 
-    async def turn(t):
-        await t.from_codex.put(_call(7, "c1", ["click 1 1"]))
-        await t.from_codex.put(_call(8, "c1", ["click 1 1"]))  # the same call again
-        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
-
-    text, t = _codex(turn)
-    assert text == "click 1 1\n"
-    assert {m.get("id") for m in t.sent if "result" in m} >= {7, 8}  # both answered, so Codex never waits
-
-
-def _codex_guard(turn):
-    """Like _codex, and also returns the guard, to see whether it distrusted
-    the reply (diverged ends the turn with "started over with different lines")."""
-    from test_chatgpt_provider import MSGS, run_memory
-
-    guards = []
-
-    async def consume(p):
-        g = StreamGuard()
-        guards.append(g)
-        return "".join([g.feed(c) async for c in p.stream(MSGS)])
-
-    (text, _t) = run_memory(turn, consume)
-    return text, guards[0]
-
-
-def test_a_codex_retry_continues_the_reply_and_a_second_press_tab_still_runs():
-    """Codex saves a finished tool call before it runs it, so a retry
-    (willRetry) continues the reply instead of writing it again. A second,
-    deliberate `press tab` after the retry is a new line, not a repeat."""
-    from test_chatgpt_provider import note
-
-    async def turn(t):
-        await t.from_codex.put(_call(7, "c1", ["press tab"]))
-        await t.from_codex.put(note("error", error={"message": "stream reset"}, willRetry=True))
-        await t.from_codex.put(_call(8, "c2", ["press tab"]))
-        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
-
-    text, guard = _codex_guard(turn)
-    assert text == "press tab\npress tab\n"
+    cut = message('type "a"\nclick 640 3')[:-1]  # the stream broke inside the second line
+    text, guard = _codex(*cut, _retry(), *message('type "a"\nclick 640 300\nclick 640 300\ndone "ok"', "b"), usage())
+    assert text == 'type "a"\nclick 640 300\nclick 640 300\ndone "ok"\n'  # the intended repeat still runs
     assert guard.diverged is None
 
 
-def test_a_new_line_after_a_codex_retry_does_not_end_the_turn():
-    from test_chatgpt_provider import note
+def test_a_codex_retry_with_another_plan_stops_the_turn():
+    from test_chatgpt_provider import message, usage
 
-    async def turn(t):
-        await t.from_codex.put(_call(7, "c1", ["press tab"]))
-        await t.from_codex.put(note("error", error={"message": "stream reset"}, willRetry=True))
-        await t.from_codex.put(_call(8, "c2", ["click 10 10", 'done "ok"']))
-        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
-
-    text, guard = _codex_guard(turn)
-    assert text == 'press tab\nclick 10 10\ndone "ok"\n'
-    assert guard.diverged is None
+    text, guard = _codex(
+        *message('type "a"\npress ret')[:-1], _retry(), *message('type "b"\npress return', "b"), usage()
+    )
+    assert text == 'type "a"\n'
+    assert "started its reply over" in guard.diverged
 
 
-def test_a_call_codex_delivers_again_after_a_retry_still_runs_once():
-    from test_chatgpt_provider import note
+def test_a_codex_retry_before_any_line_ran_starts_clean():
+    from test_chatgpt_provider import message, usage
 
-    async def turn(t):
-        await t.from_codex.put(_call(7, "c1", ["click 1 1"]))
-        await t.from_codex.put(note("error", error={"message": "stream reset"}, willRetry=True))
-        await t.from_codex.put(_call(8, "c1", ["click 1 1"]))  # the same saved call again
-        await t.from_codex.put(_call(9, "c2", ['done "ok"']))
-        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
-
-    text, guard = _codex_guard(turn)
-    assert text == 'click 1 1\ndone "ok"\n'
-    assert guard.diverged is None
+    text, guard = _codex(*message("click 640 3")[:-1], _retry(), *message("press tab", "b"), usage())
+    assert text == "press tab\n" and guard.diverged is None
 
 
-def test_chat_text_from_a_failed_codex_attempt_is_dropped():
-    from test_chatgpt_provider import note
+def test_a_codex_message_that_differs_from_what_was_streamed_stops_the_turn():
+    """A piece was lost and `type "ac"` ran for `type "abc"`. Nothing after it runs."""
+    from test_chatgpt_provider import message, note, usage
 
-    async def turn(t):
-        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="click 1 1\n"))
-        await t.from_codex.put(note("error", error={"message": "stream reset"}, willRetry=True))
-        await t.from_codex.put(note("item/agentMessage/delta", itemId="b", delta='click 1 1\ndone "ok"'))
-        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+    whole = message('type "abc"\npress return')[-1]
+    lost = [note("item/agentMessage/delta", itemId="a", delta=d) for d in ('type "a', 'c"\n', "press return")]
+    text, guard = _codex(*lost, whole, usage())
+    assert text == 'type "ac"\n' and guard.diverged is not None
 
-    text, _ = _codex(turn)
-    assert text == 'click 1 1\ndone "ok"\n'
+
+def test_a_codex_message_sent_whole_runs_once():
+    from test_chatgpt_provider import message, usage
+
+    text, guard = _codex(message("press tab\npress tab")[-1], usage())  # no pieces at all
+    assert text == "press tab\npress tab\n" and guard.diverged is None

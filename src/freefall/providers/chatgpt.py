@@ -21,12 +21,14 @@ What Freefall does and does not do here:
   is disabled for this process (the list must be read in full, and the running
   app-server must then report no MCP server on, or the provider stops), the sandbox is read-only, approvals are never
   granted, threads are ephemeral (not saved) and the working directory is an
-  empty folder. The model gets exactly one tool, `freefall_commands`, which
-  hands Freefall command lines back.
-- Lines from that tool are yielded as plain text, so they go through the same
-  LineParser, safety gate and mode (dry-run, background, drive) as every other
-  provider. If Codex starts any other tool, the turn is interrupted and the
-  step fails closed.
+  empty folder. Freefall gives the model no tool.
+- The model writes its command lines as its message. Each finished line is
+  yielded as Codex streams it (`ReplyLines`), so the first action starts while
+  the rest is written, and goes through the same LineParser, safety gate and
+  mode (dry-run, background, drive) as every other provider. (Codex 0.179
+  hands over a tool call only when all of it is written, so lines in a tool
+  call would all wait for the last one.) If Codex starts any tool, the turn is
+  interrupted and the step fails closed.
 
 Each `stream()` call is one ephemeral thread with one turn: the brain sends a
 fresh system prompt and context every turn, so no history is kept in Codex.
@@ -49,41 +51,16 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
+from ..commands import POINTER, Command, parse_line
 from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
-TOOL_NAME = "freefall_commands"
-MAX_LINES_PER_CALL = 24
+MAX_LINES_PER_REPLY = 24
 MAX_LINE_CHARS = 2000
 
-TOOL_DESCRIPTION = (
-    "Hand Freefall the next command lines to run on the user's computer. Each string is one command in the "
-    'Freefall grammar from your instructions (for example: press return, click 412 230, type "hello", '
-    'done "summary"). Freefall checks every line with its safety gate before anything happens.'
-)
-TOOL_SPEC: dict[str, Any] = {
-    "type": "function",
-    "name": TOOL_NAME,
-    "description": TOOL_DESCRIPTION,
-    "inputSchema": {
-        "type": "object",
-        "properties": {
-            "lines": {
-                "type": "array",
-                "items": {"type": "string"},
-                "minItems": 1,
-                "maxItems": MAX_LINES_PER_CALL,
-                "description": "Command lines, in order, one command per string.",
-            }
-        },
-        "required": ["lines"],
-        "additionalProperties": False,
-    },
-}
-
-TOOL_PREAMBLE = (
-    "You are running inside Freefall through the Codex CLI. You have exactly one tool, "
-    f"{TOOL_NAME}. Deliver this turn's command lines by calling {TOOL_NAME} once with all of them, "
-    "then end your turn. Do not write the commands as chat text and do not use any other tool.\n\n"
+REPLY_PREAMBLE = (
+    "You are running inside Freefall through the Codex CLI. You have no tools. Freefall runs each line of your "
+    "message as soon as you finish it. Write this turn's command lines as one message, one command per line and "
+    "nothing else, then end your turn.\n\n"
 )
 
 # Codex features turned off for the Freefall process, when this Codex version
@@ -116,7 +93,7 @@ DISABLE_FEATURES = (
 REQUIRED_DISABLED = ("shell_tool",)
 # Thread items a Freefall turn may contain. Anything else means Codex used a
 # tool it should not have: the turn is interrupted and the step fails.
-ALLOWED_ITEMS = {"userMessage", "agentMessage", "reasoning", "plan", "dynamicToolCall", "contextCompaction"}
+ALLOWED_ITEMS = {"userMessage", "agentMessage", "reasoning", "plan", "contextCompaction"}
 _BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 _V1_APPROVALS = {"execCommandApproval", "applyPatchApproval"}
 _V2_APPROVALS = {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}
@@ -126,10 +103,6 @@ INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
 )
-# Codex 0.140.0 sends every tool call of a reply before that reply's usage event (codex-rs session/turn.rs waits
-# for the calls first), so the usage event can end a step. 0.141 and later, prereleases included, always do;
-# a 0.140 prerelease may predate the change.
-EARLY_END = (0, 141, 0)
 # thread/start answers in 25-185 ms; a thread started ahead that is not answered by then is not waited for.
 SPARE_WAIT_S = 2.0
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
@@ -593,22 +566,19 @@ class CodexClient:
         self._reader: asyncio.Task | None = None
         self.closed = False
         self.account: dict | None = None
-        self.version: tuple[int, ...] = ()  # the app-server's, from its initialize reply; () when unknown
         self.loop = asyncio.get_running_loop()
         # The next step's thread, started ahead (prestart_thread): its thread/start parameters and the request.
         self.spare: tuple[str, asyncio.Future] | None = None
 
     async def start(self) -> None:
         self._reader = asyncio.create_task(self._read_loop())
-        init = await self.request(
+        await self.request(
             "initialize",
             {
                 "clientInfo": {"name": "freefall", "title": "Freefall", "version": __version__},
-                "capabilities": {"experimentalApi": True},  # needed for dynamicTools
             },
             timeout=30,
         )
-        self.version = codex_version(init)
         await self.t.send({"method": "initialized"})
         acct = await self.request("account/read", {}, timeout=30)
         self.account = acct.get("account") if isinstance(acct, dict) else None
@@ -804,30 +774,90 @@ async def close_all() -> None:
 
 
 # ------------------------------------------------------------------------ provider
-def codex_version(init: Any) -> tuple[int, ...]:
-    """The app-server's version from its initialize reply, whose userAgent
-    reads "freefall/0.179.0-alpha.5.1 (Windows ...)"; () when it is not there."""
-    agent = init.get("userAgent") if isinstance(init, dict) else None
-    m = re.match(r"[^/\s]+/(\d+)\.(\d+)\.(\d+)", agent if isinstance(agent, str) else "")
-    return tuple(int(n) for n in m.groups()) if m else ()
+def at_position(line: str) -> bool:
+    """A mouse line aimed at a position in the screenshot (click 412 230)."""
+    cmd = parse_line(line)
+    return isinstance(cmd, Command) and cmd.verb in POINTER
 
 
-def split_lines(raw: Any) -> list[str]:
-    """Tool arguments -> clean command lines (strings only, no blank lines, capped)."""
-    items = raw.get("lines") if isinstance(raw, dict) else raw
-    if isinstance(items, str):
-        items = [items]
-    if not isinstance(items, list):
-        return []
-    out: list[str] = []
-    for item in items[:MAX_LINES_PER_CALL]:
-        if not isinstance(item, str):
-            continue
-        for line in item.replace("\r", "\n").split("\n"):
-            line = line.strip()
-            if line:
-                out.append(line[:MAX_LINE_CHARS])
-    return out[:MAX_LINES_PER_CALL]
+class ReplyLines:
+    """The command lines of one reply, out of Codex's message events.
+
+    `feed` returns each line once its newline is written. The last line has no
+    newline: `end` returns it once the whole reply has arrived, so a line cut
+    in the middle (`click 640 3` for `click 640 300`) never runs. Each line is
+    a Delta at its offset in the reply. A retry, or a finished message that
+    differs from what was streamed, counts as a new attempt, so the brain runs
+    only what did not already run and stops when the two disagree
+    (brain/stream_guard.py).
+
+    From the first line at a screenshot position on, lines wait for the end of
+    the reply. Sent one by one, the effect of the first click reaches the next
+    screenshot before the second click goes out, and the stale-target check
+    then often refuses it, which costs a whole step.
+
+    Text that Codex marks as commentary is not the reply: `chat` keeps it."""
+
+    def __init__(self) -> None:
+        self.attempt = -1
+        self.sent = False  # a line went out, in any attempt
+        self.restart()
+
+    def restart(self) -> None:
+        """Codex asks the model again: the reply starts over."""
+        self.attempt += 1
+        self.chat = ""
+        self._items: dict[str, str] = {}  # message id -> its text, in the order they were written
+        self._commentary: set[str] = set()
+        self._open: str | None = None  # the message being written
+        self._lines = self._offset = 0
+
+    def start(self, item: dict) -> None:
+        self._open = str(item.get("id") or "")
+        if item.get("phase") == "commentary":
+            self._commentary.add(self._open)
+
+    def feed(self, item_id: str, text: str) -> list[Delta]:
+        if item_id in self._commentary:
+            self.chat += text
+            return []
+        self._items[item_id] = self._items.get(item_id, "") + text
+        return self._take(whole=False)
+
+    def finish(self, item: dict) -> list[Delta]:
+        """Codex finished a message and sends all of its text."""
+        item_id, text = str(item.get("id") or ""), item.get("text")
+        self._open = None
+        if item_id in self._commentary or not isinstance(text, str) or self._items.get(item_id, "") == text:
+            return []
+        items = {**self._items, item_id: text}
+        self.restart()
+        self._items = items
+        return self._take(whole=False)
+
+    def end(self) -> list[Delta]:
+        """The whole reply arrived: its last line too."""
+        return self._take(whole=True)
+
+    @property
+    def complete(self) -> bool:
+        """The reply has text and no message is still being written."""
+        return self._open is None and any(t.strip() for t in self._items.values())
+
+    def _take(self, whole: bool) -> list[Delta]:
+        written = "\n".join(self._items.values()).replace("\r", "\n").split("\n")
+        if not whole:
+            written.pop()  # still being written
+        lines = [line.strip()[:MAX_LINE_CHARS] for line in written if line.strip()][:MAX_LINES_PER_REPLY]
+        out = []
+        for line in lines[self._lines :]:
+            if not whole and at_position(line):
+                break
+            out.append(Delta(line + "\n", self._offset, self.attempt))
+            self._offset += len(line) + 1
+        self._lines += len(out)
+        self.sent = self.sent or bool(out)
+        return out
 
 
 def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[str, list[dict]]:
@@ -842,7 +872,7 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[s
     items.append(
         {"type": "text", "text": text or "Look at the screen and choose the next commands.", "text_elements": []}
     )
-    return TOOL_PREAMBLE + system, items
+    return REPLY_PREAMBLE + system, items
 
 
 class ChatGPTProvider:
@@ -930,7 +960,6 @@ class ChatGPTProvider:
             "sandbox": "read-only",
             "approvalPolicy": "never",
             "ephemeral": True,
-            "dynamicTools": [TOOL_SPEC],
             "config": {"web_search": "disabled"},
             "serviceName": "freefall",
         }
@@ -956,17 +985,8 @@ class ChatGPTProvider:
         thread_id = spare or await self._start_thread(client, thread_params)
         queue = client.subscribe(thread_id)
         turn_id = ""
-        finished = False
-        sent_lines = 0
-        text: list[str] = []
-        # Each tool call runs once: Codex can deliver a call again (the same
-        # callId), also after a retry (an `error` with willRetry), which
-        # continues the reply rather than writing it again. The lines go out
-        # as Deltas at their offset in the reply, so the brain passes on only
-        # what did not already run (brain/stream_guard.py).
-        calls_seen: set[str] = set()
-        attempt = 0
-        attempt_len = 0
+        finished = ended = False
+        reply = ReplyLines()
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
             if self.effort:
@@ -1001,82 +1021,58 @@ class ChatGPTProvider:
                     )
                 method = msg.get("method")
                 params = msg.get("params") or {}
-                if "id" in msg:  # a request from Codex
-                    if method == "item/tool/call" and params.get("tool") == TOOL_NAME and not params.get("namespace"):
-                        call = str(params.get("callId") or "")
-                        lines = split_lines(params.get("arguments"))
-                        repeat = bool(call) and call in calls_seen
-                        calls_seen.add(call)
-                        if repeat:
-                            lines = []  # already queued: answer again, run nothing
-                        await client.reply(
-                            msg,
-                            {
-                                "success": True,
-                                "contentItems": [
-                                    {
-                                        "type": "inputText",
-                                        "text": f"Freefall received {len(lines)} line(s). Each one goes through its safety "
-                                        "gate; you will see the result in the next screenshot. End your turn now.",
-                                    }
-                                ],
-                            },
-                        )
-                        for line in lines:
-                            self.timing.mark_token()
-                            sent_lines += 1
-                            yield Delta(line + "\n", attempt_len, attempt)
-                            attempt_len += len(line) + 1
-                        continue
+                item = params.get("item") or {}
+                lines: list[Delta] = []
+                if "id" in msg:  # a request from Codex: an approval or a tool, never allowed
                     await self._deny(client, msg)
                     raise ProviderError(
                         f"Codex asked for {method or 'a tool'}, which Freefall does not allow; the step was stopped"
                     )
                 if method == "item/started":
-                    kind = (params.get("item") or {}).get("type")
-                    tool = (params.get("item") or {}).get("tool")
-                    if kind not in ALLOWED_ITEMS or (kind == "dynamicToolCall" and tool != TOOL_NAME):
+                    kind = item.get("type")
+                    if kind not in ALLOWED_ITEMS:
                         raise ProviderError(
                             f"Codex started a {kind} step, which Freefall does not allow; the step was stopped"
                         )
                     if kind == "userMessage":
                         # This thread is set up and the model is being asked: set the next step's up meanwhile.
                         prestart_thread(client, thread_params)
+                    elif kind == "agentMessage":
+                        reply.start(item)
                 elif method == "item/agentMessage/delta":
-                    text.append(str(params.get("delta") or ""))
+                    lines = reply.feed(str(params.get("itemId") or ""), str(params.get("delta") or ""))
+                elif method == "item/completed" and item.get("type") == "agentMessage":
+                    lines = reply.finish(item)
                 elif method == "thread/tokenUsage/updated":
                     last = (params.get("tokenUsage") or {}).get("last") or {}
                     self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
-                    if sent_lines and client.version >= EARLY_END:
-                        # The reply that carried the lines has ended. Codex
-                        # would now ask the model again only to end the turn
-                        # (1.5 s or more); the finally below interrupts it.
-                        break
+                    if reply.complete:
+                        # Codex reports usage when the model's reply has ended. The step ends with it: a turn
+                        # that went on would plan more without a new screenshot. The finally below interrupts it.
+                        lines, ended = reply.end(), True
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
                     raise ProviderError(codex_error("Codex error", err, self.model))
                 elif method == "error":
-                    # Codex retries the request but continues the reply: a
-                    # tool call it finished was saved before it ran, so the
-                    # retry does not write those lines again. Only the failed
-                    # attempt's chat text is dropped. The lines already sent
-                    # keep their place (attempt and offset unchanged), so a
-                    # deliberate second "press tab" still runs; a call
-                    # delivered twice is caught by its callId above.
-                    text = []
+                    reply.restart()
                 elif method == "turn/completed":
-                    finished = True
+                    finished = ended = True
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
                         raise ProviderError(codex_error("Codex turn failed", err, self.model))
+                    if t.get("status") == "completed":
+                        lines = reply.end()
+                        if not reply.sent and reply.chat.strip():
+                            # The model wrote its lines as commentary only: the parser and the
+                            # safety gate decide what they are, as for any text provider.
+                            lines = [Delta(reply.chat.strip() + "\n", 0, reply.attempt)]
+                for line in lines:
+                    self.timing.mark_token()
+                    yield line
+                if ended:
                     break
-            if not sent_lines and "".join(text).strip():
-                # The model wrote its lines as chat text: the parser and the
-                # safety gate decide what they are, as for any text provider.
-                self.timing.mark_token()
-                yield "".join(text).strip() + "\n"
         except TimeoutError as exc:
             raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:

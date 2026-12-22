@@ -420,22 +420,31 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
         assert e["cwd"] in (str(Path.home().resolve()), str((codex.home / "data" / "chatgpt-workdir").resolve()))
 
 
-def test_tool_lines_are_cleaned_and_capped():
-    assert chatgpt.split_lines({"lines": ["press cmd+t", " ", 3, "a\nb", "  wait 10  "]}) == [
-        "press cmd+t",
-        "a",
-        "b",
-        "wait 10",
-    ]
-    assert chatgpt.split_lines({"lines": 'done "x"'}) == ['done "x"']
-    assert chatgpt.split_lines({"nope": 1}) == [] and chatgpt.split_lines(None) == []
-    assert len(chatgpt.split_lines({"lines": ["wait 1"] * 100})) == chatgpt.MAX_LINES_PER_CALL
-    assert len(chatgpt.split_lines({"lines": ["x" * 5000]})[0]) == chatgpt.MAX_LINE_CHARS
+def reply_text(*deltas):
+    """What a reply streamed in these pieces runs, once it has arrived whole."""
+    reply = chatgpt.ReplyLines()
+    return [line for d in deltas for line in reply.feed("a", d)] + reply.end()
+
+
+def test_reply_lines_are_cleaned_and_capped():
+    assert reply_text("press ctrl+t\n \n\n  wait 10  \r\na") == ["press ctrl+t\n", "wait 10\n", "a\n"]
+    assert reply_text(" \n") == [] and reply_text() == []
+    assert len(reply_text("wait 1\n" * 100)) == chatgpt.MAX_LINES_PER_REPLY
+    assert reply_text("x" * 5000) == ["x" * chatgpt.MAX_LINE_CHARS + "\n"]
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 1000])
+def test_a_reply_reads_the_same_however_codex_cuts_it(size):
+    text = 'press ctrl+l\r\ntype "a\\nb"\n\n  press tab\npress tab\ndone "ok"'
+    pieces = [text[i : i + size] for i in range(0, len(text), size)]
+    lines = reply_text(*pieces)
+    assert lines == ["press ctrl+l\n", 'type "a\\nb"\n', "press tab\n", "press tab\n", 'done "ok"\n']
+    assert [d.offset for d in lines] == [0, 13, 25, 35, 45]  # one reply, no gap and no overlap
 
 
 def test_input_keeps_images_in_memory_and_prompt_in_instructions():
     instructions, items = chatgpt.build_input(MSGS, [FRAME])
-    assert instructions.startswith(chatgpt.TOOL_PREAMBLE) and instructions.endswith("SYSTEM PROMPT")
+    assert instructions.startswith(chatgpt.REPLY_PREAMBLE) and instructions.endswith("SYSTEM PROMPT")
     assert items[0] == {"type": "image", "url": FRAME.data_url()}  # a data URL: no screenshot file on disk
     assert items[1]["type"] == "text" and items[1]["text"] == "Task: open a new Safari tab"
 
@@ -460,12 +469,12 @@ class MemoryTransport(chatgpt.Transport):
         await self.from_codex.put(None)
 
 
-async def fake_codex(t: MemoryTransport, on_turn, user_agent="freefall/0.179.0-alpha.5.1 (Windows 10.0.26300; x86_64)"):
+async def fake_codex(t: MemoryTransport, on_turn):
     while True:
         msg = await t.to_codex.get()
         m, rid = msg.get("method"), msg.get("id")
         if m == "initialize":
-            await t.from_codex.put({"id": rid, "result": {"userAgent": user_agent}})
+            await t.from_codex.put({"id": rid, "result": {"userAgent": "freefall/0.179.0"}})
         elif m == "account/read":
             await t.from_codex.put({"id": rid, "result": {"account": {"type": "chatgpt", "planType": "plus"}}})
         elif m == "mcpServerStatus/list":
@@ -479,10 +488,10 @@ async def fake_codex(t: MemoryTransport, on_turn, user_agent="freefall/0.179.0-a
             await t.from_codex.put({"id": rid, "result": {}})
 
 
-def run_memory(on_turn, consume, **codex):
+def run_memory(on_turn, consume):
     async def go():
         t = MemoryTransport()
-        peer = asyncio.create_task(fake_codex(t, on_turn, **codex))
+        peer = asyncio.create_task(fake_codex(t, on_turn))
         p = chatgpt.ChatGPTProvider("", argv=["codex", "app-server"], transport_factory=lambda argv, cwd: t)
         try:
             return await consume(p), t
@@ -529,73 +538,149 @@ def test_the_chatgpt_picker_lists_visible_vision_models_without_starting_a_turn(
     asyncio.run(go())
 
 
-def test_tool_call_lines_stream_out_and_codex_gets_an_answer():
+USAGE = {"last": {"inputTokens": 1200, "outputTokens": 30}}
+COMPLETED = {"id": "U", "status": "completed"}
+
+
+def message(text, item="a", phase="final_answer", size=5):
+    """One message as Codex 0.179 streams it: started, pieces, the whole text."""
+    started = {"type": "agentMessage", "id": item, "phase": phase, "text": ""}
+    pieces = [text[i : i + size] for i in range(0, len(text), size)]
+    return [
+        note("item/started", item=started),
+        *(note("item/agentMessage/delta", itemId=item, delta=p) for p in pieces),
+        note("item/completed", item={**started, "text": text}),
+    ]
+
+
+def usage():
+    return note("thread/tokenUsage/updated", tokenUsage=USAGE)
+
+
+async def send_all(t, *msgs):
+    for m in msgs:
+        await t.from_codex.put(m)
+
+
+async def collect_chunks(p):
+    async with asyncio.timeout(5):
+        chunks = [c async for c in p.stream(MSGS, images=[FRAME])]
+    await asyncio.sleep(0.05)  # let the fire-and-forget interrupt go out
+    return chunks
+
+
+def test_a_line_runs_while_codex_still_writes_the_next_one():
+    """The first action starts as soon as its line is written, not when the
+    reply ends. The unfinished line (here `click 640 3` of `click 640 300`) waits."""
+
     async def turn(t):
-        await t.from_codex.put(note("item/started", item={"type": "reasoning", "id": "r"}))
-        await t.from_codex.put(
-            {
-                "id": 7,
-                **note(
-                    "item/tool/call",
-                    callId="c",
-                    tool="freefall_commands",
-                    arguments={"lines": ["press cmd+t", 'done "ok"']},
-                ),
-            }
-        )
-        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="All queued."))
-        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
+        await send_all(t, *message("press ctrl+t\nclick 640 3")[:-1])  # no item/completed, no usage: still writing
 
     async def consume(p):
-        return [c async for c in p.stream(MSGS, images=[FRAME])]
+        gen = p.stream(MSGS, images=[FRAME])
+        async with asyncio.timeout(5):
+            first = await gen.__anext__()
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.1):
+                await gen.__anext__()
+        return first
 
-    chunks, t = run_memory(turn, consume)
-    assert chunks == ["press cmd+t\n", 'done "ok"\n']  # the chat text after the tool call is not a command
-    answer = next(m for m in t.sent if m.get("id") == 7)
-    assert answer["result"]["success"] is True and answer["result"]["contentItems"][0]["type"] == "inputText"
+    first, t = run_memory(turn, consume)
+    assert first == "press ctrl+t\n" and (first.offset, first.attempt) == (0, 0)
     start = next(m for m in t.sent if m.get("method") == "thread/start")["params"]
     assert start["sandbox"] == "read-only" and start["approvalPolicy"] == "never" and start["ephemeral"] is True
-    assert [tool["name"] for tool in start["dynamicTools"]] == ["freefall_commands"]
+    assert "dynamicTools" not in start
     init = next(m for m in t.sent if m.get("method") == "initialize")["params"]
-    assert init["capabilities"] == {"experimentalApi": True}
+    assert "capabilities" not in init  # no experimental API
+
+
+def test_lines_at_a_screenshot_position_wait_for_the_whole_reply():
+    """A click that goes out alone changes the screen before the next one is
+    written, and the stale-target check refuses that one: a step lost."""
+    reply = chatgpt.ReplyLines()
+    written = "press #2\nclick 10 20\nclick 30 40\npress tab\n"
+    assert reply.feed("a", written) == ["press #2\n"]
+    assert reply.end() == ["click 10 20\n", "click 30 40\n", "press tab\n"]
+
+
+def test_a_step_ends_when_its_reply_ends():
+    """Codex reports usage as the reply ends. Freefall does not wait for more:
+    a turn that went on would plan on without a new screenshot."""
+
+    async def turn(t):
+        await send_all(t, *message('press ctrl+t\ndone "ok"'), usage())
+        await send_all(t, *message("press ctrl+t", item="b"), usage())  # Codex asked the model again
+
+    async def consume(p):
+        return await collect_chunks(p), (p.timing.input_tokens, p.timing.output_tokens)
+
+    (chunks, tokens), t = run_memory(turn, consume)
+    assert chunks == ["press ctrl+t\n", 'done "ok"\n']
+    assert tokens == (1200, 30)
+    assert any(m.get("method") == "turn/interrupt" and m["params"] == {"threadId": "T", "turnId": "U"} for m in t.sent)
+
+
+def test_a_reply_whose_usage_never_comes_ends_with_the_turn():
+    async def turn(t):
+        await send_all(t, *message('press ctrl+t\ndone "ok"'), note("turn/completed", turn=COMPLETED))
+
+    chunks, t = run_memory(turn, collect_chunks)
+    assert chunks == ["press ctrl+t\n", 'done "ok"\n']
     assert not any(m.get("method") == "turn/interrupt" for m in t.sent)  # completed turns are not interrupted
 
 
-USAGE = {"last": {"inputTokens": 1200, "outputTokens": 30}}
-
-
-def tool_call(rid, call, lines):
-    return {"id": rid, **note("item/tool/call", callId=call, tool="freefall_commands", arguments={"lines": lines})}
-
-
-def test_a_step_ends_when_the_reply_that_carried_its_lines_ends():
-    """After our answer to the tool call, Codex asks the model again only to
-    end the turn, 1.5 s or more on real models. The step does not wait for it."""
-
+def test_usage_reported_before_the_message_is_finished_does_not_end_the_step():
     async def turn(t):
-        await t.from_codex.put(tool_call(7, "c", ["press cmd+t", 'done "ok"']))
-        await t.from_codex.put(note("thread/tokenUsage/updated", tokenUsage=USAGE))
-        # No turn/completed: Codex is still asking the model.
+        *writing, finished = message("press tab\npress return")
+        await send_all(t, *writing[:-1], usage(), writing[-1], finished, usage())
+
+    assert run_memory(turn, collect_chunks)[0] == ["press tab\n", "press return\n"]
+
+
+@pytest.mark.parametrize("status", ["failed", "interrupted"])
+def test_the_line_being_written_when_a_turn_breaks_off_never_runs(status):
+    async def turn(t):
+        ended = {"id": "U", "status": status, "error": {"message": "stream reset"}}
+        await send_all(t, *message("press tab\nclick 640 3")[:-1], note("turn/completed", turn=ended))
 
     async def consume(p):
-        async with asyncio.timeout(5):
-            chunks = [c async for c in p.stream(MSGS, images=[FRAME])]
-        await asyncio.sleep(0.05)  # let the fire-and-forget interrupt go out
-        t = next(iter(chatgpt._CLIENTS.values())).t
-        await t.from_codex.put(tool_call(8, "late", ["press return"]))  # from the interrupted turn
-        await asyncio.sleep(0.05)
-        return chunks, (p.timing.input_tokens, p.timing.output_tokens)
+        got = []
+        try:
+            async for chunk in p.stream(MSGS):
+                got.append(chunk)
+        except ProviderError as exc:
+            assert status == "failed" and "stream reset" in str(exc)
+        return got
 
-    (chunks, tokens), t = run_memory(turn, consume)
-    assert chunks == ["press cmd+t\n", 'done "ok"\n']
-    assert tokens == (1200, 30)
-    assert any(m.get("method") == "turn/interrupt" and m["params"] == {"threadId": "T", "turnId": "U"} for m in t.sent)
-    assert {"id": 8, "error": {"code": -32601, "message": "not supported by Freefall"}} in t.sent
+    assert run_memory(turn, consume)[0] == ["press tab\n"]
+
+
+def test_commentary_never_runs_next_to_the_reply():
+    async def turn(t):
+        chat = message("press tab\nLooking for the button.\n", item="c", phase="commentary")
+        await send_all(t, *chat, *message("press tab\npress return"), usage())
+
+    assert run_memory(turn, collect_chunks)[0] == ["press tab\n", "press return\n"]
+
+
+def test_a_reply_written_only_as_commentary_waits_for_the_turn_to_end():
+    async def turn(t):
+        chat = message('press tab\ndone "ok"', phase="commentary")
+        await send_all(t, *chat, usage(), note("turn/completed", turn=COMPLETED))
+
+    assert run_memory(turn, collect_chunks)[0] == ['press tab\ndone "ok"\n']
+
+
+def test_two_messages_in_one_reply_run_in_order():
+    async def turn(t):
+        await send_all(t, *message("press tab"), *message("press return", item="b"), usage())
+
+    assert run_memory(turn, collect_chunks)[0] == ["press tab\n", "press return\n"]
 
 
 async def numbered_codex(t: MemoryTransport, refuse=(), unanswered=(), stalled=()):
     """Codex with numbered threads (T1, T2, ...). A turn records the user
-    message, then calls the tool once and reports usage, on its own thread.
+    message, then writes one line and reports usage, on its own thread.
     A turn on a thread in `refuse` fails; a thread/start in `unanswered` and a turn/start
     on a thread in `stalled` get no reply."""
     threads = 0
@@ -621,8 +706,8 @@ async def numbered_codex(t: MemoryTransport, refuse=(), unanswered=(), stalled=(
             await t.from_codex.put({"id": rid, "result": {"turn": {"id": "U", "status": "inProgress"}}})
             await t.from_codex.put({"method": "item/started", "params": {**on, "item": {"type": "userMessage"}}})
             await asyncio.sleep(0.05)  # the model writes its reply
-            call = {**on, "callId": p["threadId"], "tool": "freefall_commands", "arguments": {"lines": ["click 10 10"]}}
-            await t.from_codex.put({"id": 100 + threads, "method": "item/tool/call", "params": call})
+            line = {**on, "itemId": "a", "delta": "click 10 10"}
+            await t.from_codex.put({"method": "item/agentMessage/delta", "params": line})
             await t.from_codex.put({"method": "thread/tokenUsage/updated", "params": {**on, "tokenUsage": USAGE}})
         elif m == "turn/interrupt":
             await t.from_codex.put({"id": rid, "result": {}})
@@ -663,7 +748,7 @@ def test_the_next_step_runs_on_a_thread_started_during_this_one():
     assert started == [0, 2]  # the second step's thread existed before that step began
     assert [p["threadId"] for p in sent_params(sent, "turn/start")] == ["T1", "T2"]
     first, spare = sent_params(sent, "thread/start")[:2]
-    assert spare == first  # the same locked-down thread: ephemeral, read-only, one tool, the same instructions
+    assert spare == first  # the same locked-down thread: ephemeral, read-only, no tool, the same instructions
 
 
 def test_a_thread_started_with_other_instructions_is_not_used():
@@ -693,63 +778,6 @@ def test_a_thread_started_ahead_that_codex_never_answers_does_not_hold_the_step(
     out, started, sent = run_steps([MSGS, MSGS], unanswered={"T2"})  # each step must end within 5 s
     assert out == [["click 10 10\n"], ["click 10 10\n"]]
     assert [p["threadId"] for p in sent_params(sent, "turn/start")] == ["T1", "T3"]
-
-
-def test_every_tool_call_in_the_reply_runs_in_order():
-    async def turn(t):
-        await t.from_codex.put(tool_call(7, "c1", ["click 10 10"]))
-        await t.from_codex.put(tool_call(8, "c2", ['type "hi"', 'done "ok"']))
-        await t.from_codex.put(note("thread/tokenUsage/updated", tokenUsage=USAGE))
-
-    async def consume(p):
-        async with asyncio.timeout(5):
-            return [c async for c in p.stream(MSGS)]
-
-    chunks, t = run_memory(turn, consume)
-    assert chunks == ["click 10 10\n", 'type "hi"\n', 'done "ok"\n']
-    assert {m.get("id") for m in t.sent if "result" in m} >= {7, 8}
-
-
-@pytest.mark.parametrize(
-    "user_agent",
-    ["codex_cli_rs/0.130.0 (Windows 10.0.26100; x86_64)", "freefall/0.140.0-alpha.3 (Windows)", "codex-stub/0.0"],
-)
-def test_an_older_or_unknown_codex_keeps_a_call_sent_after_the_usage_event(user_agent):
-    """Before 0.140, Codex sent a reply's usage event before it waited for its
-    later tool calls, so the step waits for the turn to end as it used to."""
-
-    async def turn(t):
-        await t.from_codex.put(tool_call(7, "c1", ["click 10 10"]))
-        await t.from_codex.put(note("thread/tokenUsage/updated", tokenUsage=USAGE))
-        await t.from_codex.put(tool_call(8, "c2", ['type "hi"']))
-        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
-
-    async def consume(p):
-        async with asyncio.timeout(5):
-            chunks = [c async for c in p.stream(MSGS)]
-        await asyncio.sleep(0.05)
-        return chunks
-
-    chunks, t = run_memory(turn, consume, user_agent=user_agent)
-    assert chunks == ["click 10 10\n", 'type "hi"\n']
-    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)
-
-
-def test_lines_written_as_chat_text_wait_for_codex_to_end_the_turn():
-    async def turn(t):
-        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta="press cmd+t\n"))
-        await t.from_codex.put(note("item/agentMessage/delta", itemId="a", delta='done "ok"'))
-        await t.from_codex.put(note("thread/tokenUsage/updated", tokenUsage=USAGE))
-        await t.from_codex.put(note("turn/completed", turn={"id": "U", "status": "completed"}))
-
-    async def consume(p):
-        chunks = [c async for c in p.stream(MSGS)]
-        await asyncio.sleep(0.05)
-        return chunks
-
-    chunks, t = run_memory(turn, consume)
-    assert chunks == ['press cmd+t\ndone "ok"\n']
-    assert not any(m.get("method") == "turn/interrupt" for m in t.sent)
 
 
 def test_a_cancelled_request_is_cancelled_at_every_loop_step():
@@ -797,12 +825,7 @@ def test_a_cancel_that_lands_as_a_message_arrives_still_cancels_the_turn():
     outcome: dict = {}
 
     async def turn(t):
-        await t.from_codex.put(
-            {
-                "id": 7,
-                **note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ['done "ok"']}),
-            }
-        )
+        await send_all(t, *message('done "ok"\n'))
 
     async def consume(p):
         async def read():
@@ -837,6 +860,7 @@ def test_a_cancel_that_lands_as_a_message_arrives_still_cancels_the_turn():
         {"type": "webSearch", "id": "w", "query": "x"},
         {"type": "mcpToolCall", "id": "m", "server": "s", "tool": "t"},
         {"type": "dynamicToolCall", "id": "d", "tool": "something_else"},
+        {"type": "dynamicToolCall", "id": "d", "tool": "freefall_commands"},
     ],
 )
 def test_any_other_tool_stops_the_step_and_interrupts_codex(item):
@@ -851,6 +875,22 @@ def test_any_other_tool_stops_the_step_and_interrupts_codex(item):
 
     _, t = run_memory(turn, consume)
     assert {"method": "turn/interrupt", "id": t.sent[-1]["id"], "params": {"threadId": "T", "turnId": "U"}} in t.sent
+
+
+def test_a_tool_call_runs_nothing_and_stops_the_step():
+    """Freefall gives Codex no tool, so any call is one it should not make."""
+
+    async def turn(t):
+        call = {"callId": "c", "tool": "freefall_commands", "arguments": {"lines": ["press return"]}}
+        await send_all(t, {"id": 9, **note("item/tool/call", **call)})
+
+    async def consume(p):
+        with pytest.raises(ProviderError, match="does not allow"):
+            async for chunk in p.stream(MSGS):
+                pytest.fail(f"ran {chunk!r}")
+
+    _, t = run_memory(turn, consume)
+    assert {"id": 9, "error": {"code": -32601, "message": "not supported by Freefall"}} in t.sent
 
 
 def test_approval_requests_are_cancelled():
@@ -925,12 +965,7 @@ def test_stopping_mid_turn_interrupts_codex():
     """Esc twice cancels the brain's task while Codex is still thinking."""
 
     async def turn(t):
-        await t.from_codex.put(
-            {
-                "id": 7,
-                **note("item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ["press cmd+t"]}),
-            }
-        )
+        await send_all(t, *message("press cmd+t\n"))
 
     async def consume(p):
         gen = p.stream(MSGS)
@@ -980,9 +1015,9 @@ def test_shell_attempt_from_stub_fails_closed(codex, monkeypatch):
         collect(provider_for(codex))
 
 
-def test_lines_written_as_text_still_go_to_the_parser(codex, monkeypatch):
-    codex.mode("text")
-    assert collect(provider_for(codex)) == 'press cmd+t\ndone "typed as text"\n'
+def test_lines_written_as_commentary_still_go_to_the_parser(codex, monkeypatch):
+    codex.mode("commentary")
+    assert collect(provider_for(codex)) == 'press cmd+t\ndone "opened a new Safari tab"\n'
 
 
 def test_a_hung_turn_times_out_and_is_interrupted(codex, monkeypatch):
@@ -1050,7 +1085,7 @@ async def send(ws, kind, **data):
 
 def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
     """The done check: speech-free text task -> Freefall brain -> chatgpt: provider ->
-    stub Codex app-server -> freefall_commands tool -> safety gate -> dry-run
+    stub Codex app-server -> message lines -> safety gate -> dry-run
     command for the FixtureApp client, acknowledged, task done."""
     cfg = Config(provider="chatgpt:", decider="local", codex_bin=codex.exe, data_dir=str(codex.home / "data"))
 

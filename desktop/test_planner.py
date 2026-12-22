@@ -172,10 +172,11 @@ def test_a_signed_out_server_never_receives_the_next_task(servers):
     assert all(len(server.threads) == 1 for server in servers)
 
 
-def test_the_planner_tool_does_not_tell_windows_to_use_mac_shortcuts(servers):
+def test_codex_gives_the_planner_no_tool_and_no_mac_shortcuts(servers):
     run_task()
-    tool = servers[0].threads[0]["dynamicTools"][0]
-    assert "Mac" not in tool["description"] and "cmd+" not in tool["description"]
+    [thread] = servers[0].threads[:1]
+    assert "dynamicTools" not in thread
+    assert "Mac" not in thread["baseInstructions"] and "cmd+" not in thread["baseInstructions"]
 
 
 def test_a_local_command_neither_starts_nor_evicts_the_planner(servers, monkeypatch):
