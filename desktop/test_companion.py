@@ -31,10 +31,8 @@ class Clock:
 @pytest.fixture
 def watched(monkeypatch):
     """Each window Windows was asked to post mouse moves to (None: stop), instead of asking it."""
-    import companion
-
     asked = []
-    monkeypatch.setattr(companion, "watch_pointer", lambda hwnd: asked.append(hwnd) or True)
+    monkeypatch.setattr("companion.watch_pointer", lambda hwnd: asked.append(hwnd) or True)
     return asked
 
 
