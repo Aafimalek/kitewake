@@ -135,6 +135,18 @@ def test_an_account_without_the_fast_model_is_told_that_tasks_stay_balanced(app,
         dialog.deleteLater()
 
 
+def test_a_model_list_that_cannot_be_read_does_not_say_the_account_lacks_the_fast_model(app, panel):
+    panel.prefs["model"], panel.prefs["chatgpt_speed"] = "chatgpt:default", "Fast"
+    dialog = settings(panel)
+    dialog.show()
+    try:
+        wait_until(app, lambda: "could not read the model list" in words(dialog))
+        assert "does not list" not in words(dialog)
+        assert "next task checks it again" in words(dialog) and "Balanced" in words(dialog)
+    finally:
+        dialog.deleteLater()
+
+
 def test_a_saved_chatgpt_model_survives_an_unavailable_list_and_can_return_to_default(app, panel):
     panel.prefs["model"] = "chatgpt:large"
     dialog = settings(panel)
