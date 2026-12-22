@@ -19,11 +19,9 @@ from test_pause_resume import planner_for
 from test_server import frame, send, until
 
 from freefall.brain import done_check, loop
-from freefall.brain.done_check import Act, DoneCheck, Typed, for_planner, texts_landed, typed_texts
+from freefall.brain.done_check import DoneCheck, for_planner
 from freefall.brain.prompt import DONE_IN_REPLY as ASKS
-from freefall.commands import parse_line
 from freefall.config import Config
-from freefall.elements import parse_table
 from freefall.providers import chatgpt
 from freefall.providers.base import Message, ProviderError
 from freefall.providers.fake import FakeProvider
@@ -113,9 +111,9 @@ async def table(ws, rows, seq):
     await send(ws, "ax.elements", table=f"t{seq}", frame_seq=seq, frame=[128, 96], elements=rows)
 
 
-def run_task(monkeypatch, script, check, second_s, still=False, before=None, after=None, answers=None, **config):
+def run_task(monkeypatch, script, check, second_s, still=False, before=None, after=None, **config):
     """Run one Background task to its end; each action changes the screen, unless it is `still`. before, after: the
-    app's elements when the task starts and with every frame since. answers: what the client's result says, by line."""
+    app's elements when the task starts and with every frame since."""
     fake = Streamed(script, second_s) if isinstance(second_s, list) else Planner(script, second_s)
     planner = planner_for(monkeypatch, fake)
     monkeypatch.setattr(done_check, "for_planner", lambda *_: check)
@@ -145,8 +143,7 @@ def run_task(monkeypatch, script, check, second_s, still=False, before=None, aft
                     if kind == "computer.commands":
                         cmd = data["cmds"][0]
                         seen.lines.append(cmd["line"])
-                        said = dict(cmd_id=cmd["cmd_id"], at=1, ok=True) | (answers or {}).get(cmd["line"], {})
-                        await send(ws, "computer.command.results", results=[said])
+                        await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
                         if not still and not cmd["line"].startswith("done"):
                             await asyncio.sleep(0.03)
                             await ws.send(frame(seq, ("gray", "navy", "olive", "teal")[seq % 4]))
@@ -267,266 +264,24 @@ FORM = els(("field", "City", ""), ("button", "Save", ""))
         'type "Water plants"\nwait 10',
         'type "Water plants"\nmove 4 6',
         "press ctrl+s",
+        "press ctrl+v\nclick 4 6",  # a paste can miss its field as well
+        'type #1 "Arlington"\npress #2',  # a form saved without the city says "Contact saved" as well
+        'type #1 "Arlington"\nclick 4 6\nscroll 4 6 0 120',
         "hold shift",
         "click 4 6\nrelease shift",
     ],
 )
-def test_after_typing_or_a_key_press_the_planner_looks_itself(monkeypatch, lines):
+def test_after_any_typing_or_key_press_the_planner_looks_itself(monkeypatch, lines):
     """The check reads the commands along with the screen, and took typed text for text on the screen."""
     check = Check(True)  # what it might say, wrongly
     seen = run_task(monkeypatch, [f"{lines}\ndone\n", 'done "looked"\n'], check, 0.1, before=FORM, after=FORM)
     assert check.asked == [] and seen.result.summary == "looked"
 
 
-@pytest.mark.parametrize("line", ["press #2", "click 4 6", "scroll 4 6 0 120", "press ctrl+a\nclick 4 6"])
+@pytest.mark.parametrize("line", ["press #2", "click 4 6", "scroll 4 6 0 120", "click 4 6\npress #2"])
 def test_after_a_click_or_an_element_press_the_check_looks(monkeypatch, line):
     seen = run_task(monkeypatch, [f"{line}\ndone\n"], Check("Saved"), SLOW, before=FORM, after=FORM)
     assert seen.result.summary == "Saved"
-
-
-CONTACT = [("field", "Name", ""), ("field", "City", ""), ("button", "Save", ""), ("text", "2 contacts", "")]
-SAVE = 'type #1 "Grace Hopper"\ntype #2 "Arlington"\npress #3\ndone\n'
-
-
-def saved(city):
-    """The app's elements after Save: the list shows each contact with its city."""
-    row = ("row", f"Grace Hopper, {city}" if city else "Grace Hopper", "")
-    return els(*CONTACT[:3], ("text", "Contact saved", ""), row)
-
-
-def test_no_check_is_asked_about_a_form_saved_with_an_empty_field(monkeypatch):
-    """The text was lost before Save. The check would see "Contact saved" and the line that typed it. Its yes
-    could not count, so it is not asked and costs nothing."""
-    check = Check("Contact saved")
-    seen = run_task(monkeypatch, [SAVE, 'done "looked"\n'], check, 0.3, before=els(*CONTACT), after=saved(""))
-    assert check.asked == [] and seen.result.summary == "looked"
-
-
-def test_a_yes_counts_once_every_typed_text_is_in_the_app(monkeypatch):
-    check = Check("Contact saved")
-    seen = run_task(monkeypatch, [SAVE], check, SLOW, before=els(*CONTACT), after=saved("Arlington"))
-    assert (seen.result.status, seen.result.summary) == ("done", "Contact saved")
-
-
-def test_a_text_that_is_gone_by_the_time_the_check_says_yes_does_not_count(monkeypatch):
-    """The app showed it when the check was asked, and dropped it without a change worth a second look."""
-
-    async def dropped(look):
-        check.brain.elements.receive(dict(table="gone", frame_seq=99, frame=[128, 96], elements=saved("")))
-
-    check = Check("Contact saved", during=dropped)
-    script = [SAVE, 'done "looked"\n']
-    seen = run_task(monkeypatch, script, check, 0.3, before=els(*CONTACT), after=saved("Arlington"))
-    assert len(check.asked) == 1 and seen.result.summary == "looked"
-
-
-def test_on_the_last_turn_a_typed_text_that_is_missing_leaves_the_done_unverified(monkeypatch):
-    seen = run_task(
-        monkeypatch, [SAVE], Check("Contact saved"), SLOW, before=els(*CONTACT), after=saved(""), max_turns=1
-    )
-    assert seen.result.status == "unverified"
-
-
-def test_app_state_from_before_the_last_action_proves_nothing(monkeypatch):
-    """The text was on screen while it was typed, and the client has not read the app again since Save."""
-    planned = els(*CONTACT)
-    monkeypatch.setattr(loop.Brain, "_claim", with_old_state(loop.Brain._claim, saved("Arlington")))
-    seen = run_task(monkeypatch, [SAVE, 'done "looked"\n'], Check("Contact saved"), 0.8, before=planned)
-    assert seen.result.summary == "looked"
-
-
-def with_old_state(claim, rows):
-    def made(self, summary):
-        self.elements.receive(dict(table="old", frame_seq=17, frame=[128, 96], elements=rows))
-        return claim(self, summary)
-
-    return made
-
-
-def test_without_app_state_a_claim_that_typed_gets_no_check(monkeypatch):
-    """A full-screen session: the client reads no app."""
-    check = Check("Saved")
-    script = ['click 4 6\ntype "Arlington"\nclick 8 9\ndone\n', 'done "looked"\n']
-    seen = run_task(monkeypatch, script, check, 0.1)
-    assert check.asked == [] and seen.result.summary == "looked"
-
-
-def state(*rows):
-    return parse_table(dict(table="t", frame_seq=1, frame=[128, 96], elements=els(*rows)))
-
-
-EMPTY = state(("field", "City", ""))
-
-
-@pytest.mark.parametrize(
-    "typed, after, landed",
-    [
-        (["Arlington"], [("field", "City", "Arlington")], True),
-        (["Arlington"], [("row", "Grace Hopper, Arlington", "")], True),  # a name or a text, not only a value
-        (["  ada\n LOVELACE "], [("text", "Added Ada  Lovelace.", "")], True),
-        (["Arlington"], [("field", "City", "")], False),
-        (["Arlington"], [("field", "City", "Arling")], False),
-        (["Grace", "Arlington"], [("row", "Grace", "")], False),  # every text, not one of them
-        (["hunter2 secret"], [("field", "City", "••••••••")], False),  # a masked field
-        (["hunter2 secret"], [], False),  # a password field: the client leaves it out
-        (["NY"], [("text", "A sunny day", "")], False),  # too short to tell apart
-        (["NY"], [("field", "City", "NY")], True),
-        (["7"], [("text", "17 contacts", "")], False),
-        ([""], [("field", "City", "Arlington")], False),
-        ([" \n"], [("field", "City", "Arlington")], False),
-    ],
-)
-def test_a_typed_text_has_landed_when_the_app_shows_it(typed, after, landed):
-    assert texts_landed([Typed(text) for text in typed], EMPTY, state(*after)) is landed
-
-
-READ_BACK = {"observed": {"via": "ax-value", "verified": True}}
-NAME, CITY = 'type #1 "Grace Hopper"', 'type #2 "Arlington"'
-
-
-def test_texts_the_client_read_back_count_once_the_form_is_cleared(monkeypatch):
-    """The city was in its field before Save, and is nowhere on screen after it."""
-    seen = run_task(
-        monkeypatch,
-        [SAVE],
-        Check("Contact saved"),
-        SLOW,
-        before=els(*CONTACT),
-        after=saved(""),
-        answers={NAME: READ_BACK, CITY: READ_BACK},
-    )
-    assert (seen.result.status, seen.result.summary) == ("done", "Contact saved")
-
-
-@pytest.mark.parametrize(
-    "city",
-    [
-        {},  # an older client
-        {"observed": {"via": "ax-value"}},
-        {"observed": {"via": "ax-insert"}},  # the Linux client: the same word, and nothing was read back
-        {"observed": {"via": "ax-value", "verified": False}},
-        {"observed": {"via": "ax-value", "verified": "true"}},
-        {"observed": {"via": "ax-value", "verified": 1}},
-        {"observed": "verified"},
-    ],
-)
-def test_one_text_without_proof_leaves_the_decision_to_the_planner(monkeypatch, city):
-    seen = run_task(
-        monkeypatch,
-        [SAVE, 'done "looked"\n'],
-        check := Check("Contact saved"),
-        0.3,
-        before=els(*CONTACT),
-        after=saved(""),
-        answers={NAME: READ_BACK, CITY: city},
-    )
-    assert check.asked == [] and seen.result.summary == "looked"
-
-
-def test_a_read_back_that_failed_ends_no_task_as_done(monkeypatch):
-    check = Check("Contact saved")
-    failed = {"ok": False, "error": "insert_unverified: the field did not show the text within 200 ms of the write"}
-    script = [SAVE, 'done "looked"\n']
-    seen = run_task(
-        monkeypatch, script, check, 0.1, before=els(*CONTACT), after=saved(""), answers={NAME: READ_BACK, CITY: failed}
-    )
-    assert check.asked == [] and seen.result.status != "done" and "press #3" not in seen.lines
-
-
-@pytest.mark.parametrize("now", ["••••••••", "ARL, VA 22201", "Arling"])
-def test_a_field_that_reads_otherwise_afterwards_takes_the_proof_back(monkeypatch, now):
-    """The app masked, formatted or corrected the text after it was read back."""
-    after = els(("field", "Name", ""), ("field", "City", now), *CONTACT[2:3], ("text", "Contact saved", ""))
-    answers = {NAME: READ_BACK, CITY: READ_BACK}
-    script = [SAVE, 'done "looked"\n']
-    seen = run_task(
-        monkeypatch, script, check := Check("Contact saved"), 0.3, before=els(*CONTACT), after=after, answers=answers
-    )
-    assert check.asked == [] and seen.result.summary == "looked"
-
-
-PLANNED = parse_table(
-    dict(
-        table="t",
-        frame_seq=1,
-        frame=[128, 96],
-        elements=els(
-            ("field", "Name", ""),
-            ("field", "City", ""),
-            ("button", "Save", ""),
-            ("button", "Clear form", ""),
-            ("button", "Cancel", ""),
-            ("button", "", ""),
-        ),
-    )
-)
-
-
-def proofs(*lines, unproved=()):
-    """Per typed text, whether its proof still holds once these lines ran."""
-    acts = [Act(parse_line(line, width=128, height=96, elements=PLANNED), line not in unproved) for line in lines]
-    return [typed.field is not None for typed in typed_texts(acts, PLANNED)]
-
-
-@pytest.mark.parametrize(
-    "lines, held",
-    [
-        ([NAME, CITY, "press #3"], [True, True]),
-        ([NAME, CITY, "click 34 33"], [True, True]),  # the pixel of Save
-        ([NAME, NAME, "press #3"], [False, True]),  # the second one may have replaced the first
-        ([NAME, 'type #1 "x"', CITY, "press #3"], [False, True, True]),
-        ([NAME, "press ctrl+a", CITY, "press #3"], [False, True]),  # keys go to whichever field has focus
-        ([NAME, "press backspace", "press #3"], [False]),
-        ([NAME, 'type "x"', "press #3"], [False, False]),
-        ([NAME, "press #4", CITY, "press #3"], [False, True]),  # Clear form, before the last action
-        ([NAME, "click 90 90", CITY, "press #3"], [False, True]),
-        ([NAME, CITY, "press #4"], [False, False]),  # Clear form is the last action
-        ([NAME, "press #5"], [False]),  # Cancel
-        ([NAME, "press #6"], [False]),  # a button without a name may be anything
-        ([NAME, "click 90 90"], [False]),  # so may a point with no element
-        ([NAME, "scroll 4 4 0 120"], [False]),
-        ([NAME], [False]),  # typed last: rule 1
-        (["click 4 11", 'type "Ada"', "press #3"], [False]),  # keys are never read back, whatever a client says
-    ],
-)
-def test_a_proof_holds_until_something_may_have_touched_the_field(lines, held):
-    assert proofs(*lines) == held
-
-
-def test_a_proof_needs_the_client_to_have_read_the_text_back():
-    assert proofs(NAME, CITY, "press #3", unproved=(CITY,)) == [True, False]
-
-
-@pytest.mark.parametrize("name", ["Reset", "Discard changes", "Undo", "Delete", "Löschen", "Effacer", "清空", "Close"])
-def test_a_button_that_empties_the_form_ends_every_proof(name):
-    planned = state(("field", "Name", ""), ("button", name, ""))
-    acts = [Act(parse_line(line, elements=planned), True) for line in ('type #1 "Ada"', "press #2")]
-    assert [typed.field for typed in typed_texts(acts, planned)] == [None]
-
-
-def test_a_text_the_app_already_showed_proves_nothing():
-    """Arlington was in the list before it was typed into the empty field."""
-    listed = [("row", "Arlington", ""), ("field", "City", "")]
-    typed = [Typed("Arlington")]
-    assert not texts_landed(typed, state(*listed), state(*listed, ("text", "Saved", "")))
-    assert texts_landed(typed, state(*listed), state(*listed, ("text", "Added Arlington", "")))
-
-
-def test_only_what_the_user_can_read_as_the_text_proves_it():
-    hint = dict(els(("field", "City", ""))[0], placeholder="Arlington", id="Arlington", help="Arlington")
-    after = parse_table(dict(table="t", frame_seq=2, frame=[128, 96], elements=[hint]))
-    assert not texts_landed([Typed("Arlington")], EMPTY, after)
-
-
-@pytest.mark.parametrize("before, after", [(None, EMPTY), (EMPTY, None)])
-@pytest.mark.parametrize("field", [None, EMPTY.get(1)])
-def test_no_app_state_proves_nothing(before, after, field):
-    """Nor does a read-back: whether the field reads otherwise by now is not known."""
-    assert not texts_landed([Typed("City", field)], before, after)
-
-
-def test_blank_text_is_never_proved():
-    assert not texts_landed([Typed(" \n", EMPTY.get(1))], EMPTY, EMPTY)
 
 
 def test_on_the_last_turn_a_done_after_typing_is_unverified(monkeypatch):

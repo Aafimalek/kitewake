@@ -366,8 +366,6 @@ class WireSink(Executor):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
-        if cmd.verb == "el_type" and isinstance(observed, dict):
-            result.read_back = observed.get("verified") is True
         return result
 
 

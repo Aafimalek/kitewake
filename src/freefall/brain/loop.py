@@ -44,7 +44,6 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
-from ..elements import ElementTable
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
@@ -63,7 +62,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .done_check import Act, DoneCheck, Typed, texts_landed, typed_texts
+from .done_check import DoneCheck
 from .prompt import build_context, one_line, system_prompt, task_lines
 from .stream_guard import StreamGuard
 
@@ -244,9 +243,7 @@ class Claim:
     summary: str
     ran: str  # the reply's lines and how each went
     at: tuple[int, int]  # Brain._user_changes when it was made; void once that moved
-    by_keys: bool = False  # its last act was typing or a key press: the planner looks, not the check
-    typed: tuple[Typed, ...] = ()  # every text it typed, and which of them the client read back
-    planned_on: ElementTable | None = None  # the app's elements when it was written
+    by_keys: bool = False  # it typed or pressed a key: the planner looks, not the check
 
 
 class FirstAnswer:
@@ -611,7 +608,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
-        self._turn_acts: list[Act] = []  # this turn's lines that act on the app, in order
+        self._turn_acts: list[Command] = []  # this turn's lines that act on the app, in order
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1075,7 +1072,15 @@ class Brain:
 
     def _hit(self, x: int, y: int) -> dict | None:
         """The smallest element of this turn's table under a point, or None."""
-        return self.table.at(x, y) if self.table is not None else None
+        table = self.table
+        if table is None:
+            return None
+        hits = [
+            (el["w"] * el["h"], n, el)
+            for n, el in table.elements.items()
+            if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
+        ]
+        return min(hits, key=lambda h: (h[0], h[1]))[2] if hits else None
 
     def _under(self, cmd: Command) -> str:
         """For a pixel click, the smallest element of this turn's table under
@@ -1546,9 +1551,8 @@ class Brain:
                 assessment.cancel()
             return
         self._turn_verbs.add(cmd.verb)
-        act = Act(cmd)
         if cmd.verb not in CHANGES_NOTHING and cmd.verb not in ("wait", "move"):
-            self._turn_acts.append(act)
+            self._turn_acts.append(cmd)
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
@@ -1714,7 +1718,6 @@ class Brain:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
-        act.read_back = res.error is None and res.read_back
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -2550,28 +2553,16 @@ class Brain:
 
     def _claim(self, summary: str) -> Claim:
         """This turn's done, made before its lines ran."""
-        by_keys = bool(self._turn_acts) and types_or_presses_keys(self._turn_acts[-1].cmd)
-        typed = typed_texts(self._turn_acts, self.table)
-        return Claim(summary, self._lines_run(), self._user_changes, by_keys, typed, self.table)
+        return Claim(summary, self._lines_run(), self._user_changes, any(map(types_or_presses_keys, self._turn_acts)))
 
     def _can_check(self, claim: Claim) -> bool:
         """The check may be asked about this claim. Otherwise the planner
-        decides, as without a check. Not after typing or a key press: such a
-        line often has no outcome but the text itself, and the check, which
-        reads the lines too, has taken text that never landed for text on the
-        screen (gpt-6-luna, 3 of 3). Nor after any typing in a session without
-        the app's elements: its yes could not count (_typed_landed)."""
-        if self.done_check is None or not self.done_check.available() or claim.by_keys:
-            return False
-        return not claim.typed or claim.planned_on is not None
-
-    async def _typed_landed(self, claim: Claim, frame: Frame) -> bool:
-        """The claim typed nothing, or every text it typed is in the app's
-        elements, read after its last action, or was read back from its field."""
-        if not claim.typed:
-            return True
-        now = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        return texts_landed(claim.typed, claim.planned_on, now if now and now.frame_seq >= frame.seq else None)
+        decides, as without a check. Not after a reply that typed or pressed a
+        key: the check, which reads the lines too, has taken text that never
+        landed for text on the screen (gpt-6-luna, 3 of 3). The app's own
+        elements are no proof either: a typed text can be added to what a
+        field held, or stand in the app for another reason."""
+        return self.done_check is not None and self.done_check.available() and not claim.by_keys
 
     def _lines_run(self) -> str:
         """This turn's lines and how each went, without its done: the claim is no evidence for itself."""
@@ -2634,9 +2625,6 @@ class Brain:
             frame = self.ring.newest()
             if frame is None or self._stopping() or self._frames_held_now() or self._app_check():
                 return ""  # a stop, a takeover, an update or a hold: no frame goes to a model
-            if not await self._typed_landed(claim, frame):
-                self._log("done_check", ok=False, reason="a typed text has no proof")
-                return ""  # a yes could not count, so nothing is asked
             context = "\n".join([*task_lines(self.task, self.updates), f"Commands that ran: {claim.ran}"])
             try:
                 async with asyncio.timeout(DONE_CHECK_TIMEOUT_S):
@@ -2649,10 +2637,6 @@ class Brain:
                 return ""
             self._log("done_check", ok=bool(shown), frame_seq=frame.seq)
             if not self._changed_since(frame):
-                if shown and not await self._typed_landed(claim, frame):
-                    self.print("done not confirmed: a typed text is gone from the app")
-                    self._log("done_check", ok=False, reason="a typed text lost its proof")
-                    return ""
                 return shown
         return ""
 
