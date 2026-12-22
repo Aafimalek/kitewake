@@ -340,3 +340,18 @@ def test_kitewakes_own_reveals_start_no_codex(servers, panel):
     """Settings, the first-run window and the return after Drive show the panel without a request on its way."""
     panel("chatgpt:default").reveal()
     assert Job.planner is None and not servers
+
+
+def test_a_saved_speed_applies_from_the_next_task_and_a_fresh_install_stays_balanced(panel, monkeypatch):
+    from main import Panel
+
+    sent = []
+    monkeypatch.setattr(Panel, "start", lambda self, job, status: sent.append(job.engine.req))
+    window = panel("chatgpt:default")
+    window.testing = True
+    for speed in ("", "Fast"):
+        if speed:
+            window.prefs["chatgpt_speed"] = speed
+        window.ask.setText("Describe this window")
+        window.submit()
+    assert [(r.model, r.chatgpt_speed) for r in sent] == [("chatgpt:default", "balanced"), ("chatgpt:default", "fast")]

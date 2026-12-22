@@ -274,6 +274,9 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+    # "balanced": the model of the provider spec. "fast": a faster model when the spec names none and Codex
+    # lists it. "fastest": that, plus the priority service tier, which uses more of the ChatGPT plan.
+    codex_speed: str = "balanced"
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for

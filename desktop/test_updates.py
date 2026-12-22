@@ -266,6 +266,7 @@ def test_the_diagnostic_report_leaves_out_the_saved_key_and_the_request(app, pan
     assert "nonrandomsavedsecret" not in text
     assert "email my bank" not in text
     assert "openai:gpt-6-luna" in text and "key saved" in text
+    assert "ChatGPT speed: Balanced" in text
     assert "provider refused" in text  # the error itself is still there to read
 
 

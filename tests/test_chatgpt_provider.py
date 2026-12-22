@@ -780,6 +780,203 @@ def test_a_thread_started_ahead_that_codex_never_answers_does_not_hold_the_step(
     assert [p["threadId"] for p in sent_params(sent, "turn/start")] == ["T1", "T3"]
 
 
+def model_row(model, tiers=("priority",)):
+    return {"model": model, "inputModalities": ["text", "image"], "serviceTiers": [{"id": t} for t in tiers]}
+
+
+LISTED = [model_row("gpt-6-luna"), model_row("large")]
+TIER_ERROR = "Service tier priority is not available on your plan."
+
+
+class SpeedCodex(MemoryTransport):
+    """Codex with a model list and numbered threads. Its plan may refuse the priority tier: at "thread/start", at
+    "turn/start", in the "turn", "late" (after it streamed `written`), or by a "warning" that it leaves the tier out."""
+
+    def __init__(self, rows=LISTED, refuse="", error=TIER_ERROR, written=""):
+        super().__init__()
+        self.rows, self.refuse, self.error, self.written = rows, refuse, error, written
+        self.asked, self.threads = [], {}  # (model, tier) of every thread/start, and its parameters by thread
+
+    async def send(self, msg):
+        self.sent.append(msg)
+        m, p, rid = msg.get("method"), msg.get("params") or {}, msg.get("id")
+        on = {"threadId": p.get("threadId"), "turnId": "U"}
+        params = p if m == "thread/start" else self.threads.get(p.get("threadId"), {})
+        refuse = self.refuse if params.get("serviceTier") else ""
+        out = []
+        if m == "initialize":
+            result = {"userAgent": "freefall/0.179.0 (Windows)"}
+        elif m == "account/read":
+            result = {"account": {"type": "chatgpt"}}
+        elif m == "mcpServerStatus/list":
+            result = {"data": []}
+        elif m == "model/list":
+            result = {"data": self.rows}
+        elif m == "thread/start":
+            self.asked.append((p.get("model"), p.get("serviceTier")))
+            self.threads[f"T{len(self.asked)}"] = p
+            result = {"thread": {"id": f"T{len(self.asked)}"}}
+        elif m == "turn/start":
+            result = {"turn": {"id": "U"}}
+            line = {**on, "itemId": "a", "delta": "click 10 10"}
+            out = [
+                {"method": "item/started", "params": {**on, "item": {"type": "userMessage"}}},
+                {"method": "item/agentMessage/delta", "params": line},
+                {"method": "thread/tokenUsage/updated", "params": {**on, "tokenUsage": USAGE}},
+            ]
+            if refuse == "warning":
+                out.insert(0, {"method": "warning", "params": {**on, "message": self.error}})
+            if refuse in ("turn", "late"):
+                failed = {"status": "failed", "error": {"message": self.error}}
+                out = [{"method": "turn/completed", "params": {**on, "turn": failed}}]
+            if refuse == "late":
+                out.insert(0, {"method": "item/agentMessage/delta", "params": {**line, "delta": self.written}})
+        elif m == "turn/interrupt":
+            result = {}
+        else:
+            return
+        failed = refuse == m or m == "model/list" and self.rows is None
+        await self.from_codex.put({"id": rid, **({"error": {"message": self.error}} if failed else {"result": result})})
+        for event in [] if failed else out:
+            await self.from_codex.put(event)
+
+
+def run_speed(speeds, model="", *, steps=1, **codex):
+    """Run one task of some steps at each speed, on one app-server. Returns each step's lines, the notices and Codex."""
+
+    async def go():
+        t = SpeedCodex(**codex)
+        out, notices = [], []
+        try:
+            for speed in speeds:
+                p = chatgpt.ChatGPTProvider(
+                    model, speed=speed, argv=["codex", "app-server"], transport_factory=lambda argv, cwd: t
+                )
+                p.on_notice = notices.append
+                for _ in range(steps):
+                    async with asyncio.timeout(5):
+                        out.append([c async for c in p.stream(MSGS, images=[FRAME])])
+            return out, notices, t
+        finally:
+            await chatgpt.close_all()
+
+    return asyncio.run(go())
+
+
+CLICK = ["click 10 10\n"]
+
+
+@pytest.mark.parametrize(
+    "speed, picked, asked",
+    [
+        ("balanced", "default", (None, None)),
+        ("balanced", "large", ("large", None)),
+        ("fast", "default", ("gpt-6-luna", None)),
+        ("fast", "large", ("large", None)),  # the user's own model always wins
+        ("fastest", "default", ("gpt-6-luna", "priority")),
+        ("fastest", "large", ("large", "priority")),
+        ("fastest", "unlisted", ("unlisted", "priority")),
+    ],
+)
+def test_speed_sets_the_model_only_when_the_user_picked_none(speed, picked, asked):
+    out, notices, t = run_speed([speed], picked)
+    assert out == [CLICK] and not notices
+    assert set(t.asked) == {asked}
+    if speed == "balanced":
+        assert not sent_params(t.sent, "model/list")  # exactly the requests it made before there was a speed
+
+
+def test_a_faster_speed_still_plans_the_next_step_on_the_thread_started_ahead():
+    out, _, t = run_speed(["fastest"], steps=3)
+    assert out == [CLICK] * 3
+    assert [p["threadId"] for p in sent_params(t.sent, "turn/start")] == ["T1", "T2", "T3"]
+    assert len(sent_params(t.sent, "model/list")) == 1  # once per task
+
+
+def test_a_changed_speed_never_runs_on_the_thread_started_ahead_for_the_old_one():
+    out, _, t = run_speed(["fast", "balanced"])
+    assert out == [CLICK, CLICK]
+    turns = [p["threadId"] for p in sent_params(t.sent, "turn/start")]
+    assert [t.threads[i].get("model") for i in turns] == ["gpt-6-luna", None]
+
+
+@pytest.mark.parametrize("speed", ["fast", "fastest"])
+@pytest.mark.parametrize("rows", [[model_row("large")], [], None])
+def test_an_account_without_the_fast_model_stays_balanced_and_is_told_once(speed, rows):
+    out, notices, t = run_speed([speed], steps=2, rows=rows)
+    assert out == [CLICK, CLICK]
+    assert set(t.asked) == {(None, None)}
+    assert len(notices) == 1 and "does not list gpt-6-luna" in notices[0] and "Balanced" in notices[0]
+
+
+def test_a_model_without_the_priority_tier_runs_without_it():
+    out, notices, t = run_speed(["fastest"], rows=[model_row("gpt-6-luna", tiers=())])
+    assert out == [CLICK] and set(t.asked) == {("gpt-6-luna", None)}
+    assert len(notices) == 1 and "does not offer the priority tier" in notices[0]
+
+
+@pytest.mark.parametrize("where", ["thread/start", "turn/start", "turn"])
+def test_a_refused_priority_tier_shows_codex_words_and_the_task_goes_on_without_it(where):
+    out, notices, t = run_speed(["fastest", "fastest"], steps=2, refuse=where)
+    assert out == [CLICK] * 4
+    assert [tier for _, tier in t.asked].count("priority") == 1  # not asked again, in this task or the next
+    assert {model for model, _ in t.asked} == {"gpt-6-luna"}
+    assert len(notices) == 2 and all(TIER_ERROR in n for n in notices)  # once per task
+
+
+def test_a_tier_refused_after_a_line_went_out_never_plans_the_step_again():
+    """The line has run by then. A second turn would plan on a screenshot from before it."""
+    got = []
+
+    async def go():
+        t = SpeedCodex(refuse="late", written="press tab\npress ret")
+        p = chatgpt.ChatGPTProvider(speed="fastest", argv=["codex", "app-server"], transport_factory=lambda *_: t)
+        try:
+            with pytest.raises(ProviderError, match="Service tier"):
+                async for line in p.stream(MSGS):
+                    got.append(line)
+        finally:
+            await chatgpt.close_all()
+        return t
+
+    t = asyncio.run(go())
+    assert got == ["press tab\n"]
+    assert len(sent_params(t.sent, "turn/start")) == 1
+
+
+@pytest.mark.parametrize("written", ["press ta", "click 5 5\nclick 6"])
+def test_a_tier_refused_before_any_line_went_out_plans_the_step_once_more_without_it(written):
+    """An unfinished line, or a click that waits for the whole reply, has not run: only the second turn's lines do."""
+    out, notices, t = run_speed(["fastest"], refuse="late", written=written)
+    assert out == [CLICK] and len(notices) == 1
+    turns = [p["threadId"] for p in sent_params(t.sent, "turn/start")]
+    assert [t.threads[i].get("serviceTier") for i in turns] == ["priority", None]
+
+
+def test_codex_leaving_the_tier_out_is_shown_and_the_step_runs_once():
+    out, notices, t = run_speed(["fastest"], refuse="warning")
+    assert out == [CLICK] and len(sent_params(t.sent, "turn/start")) == 1
+    assert notices == ["Codex: " + TIER_ERROR]
+
+
+def test_another_failure_at_the_priority_tier_is_not_retried():
+    with pytest.raises(ProviderError, match="usage limit"):
+        run_speed(["fastest"], refuse="turn", error="You have hit your usage limit.")
+
+
+def test_a_fast_model_the_plan_refuses_points_to_speed_not_to_a_model_the_user_never_picked():
+    with pytest.raises(ProviderError, match="Set Speed to Balanced") as caught:
+        run_speed(["fastest"], refuse="turn", error=PLAN_MODEL_ERROR)
+    assert 'Set the model to "default"' not in str(caught.value)
+
+
+def test_speed_comes_from_the_config():
+    assert get_provider("chatgpt:", Config()).speed == "balanced"
+    assert get_provider("chatgpt:", Config(codex_speed="fast")).speed == "fast"
+    with pytest.raises(ProviderError, match="unknown codex_speed"):
+        get_provider("chatgpt:", Config(codex_speed="warp"))
+
+
 def test_a_cancelled_request_is_cancelled_at_every_loop_step():
     """CodexClient.request (thread/start, turn/start) cancelled at each loop
     step around Codex's immediate reply: a cancel the task accepted always
