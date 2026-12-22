@@ -184,7 +184,13 @@ fn xvfb_end_to_end() {
     let mut seen = Vec::new();
     wait_for("the raw Escape", || {
         seen.extend(monitor.drain());
-        seen.iter().any(|u| u.kind == UserEventKind::KeyDown { escape: true })
+        seen.iter().any(|u| {
+            u.kind
+                == UserEventKind::KeyDown {
+                    escape: true,
+                    key: None,
+                }
+        })
     });
     assert!(
         seen.iter().all(|u| u.tag == EVENT_TAG),

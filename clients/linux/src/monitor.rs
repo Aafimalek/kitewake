@@ -30,8 +30,9 @@ pub fn from_raw(evtype: u16, detail: u32, sourceid: u16, escape: &[u32], xtest: 
     let kind = match evtype {
         XI_RAW_KEY_PRESS => UserEventKind::KeyDown {
             escape: escape.contains(&detail),
+            key: None,
         },
-        XI_RAW_KEY_RELEASE => UserEventKind::KeyUp,
+        XI_RAW_KEY_RELEASE => UserEventKind::KeyUp { key: None },
         XI_RAW_BUTTON_PRESS if (4..=7).contains(&detail) => UserEventKind::Scroll,
         XI_RAW_BUTTON_PRESS => UserEventKind::MouseDown,
         XI_RAW_BUTTON_RELEASE if (4..=7).contains(&detail) => return None,
@@ -109,7 +110,10 @@ pub fn bind_error(err: String, app_id: &str, registered: &Result<(), String>) ->
 /// `RunHooks.user_events`.
 pub fn stop_events(t: f64) -> [UserEvent; 2] {
     let esc = UserEvent {
-        kind: UserEventKind::KeyDown { escape: true },
+        kind: UserEventKind::KeyDown {
+            escape: true,
+            key: None,
+        },
         tag: 0,
         t,
     };
@@ -205,12 +209,24 @@ mod tests {
     fn raw_events_map_and_xtest_is_tagged() {
         let esc = [9];
         let key = from_raw(XI_RAW_KEY_PRESS, 9, 3, &esc, &[4, 5], 1.0).unwrap();
-        assert_eq!((key.kind, key.tag), (UserEventKind::KeyDown { escape: true }, 0));
+        assert_eq!(
+            (key.kind, key.tag),
+            (
+                UserEventKind::KeyDown {
+                    escape: true,
+                    key: None
+                },
+                0
+            )
+        );
         let ours = from_raw(XI_RAW_KEY_PRESS, 9, 5, &esc, &[4, 5], 1.0).unwrap();
         assert_eq!(ours.tag, EVENT_TAG);
         assert_eq!(
             from_raw(XI_RAW_KEY_PRESS, 38, 3, &esc, &[], 1.0).unwrap().kind,
-            UserEventKind::KeyDown { escape: false }
+            UserEventKind::KeyDown {
+                escape: false,
+                key: None
+            }
         );
         assert_eq!(
             from_raw(XI_RAW_BUTTON_PRESS, 4, 3, &esc, &[], 1.0).unwrap().kind,
@@ -245,7 +261,10 @@ mod tests {
         let mut a = InputArbiter::new();
         assert!(!kills(
             &[UserEvent {
-                kind: UserEventKind::KeyDown { escape: true },
+                kind: UserEventKind::KeyDown {
+                    escape: true,
+                    key: None
+                },
                 tag: 0,
                 t: 99.0
             }],

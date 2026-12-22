@@ -9,7 +9,7 @@
 //! and counts as the user's, which is the safe side. Background mode posts
 //! window messages that never pass through these hooks.
 
-use freefall_client_core::safety::{UserEvent, UserEventKind};
+use freefall_client_core::safety::{Key, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, UserEvent, UserEventKind};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
@@ -50,7 +50,10 @@ pub fn pumped(get_message: i32) -> Pumped {
 /// stops as if the user pressed it (fail-safe), and the run ends.
 pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
     let esc = |t| UserEvent {
-        kind: UserEventKind::KeyDown { escape: true },
+        kind: UserEventKind::KeyDown {
+            escape: true,
+            key: None,
+        },
         tag: 0,
         t,
     };
@@ -68,13 +71,28 @@ pub fn counts_as_user_input(e: &UserEvent) -> bool {
         )
 }
 
-/// KBDLLHOOKSTRUCT fields to an event. `extra` is dwExtraInfo.
-pub fn keyboard(wparam: u32, vk: u32, extra: usize, t: f64) -> Option<UserEvent> {
+/// KBDLLHOOKSTRUCT fields to an event. `extra` is dwExtraInfo. `down` is
+/// GetAsyncKeyState's high bit for a virtual key: in the hook it is still
+/// the state before this event, for the talk chord ([`Key`]).
+pub fn keyboard(wparam: u32, vk: u32, extra: usize, t: f64, down: &dyn Fn(u16) -> bool) -> Option<UserEvent> {
+    let held = [
+        (0x10, MOD_SHIFT),
+        (0x11, MOD_CONTROL),
+        (0x12, MOD_ALT),
+        (0x5B, MOD_WIN),
+        (0x5C, MOD_WIN),
+    ];
+    let key = Some(Key {
+        vk: vk as u16,
+        mods: held.iter().filter(|(k, _)| down(*k)).fold(0, |m, (_, bit)| m | bit),
+        repeat: down(vk as u16),
+    });
     let kind = match wparam {
         WM_KEYDOWN | WM_SYSKEYDOWN => UserEventKind::KeyDown {
             escape: vk == VK_ESCAPE,
+            key,
         },
-        WM_KEYUP | WM_SYSKEYUP => UserEventKind::KeyUp,
+        WM_KEYUP | WM_SYSKEYUP => UserEventKind::KeyUp { key },
         _ => return None,
     };
     Some(UserEvent {
@@ -105,17 +123,48 @@ pub fn mouse(wparam: u32, pt: [i32; 2], extra: usize, t: f64) -> Option<UserEven
 mod tests {
     use super::*;
     use crate::keys::EXTRA_INFO;
-    use freefall_client_core::safety::{Decision, InputArbiter};
+    use freefall_client_core::safety::{Decision, InputArbiter, TalkChord};
+
+    /// No key held, as GetAsyncKeyState says.
+    fn up(_: u16) -> bool {
+        false
+    }
+
+    #[test]
+    fn a_key_carries_what_windows_held_before_it_for_the_talk_chord() {
+        // Right Ctrl and Space held: either Ctrl reads as Ctrl, Space repeats.
+        let held = |vk: u16| [0x11, 0xA3, 0x20].contains(&vk);
+        let key = |vk| match keyboard(WM_KEYDOWN, vk, 0, 0.0, &held).unwrap().kind {
+            UserEventKind::KeyDown { key, .. } => key.unwrap(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((key(0x20).mods, key(0x20).repeat), (MOD_CONTROL, true));
+        assert!(!key(0x41).repeat);
+        let up_key = keyboard(WM_KEYUP, 0xA3, 0, 0.0, &held).unwrap().kind;
+        assert!(matches!(
+            up_key,
+            UserEventKind::KeyUp {
+                key: Some(Key { vk: 0xA3, .. })
+            }
+        ));
+        // Right Ctrl + Space through the hooks is the chord Ctrl + Space.
+        let mut a = InputArbiter::new();
+        a.talk = TalkChord::parse("2,32");
+        let rctrl = keyboard(WM_KEYDOWN, 0xA3, 0, 0.0, &up).unwrap();
+        let space = keyboard(WM_KEYDOWN, 0x20, 0, 0.1, &|vk| [0x11, 0xA3].contains(&vk)).unwrap();
+        assert_eq!(a.observe(rctrl, true), Decision::Ignore);
+        assert_eq!(a.observe(space, true), Decision::Ignore);
+    }
 
     #[test]
     fn user_escape_twice_kills_and_agent_input_is_ignored() {
         let mut a = InputArbiter::new();
-        let esc = |t| keyboard(WM_KEYDOWN, VK_ESCAPE, 0, t).unwrap();
+        let esc = |t| keyboard(WM_KEYDOWN, VK_ESCAPE, 0, t, &up).unwrap();
         assert_eq!(a.observe(esc(0.0), true), Decision::Interrupt);
         assert_eq!(a.observe(esc(0.4), true), Decision::KillAll);
         // The agent's own Esc (tagged) never counts toward Esc twice.
         let mut a = InputArbiter::new();
-        let ours = |t| keyboard(WM_KEYDOWN, VK_ESCAPE, EXTRA_INFO, t).unwrap();
+        let ours = |t| keyboard(WM_KEYDOWN, VK_ESCAPE, EXTRA_INFO, t, &up).unwrap();
         assert_eq!(a.observe(ours(0.0), true), Decision::Ignore);
         assert_eq!(a.observe(ours(0.1), true), Decision::Ignore);
         assert!(!a.kill.stopped());
@@ -143,8 +192,15 @@ mod tests {
             Decision::Ignore
         );
         assert_eq!(
-            keyboard(WM_SYSKEYDOWN, 0x12, 0, 0.0).unwrap().kind,
-            UserEventKind::KeyDown { escape: false }
+            keyboard(WM_SYSKEYDOWN, 0x12, 0, 0.0, &up).unwrap().kind,
+            UserEventKind::KeyDown {
+                escape: false,
+                key: Some(Key {
+                    vk: 0x12,
+                    mods: 0,
+                    repeat: false
+                })
+            }
         );
         assert_eq!(
             mouse(WM_MOUSEHWHEEL, [0, 0], 0, 0.0).unwrap().kind,
@@ -156,21 +212,21 @@ mod tests {
             UserEventKind::MouseMove { at: Some([-1280, 360]) }
         );
         assert!(mouse(0x0999, [0, 0], 0, 0.0).is_none());
-        assert!(keyboard(0x0999, VK_ESCAPE, 0, 0.0).is_none());
+        assert!(keyboard(0x0999, VK_ESCAPE, 0, 0.0, &up).is_none());
     }
 
     #[test]
     fn only_the_users_presses_and_scrolls_stop_a_typed_line() {
         let user = |e: Option<UserEvent>| counts_as_user_input(&e.unwrap());
-        assert!(user(keyboard(WM_KEYDOWN, VK_ESCAPE, 0, 0.0)));
-        assert!(user(keyboard(WM_SYSKEYDOWN, 0x12, 0, 0.0)));
+        assert!(user(keyboard(WM_KEYDOWN, VK_ESCAPE, 0, 0.0, &up)));
+        assert!(user(keyboard(WM_SYSKEYDOWN, 0x12, 0, 0.0, &up)));
         assert!(user(mouse(WM_RBUTTONDOWN, [0, 0], 0, 0.0)));
         assert!(user(mouse(WM_MOUSEWHEEL, [0, 0], 0, 0.0)));
         // The agent's own typing is tagged and never stops itself.
-        assert!(!user(keyboard(WM_KEYDOWN, 0x41, EXTRA_INFO, 0.0)));
+        assert!(!user(keyboard(WM_KEYDOWN, 0x41, EXTRA_INFO, 0.0, &up)));
         assert!(!user(mouse(WM_LBUTTONDOWN, [0, 0], EXTRA_INFO, 0.0)));
         // Releases and a bumped mouse do not count.
-        assert!(!user(keyboard(WM_KEYUP, 0x10, 0, 0.0)));
+        assert!(!user(keyboard(WM_KEYUP, 0x10, 0, 0.0, &up)));
         assert!(!user(mouse(WM_LBUTTONUP, [0, 0], 0, 0.0)));
         assert!(!user(mouse(WM_MOUSEMOVE, [0, 0], 0, 0.0)));
     }

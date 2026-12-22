@@ -15,6 +15,7 @@ from freefall.config import DEFAULT_KEY_ENVS, Config
 from freefall.providers._http import aclose_all
 from freefall.redact import redact
 from freefall.server.session import Session
+from shortcuts import Shortcut
 
 DEMO = "fake:demo"
 ASK_EACH = "Ask every time"
@@ -142,6 +143,7 @@ class Request:
     routine_only: bool = False
     speed: str = "normal"  # the worker's --speed
     pointer: str = "standard"  # the worker's --pointer
+    talk: str = ""  # the push-to-talk shortcut the panel holds (shortcuts.Shortcut text): no takeover (--talk)
     insert: bool = False  # type text, a reply Kitewake gave, into the focused field (Session.insert_answer)
     confirmations: bool = True
     task_access: str = ASK_EACH
@@ -169,6 +171,8 @@ class Request:
             raise ValueError("Unknown mode.")
         if self.speed not in ("careful", "normal") or self.pointer not in ("sensitive", "standard", "assistive"):
             raise ValueError("Choose a speed and pointer tolerance in Safety.")
+        if self.talk and Shortcut.parse(self.talk) is None:
+            raise ValueError("Choose the talk shortcut again in Personalize.")
         if self.mode == "background" and not self.target:
             raise ValueError("Choose a target app for Background.")
         if self.insert and (self.model == DEMO or self.mode == "guide" or self.live):
@@ -467,12 +471,15 @@ class Desktop:
         local_open = intent is not None and intent.kind == "open" and r.decision == "local"
         if not r.live and (r.task_access == ALLOW_ALL or (r.task_access == ALLOW_OPEN and local_open)):
             env["KITEWAKE_TASK_ACCESS"] = r.task_access
+        # Holding the talk shortcut to speak an update takes nothing over: its modifiers and key as Windows has it.
+        talk = ("--talk", f"{shortcut.bits},{shortcut.vk}") if (shortcut := Shortcut.parse(r.talk)) else ()
         p = await asyncio.create_subprocess_exec(
             str(worker_path()),
             "--speed",
             r.speed,
             "--pointer",
             r.pointer,
+            *talk,
             "--",  # a target app may be named like a flag
             r.mode,
             r.target,

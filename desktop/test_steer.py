@@ -118,6 +118,33 @@ def test_an_update_shows_in_the_activity_and_history_and_the_pill_only_says_it_a
     assert SECRET not in pill.text.text()
 
 
+def test_a_paused_task_takes_a_typed_update_and_resumes_in_one_press(panel):
+    """A typed update in Drive means the panel, so the mouse: the task pauses first. Its button then reads Send and
+    resume and posts the update before Resume, so the resumed turn follows it. Running, Send only sends."""
+    task = run_task(panel)
+    engine = task.engine
+    panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
+    assert panel.run.text() == "Send and resume" and panel.resume.isVisibleTo(panel)
+    panel.ask.setText("use the guest account")
+    QTest.keyClick(panel.ask, Qt.Key_Return)
+    assert task.posted == [(engine.steer, ("use the guest account",)), (engine.resume, ())]
+    assert panel.ask.text() == ""
+    panel.event_received("computer.label.updated", {"label": "Resuming", "paused": False})
+    assert panel.run.text() == "Send" and not panel.resume.isVisibleTo(panel)
+    panel.ask.setText("and log out after")
+    panel.run.click()
+    assert task.posted[2:] == [(engine.steer, ("and log out after",))]
+    # An empty ask box resumes nothing, and Resume alone still resumes.
+    panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
+    panel.run.click()
+    assert task.posted[3:] == []
+    panel.resume.click()
+    assert task.posted[3:] == [(engine.resume, ())]
+    task.result = "Stopped"
+    task.finished.emit()
+    assert panel.run.text() == "Run"
+
+
 def test_an_update_the_task_did_not_take_says_why_and_keeps_its_words(panel):
     run_task(panel)
     panel.event_received("computer.label.updated", {"label": "Thinking", "paused": False})

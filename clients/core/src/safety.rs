@@ -55,10 +55,15 @@ impl KillSwitch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserEventKind {
+    /// `key`: which key, when the monitor says (Windows), for the talk
+    /// shortcut ([`TalkChord`]).
     KeyDown {
         escape: bool,
+        key: Option<Key>,
     },
-    KeyUp,
+    KeyUp {
+        key: Option<Key>,
+    },
     MouseDown,
     MouseUp,
     /// `at`: where the pointer went (screen pixels), when the OS says.
@@ -67,6 +72,83 @@ pub enum UserEventKind {
         at: Option<[i32; 2]>,
     },
     Scroll,
+}
+
+/// A key the user pressed or let go, as the Windows hooks see it, with
+/// Windows' own key state from just before the event: the hooks run before
+/// Windows records the event, so a held key reads down and a key going down
+/// for the first time reads up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    /// The virtual key (`VK_LCONTROL`, `VK_SPACE`, ...).
+    pub vk: u16,
+    /// The modifiers Windows held, as [`TalkChord::mods`] bits. Windows
+    /// counts the agent's held keys too.
+    pub mods: u8,
+    /// Windows already held this key: an auto-repeat.
+    pub repeat: bool,
+}
+
+/// RegisterHotKey's modifier bits.
+pub const MOD_ALT: u8 = 0x1;
+pub const MOD_CONTROL: u8 = 0x2;
+pub const MOD_SHIFT: u8 = 0x4;
+pub const MOD_WIN: u8 = 0x8;
+
+/// The modifier bit of a virtual key, either side or neither; 0 for a key
+/// that is no modifier.
+pub fn modifier(vk: u16) -> u8 {
+    match vk {
+        0x10 | 0xA0 | 0xA1 => MOD_SHIFT,
+        0x11 | 0xA2 | 0xA3 => MOD_CONTROL,
+        0x12 | 0xA4 | 0xA5 => MOD_ALT,
+        0x5B | 0x5C => MOD_WIN,
+        _ => 0,
+    }
+}
+
+/// The desktop's push-to-talk shortcut, as it registers it with Windows
+/// (RegisterHotKey's modifiers and virtual key). Holding it to speak an
+/// update is no takeover: the chord's own key events are exempt while the
+/// chord is held and until its keys are let go. Every other key, a click, a
+/// scroll and pointer motion past the tolerance still take over, and Esc
+/// twice still stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TalkChord {
+    /// [`MOD_ALT`], [`MOD_CONTROL`], [`MOD_SHIFT`] and [`MOD_WIN`] bits.
+    pub mods: u8,
+    /// The key that is no modifier (Space, F9, ...).
+    pub vk: u16,
+}
+
+impl TalkChord {
+    /// `MODS,VK` in decimal, as the desktop passes `--talk`: "2,32" is
+    /// Ctrl + Space. None for anything else, and for a modifier or Esc as
+    /// the key.
+    pub fn parse(s: &str) -> Option<TalkChord> {
+        let (mods, vk) = s.split_once(',')?;
+        let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+        if !digits(mods) || !digits(vk) {
+            return None;
+        }
+        let (mods, vk) = (mods.parse::<u8>().ok()?, vk.parse::<u16>().ok()?);
+        let key = (1..=0xFE).contains(&vk) && vk != 0x1B && modifier(vk) == 0;
+        (mods <= 0xF && key).then_some(TalkChord { mods, vk })
+    }
+}
+
+/// What the user holds of the talk chord, from their own key events.
+#[derive(Debug, Clone, Copy, Default)]
+struct Talk {
+    /// Modifiers the user holds.
+    mods: u8,
+    /// The user holds the chord's key.
+    key: bool,
+    /// The chord went down whole: its keys are exempt until all are up.
+    talking: bool,
+    /// A chord modifier went down while the agent worked and the chord's
+    /// key has not followed: a takeover once it goes up without it.
+    deferred: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -149,6 +231,9 @@ pub struct InputArbiter {
     pub kill: KillSwitch,
     rule: MotionRule,
     moves: Vec<(f64, Option<[i32; 2]>)>,
+    /// The push-to-talk shortcut, when the desktop registered one.
+    pub talk: Option<TalkChord>,
+    held: Talk,
 }
 
 impl Default for InputArbiter {
@@ -167,13 +252,18 @@ impl InputArbiter {
             kill: KillSwitch::new(),
             rule: tolerance.rule(),
             moves: Vec::new(),
+            talk: None,
+            held: Talk::default(),
         }
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
             return Decision::Ignore;
         }
-        if let UserEventKind::KeyDown { escape: true } = e.kind {
+        if let Some(d) = self.talking(e.kind, agent_busy) {
+            return d;
+        }
+        if let UserEventKind::KeyDown { escape: true, .. } = e.kind {
             if self.kill.on_escape(e.t) {
                 return Decision::KillAll;
             }
@@ -206,8 +296,70 @@ impl InputArbiter {
                     Decision::Ignore
                 }
             }
-            UserEventKind::KeyUp | UserEventKind::MouseUp => Decision::Ignore,
+            UserEventKind::KeyUp { .. } | UserEventKind::MouseUp => Decision::Ignore,
         }
+    }
+
+    /// The talk chord's part: Some when a key event of the user's is the
+    /// chord's, None for the usual rules. The chord counts only when its key
+    /// goes down while the user holds exactly its modifiers, by their own
+    /// key events and by Windows, so neither a key-up the hooks missed nor a
+    /// modifier the agent holds makes a lone key the chord. Its modifiers
+    /// going down before the key wait for it: while one is held, Drive
+    /// refuses the agent's input anyway (`keys::modifier_guard`).
+    fn talking(&mut self, kind: UserEventKind, busy: bool) -> Option<Decision> {
+        let chord = self.talk?;
+        let (down, key) = match kind {
+            UserEventKind::KeyDown { key: Some(k), .. } => (true, k),
+            UserEventKind::KeyUp { key: Some(k) } => (false, k),
+            _ => return None,
+        };
+        let h = &mut self.held;
+        let (held_mods, bit) = (h.mods, modifier(key.vk));
+        if bit != 0 {
+            h.mods = if down { h.mods | bit } else { h.mods & !bit };
+        } else if key.vk == chord.vk {
+            h.key = down;
+        }
+        let ours = if bit != 0 {
+            chord.mods & bit != 0
+        } else {
+            key.vk == chord.vk
+        };
+        if !ours {
+            if down {
+                // Another key, while talking or before the chord's key: the usual rules.
+                h.talking = false;
+                h.deferred = false;
+            }
+            return None;
+        }
+        if !down {
+            if h.talking {
+                h.talking = h.key || h.mods & chord.mods != 0;
+                return Some(Decision::Ignore);
+            }
+            if bit != 0 && h.deferred {
+                // A chord modifier let go before the chord's key: a key press after all.
+                h.deferred = false;
+                return Some(if busy { Decision::Interrupt } else { Decision::Ignore });
+            }
+            return None;
+        }
+        if key.vk == chord.vk && !key.repeat && held_mods == chord.mods && key.mods == chord.mods {
+            h.talking = true;
+            h.deferred = false;
+            return Some(Decision::Ignore);
+        }
+        if h.talking && key.repeat {
+            return Some(Decision::Ignore); // the chord, held: auto-repeat
+        }
+        if bit != 0 && !h.talking && !h.key && h.mods & !chord.mods == 0 {
+            h.deferred |= busy;
+            return Some(Decision::Ignore);
+        }
+        h.talking = false;
+        None
     }
 }
 
@@ -249,7 +401,7 @@ mod tests {
 
     fn key(escape: bool, t: f64) -> UserEvent {
         UserEvent {
-            kind: UserEventKind::KeyDown { escape },
+            kind: UserEventKind::KeyDown { escape, key: None },
             tag: 0,
             t,
         }
@@ -374,7 +526,10 @@ mod tests {
             PointerTolerance::Assistive,
         ] {
             for kind in [
-                UserEventKind::KeyDown { escape: false },
+                UserEventKind::KeyDown {
+                    escape: false,
+                    key: None,
+                },
                 UserEventKind::MouseDown,
                 UserEventKind::Scroll,
             ] {
@@ -393,6 +548,182 @@ mod tests {
             let mut a = InputArbiter::with_tolerance(tolerance);
             assert!((0..5).all(|_| a.observe(ours, true) == Decision::Ignore));
         }
+    }
+
+    const CTRL: u16 = 0xA2; // VK_LCONTROL, as the hooks report the left Ctrl
+    const SHIFT: u16 = 0xA0;
+    const SPACE: u16 = 0x20;
+    const ESC: u16 = 0x1B;
+    const CTRL_SPACE: TalkChord = TalkChord {
+        mods: MOD_CONTROL,
+        vk: SPACE,
+    };
+
+    /// The user's key `vk` going down (`down`) or up, with Windows holding
+    /// the modifiers `mods` just before; `repeat` when Windows held it too.
+    fn k(down: bool, vk: u16, mods: u8, repeat: bool, t: f64) -> UserEvent {
+        let key = Some(Key { vk, mods, repeat });
+        let kind = if down {
+            UserEventKind::KeyDown { escape: vk == ESC, key }
+        } else {
+            UserEventKind::KeyUp { key }
+        };
+        UserEvent { kind, tag: 0, t }
+    }
+
+    fn talking(chord: Option<TalkChord>) -> InputArbiter {
+        let mut a = InputArbiter::new();
+        a.talk = chord;
+        a
+    }
+
+    /// Each decision, the agent working throughout.
+    fn decisions(a: &mut InputArbiter, events: &[UserEvent]) -> Vec<Decision> {
+        events.iter().map(|e| a.observe(*e, true)).collect()
+    }
+
+    /// Ctrl + Space pressed, held (auto-repeat) and let go, Space first or Ctrl first.
+    fn chord(space_first: bool) -> Vec<UserEvent> {
+        let mut events = vec![
+            k(true, CTRL, 0, false, 0.0),
+            k(true, CTRL, MOD_CONTROL, true, 0.3), // Ctrl alone repeats before Space
+            k(true, SPACE, MOD_CONTROL, false, 0.4),
+            k(true, SPACE, MOD_CONTROL, true, 0.9),
+            k(true, SPACE, MOD_CONTROL, true, 1.0),
+        ];
+        if space_first {
+            events.extend([
+                k(false, SPACE, MOD_CONTROL, true, 3.0),
+                k(false, CTRL, MOD_CONTROL, true, 3.1),
+            ]);
+        } else {
+            events.extend([
+                k(false, CTRL, MOD_CONTROL, true, 3.0),
+                k(true, SPACE, 0, true, 3.05), // Space repeats on after Ctrl is up
+                k(false, SPACE, 0, true, 3.1),
+            ]);
+        }
+        events
+    }
+
+    #[test]
+    fn a_talk_chord_parses_from_its_modifiers_and_key() {
+        assert_eq!(TalkChord::parse("2,32"), Some(CTRL_SPACE));
+        assert_eq!(
+            TalkChord::parse("0,120"),
+            Some(TalkChord { mods: 0, vk: 0x78 }),
+            "F9 alone"
+        );
+        assert_eq!(TalkChord::parse("15,65"), Some(TalkChord { mods: 0xF, vk: 0x41 }));
+        for bad in [
+            "", "2", "2,", ",32", "2, 32", " 2,32", "+2,32", "16,32", "2,0", "2,255", "2,27", "2,17", "2,162", "2,91",
+            "2,32,1", "0x2,32", "2;32",
+        ] {
+            assert_eq!(TalkChord::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_talk_chord_held_and_let_go_in_either_order_never_takes_over() {
+        for space_first in [true, false] {
+            let mut a = talking(Some(CTRL_SPACE));
+            let events = chord(space_first);
+            assert!(
+                decisions(&mut a, &events).iter().all(|d| *d == Decision::Ignore),
+                "space first: {space_first}"
+            );
+            // Afterwards a key is a takeover again, Space alone too.
+            assert_eq!(a.observe(k(true, SPACE, 0, false, 4.0), true), Decision::Interrupt);
+            // The same events without the chord: its first key takes over.
+            let mut a = talking(None);
+            assert_eq!(decisions(&mut a, &events)[0], Decision::Interrupt);
+        }
+    }
+
+    #[test]
+    fn any_other_key_extra_modifier_or_lone_part_still_takes_over() {
+        let first_takeover = |events: &[UserEvent]| {
+            let mut a = talking(Some(CTRL_SPACE));
+            decisions(&mut a, events).iter().position(|d| *d == Decision::Interrupt)
+        };
+        let ctrl = k(true, CTRL, 0, false, 0.0);
+        // Ctrl + C, Ctrl + Shift + Space, Space alone, Shift + Space, Space then Ctrl.
+        assert_eq!(first_takeover(&[ctrl, k(true, 0x43, MOD_CONTROL, false, 0.1)]), Some(1));
+        let shift = k(true, SHIFT, MOD_CONTROL, false, 0.1);
+        assert_eq!(first_takeover(&[ctrl, shift, k(true, SPACE, 6, false, 0.2)]), Some(1));
+        assert_eq!(first_takeover(&[k(true, SPACE, 0, false, 0.0)]), Some(0));
+        assert_eq!(
+            first_takeover(&[k(true, SHIFT, 0, false, 0.0), k(true, SPACE, MOD_SHIFT, false, 0.1)]),
+            Some(0)
+        );
+        assert_eq!(
+            first_takeover(&[k(true, SPACE, 0, false, 0.0), k(true, CTRL, 0, false, 0.1)]),
+            Some(0)
+        );
+        // Ctrl alone, let go: a takeover once it is up.
+        assert_eq!(first_takeover(&[ctrl, k(false, CTRL, MOD_CONTROL, true, 0.5)]), Some(1));
+        // While talking: another key, or Ctrl let go and pressed again.
+        let held = &chord(true)[..5];
+        assert_eq!(
+            first_takeover(&[held, &[k(true, 0x41, MOD_CONTROL, false, 2.0)]].concat()),
+            Some(5)
+        );
+        let again = [k(false, CTRL, MOD_CONTROL, true, 2.0), k(true, CTRL, 0, false, 2.1)];
+        assert_eq!(first_takeover(&[held, &again].concat()), Some(6));
+        // A click, a scroll and motion are untouched by the chord.
+        for kind in [UserEventKind::MouseDown, UserEventKind::Scroll] {
+            assert_eq!(
+                first_takeover(&[held, &[UserEvent { kind, tag: 0, t: 2.0 }]].concat()),
+                Some(5)
+            );
+        }
+        let mv = |t| UserEvent {
+            kind: UserEventKind::MouseMove { at: None },
+            tag: 0,
+            t,
+        };
+        assert_eq!(first_takeover(&[held, &[mv(2.0), mv(2.05), mv(2.1)]].concat()), Some(7));
+    }
+
+    #[test]
+    fn the_chord_needs_its_modifiers_held_by_the_user_and_by_windows() {
+        let space = k(true, SPACE, MOD_CONTROL, false, 1.0);
+        // Windows holds Ctrl, but the user's own Ctrl went down unseen or is
+        // the agent's (tagged): Space alone takes over.
+        let mut a = talking(Some(CTRL_SPACE));
+        let ours = UserEvent {
+            tag: EVENT_TAG,
+            ..k(true, CTRL, 0, false, 0.0)
+        };
+        assert_eq!(a.observe(ours, true), Decision::Ignore);
+        assert_eq!(a.observe(space, true), Decision::Interrupt);
+        // The user's Ctrl went up where the hooks did not see it: Windows
+        // says it is not held, so Space alone takes over.
+        let mut a = talking(Some(CTRL_SPACE));
+        a.observe(k(true, CTRL, 0, false, 0.0), false);
+        assert_eq!(a.observe(k(true, SPACE, 0, false, 9.0), true), Decision::Interrupt);
+        // A repeat with no chord press before it is no chord.
+        let mut a = talking(Some(CTRL_SPACE));
+        a.observe(k(true, CTRL, 0, false, 0.0), false);
+        assert_eq!(
+            a.observe(k(true, SPACE, MOD_CONTROL, true, 1.0), true),
+            Decision::Interrupt
+        );
+    }
+
+    #[test]
+    fn esc_twice_stops_while_the_chord_is_held() {
+        let mut a = talking(Some(CTRL_SPACE));
+        let held = &chord(true)[..5];
+        assert!(decisions(&mut a, held).iter().all(|d| *d == Decision::Ignore));
+        assert_eq!(
+            a.observe(k(true, ESC, MOD_CONTROL, false, 2.0), true),
+            Decision::Interrupt
+        );
+        assert_eq!(
+            a.observe(k(true, ESC, MOD_CONTROL, false, 2.3), false),
+            Decision::KillAll
+        );
     }
 
     #[test]

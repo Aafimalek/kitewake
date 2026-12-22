@@ -555,7 +555,10 @@ fn escape_twice_nacks_and_stops_every_later_command() {
     c.capture_once().unwrap();
     while !brain.idle() {}
     let esc = |t| UserEvent {
-        kind: UserEventKind::KeyDown { escape: true },
+        kind: UserEventKind::KeyDown {
+            escape: true,
+            key: None,
+        },
         tag: 0,
         t,
     };
@@ -833,7 +836,10 @@ const CLICK: UserEvent = UserEvent {
 
 fn esc(t: f64) -> UserEvent {
     UserEvent {
-        kind: UserEventKind::KeyDown { escape: true },
+        kind: UserEventKind::KeyDown {
+            escape: true,
+            key: None,
+        },
         tag: 0,
         t,
     }

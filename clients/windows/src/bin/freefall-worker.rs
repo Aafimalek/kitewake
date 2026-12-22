@@ -3,7 +3,7 @@
 //! Closing stdin stops the session even if the UI dies during a model call.
 use freefall_client_core::plan::Speed;
 use freefall_client_core::protocol::{CommandResult, Mode};
-use freefall_client_core::safety::{Decision, PointerTolerance};
+use freefall_client_core::safety::{Decision, PointerTolerance, TalkChord};
 use freefall_client_core::transport::{Incoming, Transport};
 use freefall_client_core::{Client, ClientConfig, fakes, session::UserMonitor};
 use std::io::{self, BufRead, Write};
@@ -160,11 +160,13 @@ fn desktop(
 
 /// The task's settings, from optional flags anywhere among the positional
 /// arguments: `--pointer sensitive|standard|assistive` (how much pointer
-/// motion takes over) and `--speed careful|normal|fast` (Careful glides the
-/// pointer). Absent, they are Standard and Normal, as before the flags. An
-/// unknown flag, a missing or unknown value, or a flag given twice refuses
-/// to start. Returns the positional arguments.
-fn options(args: Vec<String>) -> Result<(Vec<String>, PointerTolerance, Speed), String> {
+/// motion takes over), `--speed careful|normal|fast` (Careful glides the
+/// pointer) and `--talk MODS,VK` (the push-to-talk shortcut the desktop
+/// registered, whose keys are no takeover; [`TalkChord`]). Absent, they are
+/// Standard, Normal and none, as before the flags. An unknown flag, a
+/// missing or unknown value, or a flag given twice refuses to start.
+/// Returns the positional arguments.
+fn options(args: Vec<String>) -> Result<Options, String> {
     fn set<T>(
         slot: &mut Option<T>,
         flag: &str,
@@ -178,20 +180,24 @@ fn options(args: Vec<String>) -> Result<(Vec<String>, PointerTolerance, Speed), 
         *slot = Some(parse(&value).ok_or_else(|| format!("Unknown {flag} value {value:?}"))?);
         Ok(())
     }
-    let (mut pointer, mut speed, mut positional) = (None, None, Vec::new());
+    let (mut pointer, mut speed, mut talk, mut positional) = (None, None, None, Vec::new());
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--pointer" => set(&mut pointer, "--pointer", args.next(), PointerTolerance::parse)?,
             "--speed" => set(&mut speed, "--speed", args.next(), Speed::parse)?,
+            "--talk" => set(&mut talk, "--talk", args.next(), TalkChord::parse)?,
             // Everything after `--` is positional: a target app may be named like a flag.
             "--" => positional.extend(args.by_ref()),
             flag if flag.starts_with("--") => return Err(format!("Unknown option {flag}")),
             _ => positional.push(arg),
         }
     }
-    Ok((positional, pointer.unwrap_or_default(), speed.unwrap_or_default()))
+    Ok((positional, pointer.unwrap_or_default(), speed.unwrap_or_default(), talk))
 }
+
+/// The positional arguments, pointer tolerance, speed and talk chord.
+type Options = (Vec<String>, PointerTolerance, Speed, Option<TalkChord>);
 
 const POLL: Duration = Duration::from_millis(40);
 
@@ -237,7 +243,7 @@ impl FrameSchedule {
 }
 
 fn run() -> Result<(), String> {
-    let (args, pointer, speed) = options(std::env::args().skip(1).collect())?;
+    let (args, pointer, speed, talk) = options(std::env::args().skip(1).collect())?;
     let [mode, target, model, screen @ ..] = args.as_slice() else {
         return Err("Start from Kitewake.".into());
     };
@@ -245,6 +251,7 @@ fn run() -> Result<(), String> {
     cfg.mode = Mode::parse(mode).ok_or("Unknown mode")?;
     cfg.pointer = pointer;
     cfg.speed = speed;
+    cfg.talk = talk;
     let (backends, monitor): (_, UserMonitor) = if model == "fake:demo" {
         if cfg.mode != Mode::DryRun {
             return Err("Demo requires Dry-run".into());
@@ -368,15 +375,18 @@ mod tests {
         assert!(!granted(None, None));
     }
 
-    fn parse(args: &[&str]) -> Result<(Vec<String>, PointerTolerance, Speed), String> {
+    fn parse(args: &[&str]) -> Result<Options, String> {
         options(args.iter().map(|a| a.to_string()).collect())
     }
 
     #[test]
     fn without_flags_the_worker_keeps_its_settings_and_arguments() {
-        let (rest, pointer, speed) = parse(&["drive", "", "gpt", ""]).unwrap();
+        let (rest, pointer, speed, talk) = parse(&["drive", "", "gpt", ""]).unwrap();
         assert_eq!(rest, ["drive", "", "gpt", ""]);
-        assert_eq!((pointer, speed), (PointerTolerance::Standard, Speed::Normal));
+        assert_eq!(
+            (pointer, speed, talk),
+            (PointerTolerance::Standard, Speed::Normal, None)
+        );
     }
 
     #[test]
@@ -390,10 +400,14 @@ mod tests {
             "--pointer",
             "assistive",
             "0,0,1920,1080",
+            "--talk",
+            "2,32",
         ];
-        let (rest, pointer, speed) = parse(&args).unwrap();
+        let (rest, pointer, speed, talk) = parse(&args).unwrap();
         assert_eq!(rest, ["drive", "Notepad", "gpt", "0,0,1920,1080"]);
         assert_eq!((pointer, speed), (PointerTolerance::Assistive, Speed::Careful));
+        assert_eq!(talk, TalkChord::parse("2,32"));
+        assert!(talk.is_some());
         // A screen left of the primary display starts with one dash only.
         let (rest, ..) = parse(&["drive", "", "gpt", "-1920,0,1920,1080", "--speed", "fast"]).unwrap();
         assert_eq!(rest[3], "-1920,0,1920,1080");
@@ -402,7 +416,7 @@ mod tests {
     #[test]
     fn after_a_double_dash_every_argument_is_positional() {
         let args = ["--speed", "fast", "--", "drive", "--pointer", "gpt", ""];
-        let (rest, pointer, speed) = parse(&args).unwrap();
+        let (rest, pointer, speed, _) = parse(&args).unwrap();
         assert_eq!(rest, ["drive", "--pointer", "gpt", ""]);
         assert_eq!((pointer, speed), (PointerTolerance::Standard, Speed::Fast));
     }
@@ -418,6 +432,12 @@ mod tests {
             (&["drive", "--speed"], "--speed needs a value"),
             (&["--speed", "fast", "--speed", "careful"], "--speed given twice"),
             (&["drive", "--glide", "on"], "Unknown option --glide"),
+            (
+                &["--talk", "Ctrl + Space", "drive"],
+                r#"Unknown --talk value "Ctrl + Space""#,
+            ),
+            (&["--talk", "2,27", "drive"], r#"Unknown --talk value "2,27""#),
+            (&["--talk", "2,32", "--talk", "0,120"], "--talk given twice"),
         ] {
             assert_eq!(parse(args).unwrap_err(), error, "{args:?}");
         }

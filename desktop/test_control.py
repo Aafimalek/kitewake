@@ -177,6 +177,55 @@ def test_a_target_named_like_a_flag_stays_a_target(launched):  # noqa: F811
     assert args[4:7] == ("--", "dry-run", "--pointer")  # after "--", the worker reads it as the target
 
 
+@pytest.mark.parametrize(
+    ("registered", "live", "talk"),
+    [
+        (True, False, ("--talk", "2,32")),  # Ctrl + Space: RegisterHotKey's MOD_CONTROL and VK_SPACE
+        (False, False, ()),  # another app holds the shortcut: it never records, so it is a key like any other
+        (True, True, ()),  # Live voice takes no updates: the shortcut does nothing while it runs
+    ],
+)
+def test_the_talk_shortcut_reaches_the_worker_only_when_it_speaks_an_update(
+    panel,
+    monkeypatch,
+    launched,  # noqa: F811
+    registered,
+    live,
+    talk,
+):
+    import asyncio
+
+    from engine import Desktop
+    from main import TALK
+
+    for key, value in dict(model="anthropic:claude-sonnet-4-6", hotkey=True, binding="Ctrl + Space").items():
+        panel.prefs[key] = value
+    panel.load()
+    bound = []
+    monkeypatch.setattr(panel, "testing", False)  # register as the app does, against a stand-in for Windows
+    monkeypatch.setattr(panel.hotkeys, "register", lambda id, shortcut, act: bound.append(id) or registered)
+    panel.register_shortcuts()
+    monkeypatch.setattr(panel, "testing", True)
+    assert TALK in bound
+    requests = []
+    monkeypatch.setattr(type(panel), "start", lambda self, job, status: requests.append(job.engine.req))
+    panel.ask.setText("scroll down")
+    panel.submit(live=live)
+    [req] = requests
+    assert req.talk == ("Ctrl + Space" if talk else "")
+    if live:
+        return
+    with pytest.raises(OSError, match="no worker"):
+        asyncio.run(Desktop(req, lambda *a: None).run())
+    [args] = launched
+    assert args[: 4 + len(talk) + 1] == ("--speed", "normal", "--pointer", "standard", *talk, "--")
+
+
+def test_an_unknown_talk_shortcut_is_refused():
+    with pytest.raises(ValueError, match="talk shortcut"):
+        Request("scroll down", DEMO, talk="Ctrl + Banana").validate()
+
+
 @pytest.mark.parametrize(("speed", "pointer"), [("fast", "standard"), ("Careful", "standard"), ("normal", "loose")])
 def test_an_unknown_speed_or_tolerance_is_refused(speed, pointer):
     with pytest.raises(ValueError, match="Safety"):
