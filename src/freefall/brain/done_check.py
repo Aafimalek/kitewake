@@ -17,6 +17,7 @@ import re
 from ..config import split_spec
 from ..providers.base import Message, ProviderError
 from ..providers.chatgpt import MODEL_NOT_ON_PLAN, ChatGPTProvider
+from ..redact import error_text
 from ..types import Frame
 
 READY_TIMEOUT_S = 5.0  # the planner's first turn waits for the same app-server
@@ -42,6 +43,7 @@ class DoneCheck:
         self.planner = planner
         self.model = model
         self.provider = planner  # with_model(model) once ready
+        self.why = ""  # why it was not ready
         self._expecting: asyncio.Task | None = None
 
     async def ready(self) -> bool:
@@ -51,9 +53,12 @@ class DoneCheck:
             async with asyncio.timeout(READY_TIMEOUT_S):
                 await self.planner.warm()  # one launch and one app-server for both models
                 self.provider = self.planner.with_model(self.model)
-                return await self.provider.prepare(PROMPT)
-        except Exception:
-            return False  # the planner's own turn reports what is wrong with Codex
+                if await self.provider.prepare(PROMPT):
+                    return True
+                self.why = f"Codex does not offer {self.model} to this account"
+        except Exception as exc:  # the planner's own turn reports what is wrong with Codex
+            self.why = error_text(exc, limit=300) or type(exc).__name__
+        return False
 
     def expect(self, prompt: str) -> None:
         """The planner's turn beside a check will use this prompt: set its Codex thread up now."""

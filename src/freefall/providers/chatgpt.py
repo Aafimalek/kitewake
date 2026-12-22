@@ -853,6 +853,11 @@ def build_input(messages: Sequence[Message], images: Sequence[Frame]) -> tuple[s
     return TOOL_PREAMBLE + system, items
 
 
+def thread_instructions(system: str) -> str:
+    """What stream() starts a thread with for this system prompt, so one started ahead is the one it takes."""
+    return build_input([Message("system", system)], [])[0]
+
+
 class ChatGPTProvider:
     """Plans with the user's ChatGPT plan through their own Codex CLI."""
 
@@ -996,13 +1001,14 @@ class ChatGPTProvider:
         client = await self._client()
         if self.model in client.refused or self.model not in await self._model_rows(client):
             return False
-        prestart_thread(client, self._thread_params(TOOL_PREAMBLE + instructions, self.model, ""))
+        prestart_thread(client, self._thread_params(thread_instructions(instructions), self.model, ""))
         return True
 
     async def prestart(self, instructions: str) -> None:
         """The same for this provider's own model and speed, as stream() would ask for them."""
         client = await self._client()
-        prestart_thread(client, self._thread_params(TOOL_PREAMBLE + instructions, *await self._choose(client)))
+        params = self._thread_params(thread_instructions(instructions), *await self._choose(client))
+        prestart_thread(client, params)
 
     async def refuse(self) -> None:
         """Codex would not run this model: never ask this app-server for it again."""

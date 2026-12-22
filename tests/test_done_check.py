@@ -23,7 +23,7 @@ from freefall.brain.done_check import DoneCheck, for_planner
 from freefall.brain.prompt import system_prompt
 from freefall.config import Config
 from freefall.providers import chatgpt
-from freefall.providers.base import ProviderError
+from freefall.providers.base import Message, ProviderError
 from freefall.providers.fake import FakeProvider
 
 ACT_AND_DONE = 'click 4 6\ndone "saved"\n'
@@ -37,7 +37,7 @@ class Check:
     def __init__(self, *answers, during=None):
         self.answers, self.during, self.asked, self.cancelled = list(answers), during, [], False
         self.brain = None
-        self.available = True
+        self.available, self.why = True, "not offered"
 
     async def ready(self):
         return self.available
@@ -475,7 +475,7 @@ def test_the_check_keeps_its_own_spare_thread_beside_the_planners():
     """One spare per app-server would be dropped by every check, and the next step would wait for Codex again."""
 
     async def steps(planner, client, t):
-        chatgpt.prestart_thread(client, planner._thread_params(chatgpt.TOOL_PREAMBLE + "PLAN", "", ""))
+        chatgpt.prestart_thread(client, planner._thread_params(chatgpt.thread_instructions("PLAN"), "", ""))
         assert await DoneCheck(planner, "gpt-6-luna").ready()
         for task in client.spares.values():
             await task
@@ -486,6 +486,23 @@ def test_the_check_keeps_its_own_spare_thread_beside_the_planners():
     assert "model" not in plan and check["model"] == "gpt-6-luna"
     locked = {k: v for k, v in plan.items() if k != "baseInstructions"}
     assert locked == {k: v for k, v in check.items() if k not in ("baseInstructions", "model")}  # the same lockdown
+
+
+def test_the_check_and_the_planner_beside_it_run_on_the_threads_set_up_ahead():
+    """How Codex is told to answer changed once (#69), and a thread prepared with the old words was never used: the
+    check then failed to get ready, which only looked like an account without the model."""
+
+    async def steps(planner, client, t):
+        check = DoneCheck(planner, "gpt-6-luna")
+        assert await check.ready(), check.why
+        check.expect("THE PLANNER'S PROMPT")
+        await check._expecting
+        await check.shown("Task: save", FRAME)
+        async for _ in planner.stream([Message("system", "THE PLANNER'S PROMPT"), Message("user", "Task: save")]):
+            pass
+        return [m["params"]["threadId"] for m in t.sent if m.get("method") == "turn/start"]
+
+    assert codex(["gpt-6-luna"], steps) == ["T1", "T2"]  # in the order they were set up, and no other
 
 
 def test_the_check_never_asks_for_the_priority_tier_the_user_chose_for_the_planner():

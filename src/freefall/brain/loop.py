@@ -2659,7 +2659,8 @@ class Brain:
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
             )
         if self.done_check is not None and not await self.done_check.ready():
-            self._log("done_check_error", error="the check's model is not available")
+            self.print(f"no done check: {self.done_check.why}")
+            self._log("done_check_error", error=self.done_check.why)
             self.done_check = None  # before the first prompt: the run goes as without a check
         self._checked_run = self.done_check is not None
         utterance = self.transcript[-1] if self.transcript else task
