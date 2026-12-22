@@ -136,8 +136,9 @@ def locked_down(p):
 
 def serve():
     threads, turn_no, next_req = 0, 0, 1000
+    later = []  # requests that came in while a turn waited for Freefall's tool answer
     while True:
-        msg = read()
+        msg = later.pop(0) if later else read()
         method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
         if rid is None:
             continue  # notification (initialized) or a response we did not wait for
@@ -272,6 +273,8 @@ def serve():
                     reply = read()
                     if reply.get("id") == next_req and "method" not in reply:
                         break
+                    if "method" in reply:
+                        later.append(reply)  # such as the next step's thread/start: answered after this turn
                 out({"method": "item/agentMessage/delta", "params": {**base, "itemId": "a1", "delta": "Queued."}})
             out(
                 {
