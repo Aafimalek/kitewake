@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction, Capture, Input};
+use freefall_client_core::backend::{Accessibility, Acted, AxAction, Capture, Input};
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{CaptureScope, ProcessProbe, TargetBinding, element_table, plan_capture};
 use freefall_client_core::protocol::Mode;
@@ -150,12 +150,15 @@ fn xvfb_end_to_end() {
 
     // 5. Background mode acts through AT-SPI without the pointer.
     let el = |t: &str| table.iter().find(|e| e.title.as_deref() == Some(t)).unwrap().clone();
-    assert_eq!(ax.act(target, &el("Press me"), &AxAction::Press), Ok("ax-press"));
+    assert_eq!(
+        ax.act(target, &el("Press me"), &AxAction::Press),
+        Ok(Acted::by("ax-press"))
+    );
     wait_for("the press", || status("FREEFALL_FIXTURE_STATUS")["pressed"] == 1);
-    assert_eq!(ax.act(target, &el("Name"), &AxAction::Focus), Ok("ax-focus"));
+    assert_eq!(ax.act(target, &el("Name"), &AxAction::Focus), Ok(Acted::by("ax-focus")));
     assert_eq!(
         ax.act(target, &el("Name"), &AxAction::Insert("Ada".into())),
-        Ok("ax-insert")
+        Ok(Acted::by("ax-insert"))
     );
     wait_for("the text", || {
         status("FREEFALL_FIXTURE_STATUS")["name"]

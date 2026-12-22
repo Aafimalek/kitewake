@@ -243,11 +243,31 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     );
     assert_eq!(r[0]["observed"]["via"], json!("ax-press"));
     assert_eq!(r[1]["observed"]["via"], json!("ax-insert"));
+    // The brain takes `verified` for proof, so a backend that did not read
+    // the text back leaves it out: absent, not false.
+    assert!(r.iter().all(|r| r["observed"].get("verified").is_none()), "{r:?}");
     assert_eq!(r[2]["error"], json!("element_disabled"));
     assert_eq!(r[3]["error"], json!("stale_target"));
     assert_eq!(r[4]["observed"]["via"], json!("pid-events"));
     assert_eq!(h.acted.borrow().len(), 2);
     assert!(h.posted.borrow().iter().all(|(m, _)| *m == Mode::Background));
+
+    // A backend that read the typed text back says so, for that line only.
+    *h.reads_back.borrow_mut() = true;
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([
+            {"cmd_id": "c7", "line": "press #1", "frame_seq": 2, "mode": "background", "element": el(1)},
+            {"cmd_id": "c8", "line": "type #1 \"Jev\"", "frame_seq": 2, "mode": "background", "element": el(1)},
+            {"cmd_id": "c9", "line": "type \"Jev\"", "frame_seq": 2, "mode": "background"},
+        ]),
+    );
+    assert_eq!(r[1]["observed"]["verified"], json!(true), "{r:?}");
+    assert!(
+        r[0]["observed"].get("verified").is_none() && r[2]["observed"].get("verified").is_none(),
+        "{r:?}"
+    );
 
     // The element moved and nothing else is like it: it is found again.
     h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];

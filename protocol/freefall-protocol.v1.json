@@ -253,9 +253,15 @@
         "ok": {"type": "boolean"},
         "at": {"type": "number", "description": "Client clock (the session ts clock) when the OS event was posted."},
         "error": {"type": "string"},
-        "observed": {"type": "object"}
+        "observed": {
+          "type": "object",
+          "properties": {
+            "via": {"type": "string", "description": "How the client did it (x-observed-via)."},
+            "verified": {"type": "boolean", "const": true, "description": "Only on `type #N`, and only when the client read the field back after writing and found the typed text there. The brain takes it for proof that the text landed. A client that does not read back, or could not confirm it, leaves the field out; it never sends false."}
+          }
+        }
       },
-      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}]
+      "examples": [{"cmd_id": "0002", "ok": false, "at": 2.5, "error": "stale_target"}, {"cmd_id": "0003", "ok": true, "at": 3.5, "observed": {"via": "ax-value", "verified": true}}]
     },
     "InputNack": {
       "x-events": ["computer.input.nack"], "x-direction": "client-to-brain", "x-swift": "InputNack",

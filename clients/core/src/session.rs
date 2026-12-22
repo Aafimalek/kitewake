@@ -903,7 +903,14 @@ impl<T: Transport> Client<T> {
                 let events = plan::plan(&centre, &m)?;
                 self.post(&c.cmd_id, &events)?
             }
-            other => json!({ "via": other? }),
+            other => {
+                let acted = other?;
+                let mut observed = json!({ "via": acted.via });
+                if acted.verified && matches!(action, AxAction::Insert(_)) {
+                    observed["verified"] = true.into();
+                }
+                observed
+            }
         };
         observed["element"] = read_back;
         Ok(observed)

@@ -2,7 +2,7 @@
 //! act on its elements without the pointer (Action, Component.GrabFocus,
 //! EditableText). Generic over the D-Bus seam so it is tested on any OS.
 
-use freefall_client_core::backend::{Accessibility, AxAction};
+use freefall_client_core::backend::{Accessibility, Acted, AxAction};
 use freefall_client_core::privacy::{AxNode, ProcessProbe, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
@@ -35,7 +35,7 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         Ok(roots)
     }
 
-    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<Acted, String> {
         if self.last_target != Some(target) || self.probe.start_time(target.pid) != Some(target.start_time) {
             return Err("stale_target".into());
         }
@@ -51,9 +51,13 @@ impl<S: Source> Accessibility for AtspiAx<S> {
         .obj
         .clone();
         match action {
-            AxAction::Press => self.src.do_action(&found, &PRESS_ACTIONS).map(|_| "ax-press"),
-            AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
-            AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| "ax-insert"),
+            AxAction::Press => self
+                .src
+                .do_action(&found, &PRESS_ACTIONS)
+                .map(|_| Acted::by("ax-press")),
+            AxAction::Focus => self.src.grab_focus(&found).map(|_| Acted::by("ax-focus")),
+            // AT-SPI says the field took the text. Nothing reads it back, so it is not verified.
+            AxAction::Insert(text) => self.src.insert_text(&found, text).map(|_| Acted::by("ax-insert")),
         }
     }
 }
@@ -78,9 +82,12 @@ mod tests {
             .find(|e| e.title.as_deref() == Some("Name"))
             .unwrap()
             .clone();
-        assert_eq!(ax.act(target, &go, &AxAction::Press), Ok("ax-press"));
-        assert_eq!(ax.act(target, &name, &AxAction::Focus), Ok("ax-focus"));
-        assert_eq!(ax.act(target, &name, &AxAction::Insert("hi".into())), Ok("ax-insert"));
+        assert_eq!(ax.act(target, &go, &AxAction::Press), Ok(Acted::by("ax-press")));
+        assert_eq!(ax.act(target, &name, &AxAction::Focus), Ok(Acted::by("ax-focus")));
+        assert_eq!(
+            ax.act(target, &name, &AxAction::Insert("hi".into())),
+            Ok(Acted::by("ax-insert"))
+        );
         assert_eq!(
             ax.src.acted,
             vec![
