@@ -173,6 +173,9 @@ class StreamTiming:
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False
+    # Why the model call failed after lines of the reply had gone out. The
+    # stream then ends without an error, and the loop plans the next turn.
+    failed: str | None = None
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

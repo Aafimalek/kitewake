@@ -1,6 +1,6 @@
 # ChatGPT commands streamed line by line
 
-With the ChatGPT planner, the first command of a reply is ready a median of **471 ms** sooner: about 2.9 s after the step starts instead of 3.3 s. It was sooner in 10 of 12 pairs of real model turns. Every line parsed in both versions, and each pair planned the same steps, apart from optional `box` labels.
+With the ChatGPT planner, the first command of a reply is ready a median of **471 ms** sooner: about 2.9 s after the step starts instead of 3.3 s. It was sooner in 10 of 12 pairs of real model turns. Part of that comes from Codex's prompt cache, which 11 of 12 turns with the new version reused and 1 of 12 with the old one. Every line parsed in both versions, and each pair planned the same steps, apart from optional `box` labels.
 
 The laptop is the one from [the 0.8.0 page](0.8.0.md): Windows 11, Microsoft Store Codex 0.179.0, model `gpt-6.3-astra` at low effort. It was busy with other work, so the two versions alternated.
 
@@ -28,11 +28,11 @@ Twelve pairs of turns with replies of four to six commands, on synthetic app scr
 | | First command, median (range) | End of the reply, median (range) | Output tokens, median |
 | --- | --- | --- | --- |
 | Tool call | 3279 (2921–3955) | 3288 (2950–3962) | 48 |
-| Message | about 2900 | 2996 (2462–3918) | 30 |
+| Message | 2876 (2300–3822) | 2996 (2462–3918) | 30 |
 
 The turns ran before mouse positions waited for the whole reply (see below) and the first command was then ready at 2767 (2300–3822) ms. The figure in the table applies that rule to the same recorded turns.
 
-The model call still sets the pace. Part of the gain comes from shorter replies, and from the prompt cache: 11 of 12 message turns reused 3,200 cached tokens, and 1 of 12 tool call turns did.
+The model call still sets the pace. Part of the gain comes from shorter replies, and part from the prompt cache: each message turn that hit it reused 3,200 cached tokens. The runs do not separate the two.
 
 ## Mouse positions wait for the whole reply
 
@@ -52,8 +52,14 @@ Whole tasks in a simulated app, with a scripted planner that replays the reply t
 
 There were six runs of each, and all of them reached the right result. In 24 more pairs the planner ended the task one step later, as the real model does. There the last column's version had a lower median by 0.7 s (form), 1.0 s (tasks) and 1.6 s (a dialog), with the same number of steps.
 
+## What else waits, and what happens when a reply breaks off
+
+- No command after a line of prose runs. Prose can quote the screen, and a quoted line can read as a command. When Codex had a tool for commands, text beside it never ran. In 44 recorded real replies, no line was prose, and the first command came at the same time with this rule as without it.
+- A message that Codex does not call the final answer waits until it is finished.
+- When the connection is lost after a command ran, the step ends with the commands that ran, and the next step plans on a new screenshot. The same step is never planned again, because its screenshot is from before those commands. If Codex still fails, the next step ends the task with the error.
+
 ## Limits
 
 - One laptop, one session, one model. No real app was driven.
 - The rule for mouse positions was tried in one real run of each of two tasks. Both took the usual two steps. The rest of its evidence is simulated.
-- When the last command makes only a small change, the wait for the screen can run to its limit of 1.5 s. That happened in 2 of 3 real runs of the task list that streamed every line, in none of 3 with the tool call, and in 1 of 8 simulated runs of the final version, all while the laptop was overloaded. It did not happen in 55 simulated runs on a quieter machine. The cause is not known.
+- The whole-task times above were measured when Kitewake kept only the last 8 screenshots. While the model took about 3 s to answer, the screenshot that showed the last change could drop out, and the wait for the screen then ran to its limit of 1.5 s. Kitewake now keeps 32 ([#71](https://github.com/Aafimalek/kitewake/pull/71)). In simulated tasks with the reply times above, that wait reached its limit in 4 of 24 runs with 8 screenshots and in none of 24 with 32. With replies 0.9 s slower, it was 20 of 24 and none of 24.

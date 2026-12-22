@@ -135,6 +135,27 @@ def test_lines_after_a_lost_chunk_never_run():
     assert _clicks(backend) == 1 and _typed(backend) == []
 
 
+def test_a_model_call_that_fails_after_a_line_ran_plans_the_next_turn_once():
+    """The provider ends the stream and says why (StreamTiming.failed). The line is not run again."""
+    from freefall.providers.base import StreamTiming
+
+    class Broken(FakeProvider):
+        async def stream(self, messages, **kw):
+            self.calls.append({"messages": messages, "images": 0})
+            self.timing = StreamTiming()
+            if len(self.calls) == 1:
+                yield "click 100 200\n"
+                self.timing.failed = "connection lost"
+            else:
+                yield 'done "ok"\n'
+
+    brain, _, backend, _ = _live(PLAN, max_turns=3)
+    brain.provider = Broken()
+    result = asyncio.run(brain.run("search"))
+    assert result.status != "error" and _clicks(backend) == 1
+    assert "Your last reply broke off" in brain.provider.calls[1]["messages"][1].content
+
+
 # ----------------------------------------------------------------- Live calls
 
 
@@ -240,9 +261,9 @@ def test_a_codex_message_that_differs_from_what_was_streamed_stops_the_turn():
     """A piece was lost and `type "ac"` ran for `type "abc"`. Nothing after it runs."""
     from test_chatgpt_provider import message, note, usage
 
-    whole = message('type "abc"\npress return')[-1]
+    started, *_, whole = message('type "abc"\npress return')
     lost = [note("item/agentMessage/delta", itemId="a", delta=d) for d in ('type "a', 'c"\n', "press return")]
-    text, guard = _codex(*lost, whole, usage())
+    text, guard = _codex(started, *lost, whole, usage())
     assert text == 'type "ac"\n' and guard.diverged is not None
 
 
