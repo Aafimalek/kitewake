@@ -4,13 +4,13 @@ Speaks the parts of the CLI Freefall uses: `features list`, `login status`,
 `mcp list --json`, and `app-server` (JSON-RPC over stdio, one JSON object per
 line). It refuses to run unless Freefall's lockdown is on the wire: shell
 disabled on the command line, MCP servers disabled, and every thread
-read-only, never-approve, ephemeral, with exactly one dynamic tool.
+read-only, never-approve, ephemeral, with no tool from Freefall.
 
 Environment:
   CODEX_STUB_LOG    JSONL file: argv and every message received
   CODEX_STUB_LINES  JSON list of turns, each a list of command lines (the last repeats)
   CODEX_STUB_START_MS  milliseconds app-server waits before it answers (a cold start)
-  CODEX_STUB_MODE   lines (default) | text | shell | hang | signed-out | api-key | no-shell-feature |
+  CODEX_STUB_MODE   lines (default) | commentary | shell | hang | signed-out | api-key | no-shell-feature |
                     mcp-list-fails | mcp-list-garbage | mcp-still-on | mcp-status-unsupported
 """
 
@@ -123,32 +123,24 @@ def cli():
 
 
 def locked_down(p):
-    tools = p.get("dynamicTools") or []
     return (
         p.get("sandbox") == "read-only"
         and p.get("approvalPolicy") == "never"
         and p.get("ephemeral") is True
-        and len(tools) == 1
-        and tools[0].get("name") == "freefall_commands"
+        and not p.get("dynamicTools")
         and (p.get("config") or {}).get("web_search") == "disabled"
     )
 
 
 def serve():
     threads, turn_no, next_req = 0, 0, 1000
-    later = []  # requests that came in while a turn waited for Freefall's tool answer
     while True:
-        msg = later.pop(0) if later else read()
+        msg = read()
         method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
         if rid is None:
             continue  # notification (initialized) or a response we did not wait for
         if method == "initialize":
-            ok = (params.get("capabilities") or {}).get("experimentalApi") is True
-            out(
-                {"id": rid, "result": {"userAgent": "codex-stub/0.179.0 (stub)"}}
-                if ok
-                else {"id": rid, "error": {"code": -32600, "message": "dynamicTools needs experimentalApi"}}
-            )
+            out({"id": rid, "result": {"userAgent": "codex-stub/0.179.0 (stub)"}})
         elif method == "account/read":
             account = (
                 None
@@ -235,47 +227,15 @@ def serve():
                     }
                 )
                 continue
-            if MODE == "text":
-                for chunk in ["press cmd", "+t\n", 'done "typed as text"']:
-                    out({"method": "item/agentMessage/delta", "params": {**base, "itemId": "a1", "delta": chunk}})
-            else:
-                lines = TURNS[min(turn_no - 1, len(TURNS) - 1)]
-                next_req += 1
-                out(
-                    {
-                        "method": "item/started",
-                        "params": {
-                            **base,
-                            "startedAtMs": 0,
-                            "item": {
-                                "type": "dynamicToolCall",
-                                "id": "d1",
-                                "tool": "freefall_commands",
-                                "arguments": {"lines": lines},
-                                "status": "inProgress",
-                            },
-                        },
-                    }
-                )
-                out(
-                    {
-                        "id": next_req,
-                        "method": "item/tool/call",
-                        "params": {
-                            **base,
-                            "callId": "call_1",
-                            "tool": "freefall_commands",
-                            "arguments": {"lines": lines},
-                        },
-                    }
-                )
-                while True:  # wait for Freefall's answer to the tool call
-                    reply = read()
-                    if reply.get("id") == next_req and "method" not in reply:
-                        break
-                    if "method" in reply:
-                        later.append(reply)  # such as the next step's thread/start: answered after this turn
-                out({"method": "item/agentMessage/delta", "params": {**base, "itemId": "a1", "delta": "Queued."}})
+            # The reply as real Codex 0.179 streams it: a message in small pieces, then the message whole.
+            text = "\n".join(TURNS[min(turn_no - 1, len(TURNS) - 1)])
+            phase = "commentary" if MODE == "commentary" else "final_answer"
+            item = {"type": "agentMessage", "id": "a1", "text": "", "phase": phase}
+            out({"method": "item/started", "params": {**base, "startedAtMs": 0, "item": item}})
+            for i in range(0, len(text), 7):
+                delta = {**base, "itemId": "a1", "delta": text[i : i + 7]}
+                out({"method": "item/agentMessage/delta", "params": delta})
+            out({"method": "item/completed", "params": {**base, "completedAtMs": 0, "item": {**item, "text": text}}})
             out(
                 {
                     "method": "thread/tokenUsage/updated",

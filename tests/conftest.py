@@ -28,7 +28,7 @@ WINDOWS_KNOWN_FAILURES: dict[str, str] = {
     "tests/test_chatgpt_provider.py::test_doctor_reports_presence_and_sign_in_without_tokens": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_find_codex_uses_trusted_folders_and_never_installs": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_launch_argv_turns_off_tools_and_mcp_servers": POSIX_UID,
-    "tests/test_chatgpt_provider.py::test_lines_written_as_text_still_go_to_the_parser": POSIX_UID,
+    "tests/test_chatgpt_provider.py::test_lines_written_as_commentary_still_go_to_the_parser": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_login_status_runs_only_the_cli": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_mcp_list_that_cannot_be_read_stops_the_launch": POSIX_UID,
     "tests/test_chatgpt_provider.py::test_one_codex_process_serves_many_turns": POSIX_UID,

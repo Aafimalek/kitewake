@@ -330,3 +330,21 @@ async def until_frame(s, seq):
             return
         await asyncio.sleep(0.01)
     raise AssertionError(f"frame {seq} never reached the ring")
+
+
+def test_the_change_an_action_made_is_still_known_when_a_slow_planner_answers():
+    """The planner takes 3 to 4 s to look at the result and write done, with a frame every 350 ms meanwhile. The wait
+    after the action must find the frame that showed its effect, not run to its limit for a change long past."""
+    from freefall.capture.ring import FrameRing
+    from freefall.config import Config
+
+    async def check():
+        ring = FrameRing(Config().ring_size)
+        acted = 100.0
+        ring.push(Frame(b"", 128, 96, acted + 0.2, changed=True))  # the click's effect
+        for i in range(1, 12):
+            ring.push(Frame(b"", 128, 96, acted + 0.2 + 0.35 * i, changed=False))
+        shown = await ring.wait_change_after(acted, timeout=0.05)
+        assert shown is not None and shown.t == acted + 0.2
+
+    asyncio.run(check())
