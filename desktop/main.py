@@ -17,12 +17,12 @@ import pywintypes
 import win32api
 import win32con
 import win32file
-from engine import DEMO, SPEECH, Config, Request
+from engine import ASKING, DEMO, SPEECH, Config, Request
 from history import show_history
 from hotkeys import Hotkeys
 from shortcuts import Shortcut
 from identity import VERSION
-from companion import Companion, State, injected, region_point
+from companion import COUNT_AFTER, Companion, State, injected, region_point
 from ink import Ink, anchor
 from job import Job
 from library import Library
@@ -86,6 +86,7 @@ class OnlyTheUser(QObject):
         return time.monotonic() - self.shown < APPROVE_SETTLE or injected()
 
 
+TAKE_OVER = "Move the mouse to take over, Esc twice to stop"  # Drive's first action each session (show_commands)
 MODES = {
     "dry-run": "Plans actions without moving your mouse or typing.",
     "guide": "Points out what to do. You make the clicks.",
@@ -129,6 +130,9 @@ class Panel(QWidget):
         self.wizard = None  # the first-run window, while it is open: no task starts meanwhile
         self.questions = []  # nested: a new request can arrive while an older box is open
         self.restore_after_drive = False
+        self.told_take_over = False  # the pill said TAKE_OVER this session
+        self.live_task = False  # the running task is Live voice (start)
+        self.starting = False  # the running task has not begun to plan or act (start)
         self.quitting = False
         self.checking = False  # an update check is on its way back
         self.hotkeys = Hotkeys(self)
@@ -142,6 +146,9 @@ class Panel(QWidget):
         self.activity = []  # what the activity area shows: messages, and a Step per command
         self.steps = {}  # the running task's steps, by command id
         self.started_at = 0.0
+        self.clock = time.monotonic
+        self.thinking_since = None  # while the running task waits for its model: the activity's last row grows
+        self.thinking_shown = None  # that row as the activity last drew it
         self.candidate = None
         self.ink = Ink(self.erase)  # the user cleared or dismissed the drawings
         self.speaker = None
@@ -654,6 +661,17 @@ class Panel(QWidget):
     def update_elapsed(self):
         seconds = int(time.monotonic() - self.began)
         self.elapsed.setText(f"{seconds // 60}:{seconds % 60:02d}")
+        # The row of the model's wait counts up with the pill, unless the user is selecting text in the activity.
+        if self.thinking_row() != self.thinking_shown and not self.log.textCursor().hasSelection():
+            self.draw_activity()
+
+    def thinking_row(self):
+        """The activity's last row while the running task waits for its model: the seconds so far, as the pill counts
+        them. None otherwise."""
+        if self.thinking_since is None:
+            return None
+        seconds = int(self.clock() - self.thinking_since)
+        return "›  Thinking" + (f"   ·   {seconds} s" if seconds >= COUNT_AFTER else "")
 
     def update_scope(self):
         self.display.setVisible(self.planner != DEMO and not self.target.target() and self.mode != "background")
@@ -823,6 +841,8 @@ class Panel(QWidget):
                 with contextlib.suppress(pywintypes.error, OSError):
                     self.dictation.point = win32api.GetCursorPos()
             self.job.finish_recording()
+            if not self.job.cancelled.is_set():  # a stopped recording is not transcribed
+                self.show_status(self.job, "Transcribing")  # now, not once the recording thread gets to it
 
     def steer(self, text):
         """Send an update to the task that runs, typed (Send) or spoken. It changes what the task does, never how
@@ -846,7 +866,7 @@ class Panel(QWidget):
             return
         waits = data["paused"] and not resumes
         self.append("Your update: " + data["text"] + ("  ·  it applies when you resume" if waits else ""))
-        self.companion.set_state(self.companion.state, "Got your update")
+        self.companion.notice("Got your update")
         if resumes:
             self.resume_task()
 
@@ -915,7 +935,7 @@ class Panel(QWidget):
         self.erase()
         drive = not job.speech and job.engine.req.mode == "drive"
         self.ink.set_clickable(not drive)
-        self.companion.begin(State.LISTENING if job.speech else State.THINKING, stoppable=not drive)
+        self.companion.begin(State.LISTENING if job.speech else State.STARTING, stoppable=not drive)
         self.candidate = None
         if not job.engine.req.insert:  # an Insert keeps the reply it types
             self.last_answer = ""
@@ -923,6 +943,9 @@ class Panel(QWidget):
         self.insert_answer.hide()
         self.save_plan.hide()
         self.steps = {}
+        self.live_task = bool(not job.speech and job.engine.req.live)  # Live voice listens: its labels stand
+        self.starting = not job.speech  # until the brain says what the task does (show_label)
+        self.thinking_since = None  # the user may still be asked to allow it: the wait for the model starts later
         self.began = time.monotonic()
         self.started_at = time.time()
         self.timer.start(500)
@@ -959,9 +982,9 @@ class Panel(QWidget):
         bar = self.log.verticalScrollBar()
         at_end = bar.value() >= bar.maximum() - 2
         where = bar.value()
-        self.log.setPlainText(
-            "\n".join(entry if isinstance(entry, str) else self.step_text(entry) for entry in self.activity)
-        )
+        lines = [entry if isinstance(entry, str) else self.step_text(entry) for entry in self.activity]
+        self.thinking_shown = self.thinking_row()
+        self.log.setPlainText("\n".join(lines + ([self.thinking_shown] if self.thinking_shown else [])))
         bar.setValue(bar.maximum() if at_end else where)  # never scroll away from what is being read
 
     def refresh_recent(self):
@@ -1004,8 +1027,20 @@ class Panel(QWidget):
 
     def show_status(self, job, status):
         self.status.setText("●  " + status)
+        if job.speech and status == "Transcribing":  # a release, or a recording that stopped by itself
+            self.companion.set_state(State.TRANSCRIBING)
+        elif status == ASKING:
+            self.companion.set_state(State.WAITING)
 
     def show_label(self, job, data):
+        if data["label"] == "Listening" and not self.live_task:
+            # What the brain says once a typed or spoken task is allowed, before it plans, and again after it ends:
+            # the task listens to nothing. It starts, or its result is on the way (complete).
+            if self.starting:
+                self.status.setText("●  " + State.STARTING.value)
+                self.companion.set_state(State.STARTING)
+            return
+        self.starting = False
         paused = data.get("paused", False)  # the user took over; a stop's "Paused" is not this (Desktop.send)
         if paused and not self.paused:
             self.append(PAUSED_NOTE)
@@ -1020,7 +1055,11 @@ class Panel(QWidget):
         self.resume.setVisible(paused)
         self.label_ask(self.steering)
         self.status.setText("●  " + data["label"])
-        self.companion.set_label(data["label"], paused)
+        self.companion.set_label(data["label"], paused, step=len(self.steps) + 1)  # the next row of the activity
+        thinking = data["label"] == "Thinking" and not paused and not self.live_task
+        if thinking != (self.thinking_since is not None):
+            self.thinking_since = self.clock() if thinking else None
+            self.draw_activity()
 
     def resume_task(self):
         """Resume, on the pill or the panel: hand the paused task back. The brain says Resuming, then Thinking."""
@@ -1037,6 +1076,13 @@ class Panel(QWidget):
         self.dictation.text = text
         self.ask.setText(text)
         self.show_activity("Transcribed" if self.prefs["autorun"] else "Review your transcript and press Enter to run.")
+        if self.runs_dictation():
+            self.companion.set_state(State.STARTING)  # the request runs as soon as the recording's thread ends
+
+    def runs_dictation(self):
+        """The dictation's transcript runs as a task on its own when the recording ends (complete)."""
+        voice = self.dictation
+        return bool(self.prefs["autorun"] and voice.text and not (voice.shortcut and voice.point is None))
 
     def say(self, job, data):
         self.append(data["text"])
@@ -1170,10 +1216,14 @@ class Panel(QWidget):
         return step
 
     def show_commands(self, job, data):
+        self.thinking_since = None  # its step's row and clocks say how long the model took
         for cmd in data["cmds"]:
             self.step_for(cmd["cmd_id"]).line = safe_line(cmd["line"])
             if text := narrate(cmd):  # the next label the brain sends (Thinking, Waiting for you) replaces it
                 self.companion.set_state(State.WORKING, "Dry run: " + text if cmd.get("mode") == "dry-run" else text)
+                if self.mode == "drive" and not self.told_take_over and self.companion.enabled:  # locked while it runs
+                    self.told_take_over = True  # the first time Drive acts: how to get the computer back
+                    self.companion.notice(TAKE_OVER)
             if self.planner != DEMO:  # the Demo's targets are on its sample screen
                 point = region_point(data.get("desktop_region"), cmd.get("target"))
                 if (label := pointing(cmd)) is None:
@@ -1256,14 +1306,19 @@ class Panel(QWidget):
             and voice.text == self.ask.text()
         )
         self.timer.stop()
+        self.thinking_since = None
         self.update_elapsed()
+        if self.thinking_shown:  # even over a selection: History keeps the activity without the row still counting
+            self.draw_activity()
         if job.result != "Done":
             self.erase()
         for box in self.questions:
             box.reject()
         self.busy(False)
         self.ink.set_clickable(True)
-        self.companion.end(job.result)
+        located = not (autorun and voice.shortcut and voice.point is None)
+        if not (autorun and located):  # a dictation that runs keeps its Thinking pill, never hidden in between
+            self.companion.end(job.result)
         self.status.setText("●  " + job.result)
         if job.result == "Failed":
             self.status.setStyleSheet("background:#ffe2d9;color:#962b10")
@@ -1311,12 +1366,14 @@ class Panel(QWidget):
         job.deleteLater()
         if self.quitting:
             QApplication.quit()
-        elif autorun and voice.shortcut and voice.point is None:
+        elif not located:
             self.append("Could not locate your cursor. Review the request before running it.")
             self.reveal()
         elif autorun:
             # Submit this recording before another UI event can replace the text or change the target.
             self.submit(point=voice.point)
+            if not self.job:  # it could not start, and the activity says why
+                self.companion.end(job.result)
             for note in voice.notes:  # the task's activity, or the reason it could not start, replaced the recording's
                 self.append(note)
         elif self.restore_after_drive:
