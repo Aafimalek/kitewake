@@ -866,6 +866,24 @@ def test_a_paused_kite_starts_no_flight_until_resume(kite):
     assert kite.flight is not None and kite.flight.end == QPointF(200, 500)  # then the tour goes on
 
 
+@pytest.mark.parametrize("label", ["", "Open the menu"])
+def test_a_takeover_stops_a_flying_kite_at_once_so_resume_never_moves(kite, label):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=False)
+    settle(kite)
+    kite.visit(QPoint(900, 400), label)
+    settle(kite, kite.flight.seconds / 2)
+    kite.set_label("Paused", paused=True)
+    resume = kite.pill.resume.mapToGlobal(QPoint(0, 0))
+    assert kite.flight is None and (kite.kite.angle, kite.kite.scale, kite.trail) == (0, 1, [])
+    run(kite, 5)
+    assert kite.pill.resume.mapToGlobal(QPoint(0, 0)) == resume and not kite.timer.isActive()
+    kite.set_label("Resuming")
+    assert kite.flight.home != bool(label)  # home, or on to the Guide place it was on its way to
+    settle(kite, 3)
+    assert kite.bubble.isVisible() == bool(label) and kite.label == label
+
+
 def test_with_the_companion_off_a_pause_says_so_from_the_tray(task_panel):
     shown = []
     task_panel.companion.configure(False, False, "Normal")

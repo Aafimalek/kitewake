@@ -439,6 +439,8 @@ class Companion:
             self.note_until = 0.0
         self.state, self.text, self.step = state, text if text is not None else state.value, step
         self.reset_at = None
+        if self.still:
+            self.halt()
         yours = self.task and state == State.TAKEN_OVER
         stoppable = self.task and (self.stoppable or yours)
         self.pill.show_state(state, self.words(), stoppable, yours, name=self.words(counted=False))
@@ -563,6 +565,17 @@ class Companion:
         if self.flight and not self.flight.home:  # cut short: the next frame flies home from where the kite is
             self.flight, self.away = None, True
             self.angle, self.scale = 0.0, 1.0
+
+    def halt(self):
+        """The user took over: stop dead, so Resume does not move from under the pointer. A Guide place it was on its
+        way to waits first in line until Resume."""
+        if self.flight:
+            if self.label:
+                self.visits.appendleft((self.flight.end, self.label))
+            self.flight, self.away = None, True
+            self.label, self.said_at = "", None
+        self.angle, self.scale = 0.0, 1.0
+        self.velocity, self.trail = QPointF(), []
 
     def tick(self):
         now = self.clock()
