@@ -1913,7 +1913,7 @@ class Brain:
             updates=list(self.updates),
             frame=frame,
             turn=turn,
-            max_turns=self.cfg.max_turns,
+            max_turns=max(turn, self.cfg.max_turns),  # a turn past the limit is an update's (_run)
             held=self.executor.held.describe(),
             confirmed=self.confirmed,
             feedback=self.feedback,
@@ -2517,7 +2517,9 @@ class Brain:
         turn = 0
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
-        while turn < self.cfg.max_turns:
+        limit = self.cfg.max_turns
+        while turn < limit or self.updated:
+            limit = max(limit, turn + 1)  # an update taken on the last turn gets one more
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"

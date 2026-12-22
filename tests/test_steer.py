@@ -73,9 +73,14 @@ async def run_until(ws, line):
             return
 
 
-async def newer_frame(ws, seq=18):
-    # SessionClock ticks every ~15.6 ms on Windows: wait one tick so the frame is newer than the update.
-    await asyncio.sleep(0.02)
+async def newer_frame(ws, s, seq=18):
+    """The one frame the turn with the update can plan on. It must be newer than the moment the brain takes the
+    update (Session.fresh_after), not than steer(): on a busy runner that comes later, and a frame sent before it, or
+    in the same tick of Windows' 15.6 ms clock, is passed over. The worker sends another within 350 ms, even of a
+    screen that does not change; a test that sends only one waits for the brain first."""
+    async with asyncio.timeout(3):
+        while s.fresh_after is None or s.clock.now() <= s.fresh_after:
+            await asyncio.sleep(0.005)
     await ws.send(frame(seq))
 
 
@@ -89,7 +94,7 @@ def test_an_update_drops_the_lines_not_yet_sent_and_the_next_turn_plans_with_it_
             assert first["line"] == "click 4 6"
             s.steer(UPDATE)  # `click 8 9` is planned and queued, but not sent yet
             await send(ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], at=1, ok=True)])
-            await newer_frame(ws)
+            await newer_frame(ws, s)
             nxt = (await until(ws, "computer.commands"))["cmds"][0]  # until() fails on any other command first
             assert nxt["line"] == "click 10 10" and nxt["seq"] == 18  # planned on a frame from after the update
             await send(ws, "computer.command.results", results=[dict(cmd_id=nxt["cmd_id"], at=1, ok=True)])
@@ -104,6 +109,81 @@ def test_an_update_drops_the_lines_not_yet_sent_and_the_next_turn_plans_with_it_
                 assert top[2:] == [f"1. {UPDATE}"]
             assert any(UPDATED in line for line in context(planner, 1))
             assert not any(UPDATED in line for line in context(planner, 2))  # said once, with the turn it cut
+
+    asyncio.run(run())
+
+
+def test_a_frame_sent_as_soon_as_the_brain_takes_an_update_is_never_passed_over(monkeypatch):
+    """A slow runner: the brain takes the update long after the user sent it."""
+    from freefall.server.dispatch import SessionBrain
+
+    take = SessionBrain._take_update
+
+    async def late(self):
+        await asyncio.sleep(0.1)
+        await take(self)
+
+    monkeypatch.setattr(SessionBrain, "_take_update", late)
+    test_an_update_drops_the_lines_not_yet_sent_and_the_next_turn_plans_with_it_under_the_task(monkeypatch)
+
+
+@pytest.mark.parametrize("updates", [1, 2])
+def test_an_update_on_the_last_allowed_turn_gets_one_more(monkeypatch, updates):
+    """Each update taken on the last turn is planned once, and then the task ends: updates never make it endless."""
+    planner = planner_for(monkeypatch, FakeProvider(script=[f"click {n} 6\nclick {n} 9\n" for n in (4, 5, 7, 8)]))
+    monkeypatch.setattr("freefall.config.Config.turns_for", lambda self, mode: 1)
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="click the square")
+            async with capture(ws):
+                for n in range(updates):
+                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                    s.steer(f"update {n + 1}")
+                    await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+                for _ in range(2):  # the whole turn after the last update, and none after that
+                    cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                    await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+                await until(ws, "task.updated", state="stopped")
+            assert len(planner.calls) == 1 + updates
+            last = context(planner, updates)
+            assert instructions(last)[2:] == [f"{n + 1}. update {n + 1}" for n in range(updates)]
+            assert any(f"Turn {1 + updates} of {1 + updates}." in line for line in last)
+
+    asyncio.run(run())
+
+
+def test_the_extra_turn_of_an_update_survives_a_takeover(monkeypatch):
+    """Taken over before any of its lines ran, the update's turn is planned again after Resume, past the limit too."""
+    asked, more = asyncio.Event(), asyncio.Event()
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, **kw):
+            if self.calls:
+                asked.set()
+                await more.wait()
+            async for chunk in super().stream(messages, **kw):
+                yield chunk
+
+    planner = planner_for(monkeypatch, Planner(script=["click 4 6\nclick 4 9\n", "click 5 6\n", "click 7 6\n"]))
+    monkeypatch.setattr("freefall.config.Config.turns_for", lambda self, mode: 1)
+
+    async def run():
+        async with client(capabilities=["pause"]) as (ws, s):
+            await send(ws, "input.text.append", text="click the square")
+            async with capture(ws):
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                s.steer(UPDATE)
+                await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+                await asked.wait()
+                await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+                await until(ws, "computer.label.updated", label="Paused")
+                more.set()
+                assert await s.resume()
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+                await until(ws, "task.updated", state="stopped")
+            assert instructions(context(planner, -1))[2:] == [f"1. {UPDATE}"]
 
     asyncio.run(run())
 
@@ -190,7 +270,7 @@ def test_an_update_while_done_is_judged_gets_a_turn_instead_of_ending_the_task(m
             await judging.wait()
             s.steer(UPDATE)
             verdict.set()  # "done" for the task as it was: not the result any more
-            await newer_frame(ws)
+            await newer_frame(ws, s)
             done = (await until(ws, "computer.commands"))["cmds"][0]
             assert done["line"] == 'done "ok"' and len(planner.calls) == 2
             await send(ws, "computer.command.results", results=[dict(cmd_id=done["cmd_id"], at=1, ok=True)])
@@ -317,7 +397,7 @@ def test_keys_the_worker_holds_stay_named_after_an_update(monkeypatch):
             click = (await until(ws, "computer.commands"))["cmds"][0]
             s.steer(UPDATE)
             await send(ws, "computer.command.results", results=[dict(cmd_id=click["cmd_id"], at=1, ok=True)])
-            await newer_frame(ws)
+            await newer_frame(ws, s)
             assert (await until(ws, "computer.commands"))["cmds"][0]["line"] == "release shift"
             assert "Held modifiers: shift" in context(planner, 1)
 
