@@ -72,9 +72,28 @@ class Planner(FakeProvider):
             yield chunk
 
 
+class Streamed(FakeProvider):
+    """Its second reply is written piece by piece, as Codex streams it (#69): (seconds before it, text)."""
+
+    def __init__(self, script, pieces):
+        super().__init__(script=script)
+        self.pieces = pieces
+
+    async def stream(self, *args, **kwargs):
+        if len(self.calls) != 1:
+            async for chunk in super().stream(*args, **kwargs):
+                yield chunk
+            return
+        self.calls.append({"messages": args[0]})
+        for seconds, text in self.pieces:
+            await asyncio.sleep(seconds)
+            yield text
+
+
 def run_task(monkeypatch, script, check, second_s, still=False, **config):
     """Run one Background task to its end; each action changes the screen, unless it is `still`."""
-    planner = planner_for(monkeypatch, Planner(script, second_s))
+    fake = Streamed(script, second_s) if isinstance(second_s, list) else Planner(script, second_s)
+    planner = planner_for(monkeypatch, fake)
     monkeypatch.setattr(done_check, "for_planner", lambda *_: check)
     seen = SimpleNamespace(planner=planner, lines=[], result=None)
     original = loop.Brain._run
@@ -234,6 +253,29 @@ def test_a_yes_and_a_first_planner_line_that_meet_never_both_act(monkeypatch, pl
     seen = run_task(monkeypatch, script, check, planner_ms / 1000)
     outcome = (seen.result.summary, "click 9 9" in seen.lines)
     assert outcome in (("saved", False), ("planner", True))
+
+
+def test_the_first_streamed_line_decides_and_a_yes_during_the_rest_is_ignored(monkeypatch):
+    check = Check(True, during=lambda look: asyncio.sleep(0.15))
+    pieces = [(0.05, "move 9 9\n"), (0.3, "click 9 9\n")]
+    seen = run_task(monkeypatch, [ACT_AND_DONE, "", 'done "planner"\n'], check, pieces)
+    assert seen.lines[2:4] == ["move 9 9", "click 9 9"] and seen.result.summary == "planner"
+    assert check.cancelled
+
+
+def test_a_yes_during_the_first_streamed_line_ends_the_task_and_that_line_never_runs(monkeypatch):
+    check = Check(True, during=lambda look: asyncio.sleep(0.15))
+    pieces = [(0.05, "click 9"), (3.0, " 9\n")]
+    seen = run_task(monkeypatch, [ACT_AND_DONE, ""], check, pieces)
+    assert seen.result.summary == "saved" and len(seen.lines) == 2
+
+
+@pytest.mark.parametrize("line_ms", [5, 10, 15, 20, 25, 30, 40])
+def test_a_yes_that_meets_a_streamed_line_never_acts_beside_it(monkeypatch, line_ms):
+    check = Check(True, during=lambda look: asyncio.sleep(0.02))
+    pieces = [(line_ms / 1000, "click 9 9\n"), (0.05, "wait 10\n")]
+    seen = run_task(monkeypatch, [ACT_AND_DONE, "", 'done "planner"\n'], check, pieces)
+    assert (seen.result.summary, "click 9 9" in seen.lines) in (("saved", False), ("planner", True))
 
 
 @pytest.mark.parametrize("winner, loser", [("planner", "check"), ("check", "planner")])
