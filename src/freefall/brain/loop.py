@@ -44,6 +44,7 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
+from ..elements import ElementTable
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
@@ -62,7 +63,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .done_check import DoneCheck
+from .done_check import DoneCheck, texts_landed
 from .prompt import build_context, one_line, system_prompt, task_lines
 from .stream_guard import StreamGuard
 
@@ -243,6 +244,9 @@ class Claim:
     summary: str
     ran: str  # the reply's lines and how each went
     at: tuple[int, int]  # Brain._user_changes when it was made; void once that moved
+    by_keys: bool = False  # its last act was typing or a key press: the planner looks, not the check
+    typed: tuple[str, ...] = ()  # every text it typed
+    planned_on: ElementTable | None = None  # the app's elements when it was written
 
 
 class FirstAnswer:
@@ -260,6 +264,13 @@ class FirstAnswer:
             self.by = who
             self.taken.set()
         return self.by == who
+
+
+def types_or_presses_keys(cmd: Command) -> bool:
+    """Typing or a key press of any kind. `press #N` presses an element, not a key."""
+    if cmd.verb in ("hold", "release"):
+        return cmd.args.get("key") != "mouse"
+    return cmd.verb in ("type", "el_type", "press")
 
 
 class RunState(Enum):
@@ -600,6 +611,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._turn_acts: list[Command] = []  # this turn's lines that act on the app, in order
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1542,6 +1554,8 @@ class Brain:
                 assessment.cancel()
             return
         self._turn_verbs.add(cmd.verb)
+        if cmd.verb not in CHANGES_NOTHING and cmd.verb not in ("wait", "move"):
+            self._turn_acts.append(cmd)
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
@@ -2540,6 +2554,31 @@ class Brain:
         """Moves when the user takes over or updates the task."""
         return self.takeovers, len(self.updates)
 
+    def _claim(self, summary: str) -> Claim:
+        """This turn's done, made before its lines ran."""
+        by_keys = bool(self._turn_acts) and types_or_presses_keys(self._turn_acts[-1])
+        typed = tuple(c.args["text"] for c in self._turn_acts if c.verb in ("type", "el_type"))
+        return Claim(summary, self._lines_run(), self._user_changes, by_keys, typed, self.table)
+
+    def _can_check(self, claim: Claim) -> bool:
+        """The check may be asked about this claim. Otherwise the planner
+        decides, as without a check. Not after typing or a key press: such a
+        line often has no outcome but the text itself, and the check, which
+        reads the lines too, has taken text that never landed for text on the
+        screen (gpt-6-luna, 3 of 3). Nor after any typing in a session without
+        the app's elements: its yes could not count (_typed_landed)."""
+        if self.done_check is None or not self.done_check.available() or claim.by_keys:
+            return False
+        return not claim.typed or claim.planned_on is not None
+
+    async def _typed_landed(self, claim: Claim, frame: Frame) -> bool:
+        """The claim typed nothing, or the app's elements, read after its last
+        action, show every text it typed."""
+        if not claim.typed:
+            return True
+        now = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        return texts_landed(claim.typed, claim.planned_on, now if now and now.frame_seq >= frame.seq else None)
+
     def _lines_run(self) -> str:
         """This turn's lines and how each went, without its done: the claim is no evidence for itself."""
         lines = enumerate(self.confirmed[self._turn_began :], self._turn_began)
@@ -2571,17 +2610,17 @@ class Brain:
         taken, *user = [asyncio.ensure_future(e.wait()) for e in (first.taken, self._updated, self.interrupted)]
         try:
             await asyncio.wait((asked, turn, taken, *user), return_when=asyncio.FIRST_COMPLETED)  # the planner's first
-            shown = await self._look(claim.ran, turn, taken) if asked.done() else ""
+            shown = await self._look(claim, turn, taken) if asked.done() else ""
             return shown if claim.at == self._user_changes and shown and first.take("check") else ""
         finally:
             for task in (asked, taken, *user):
                 task.cancel()
 
-    async def _look(self, ran: str, *until: asyncio.Future) -> str:
+    async def _look(self, claim: Claim, *until: asyncio.Future) -> str:
         """_result_shown, ended at once when the user takes over or updates
         the task, or when one of `until` is done."""
         self._updated.clear()
-        check = asyncio.create_task(self._result_shown(ran))
+        check = asyncio.create_task(self._result_shown(claim))
         others = [asyncio.ensure_future(e.wait()) for e in (self._updated, self.interrupted)]
         try:
             await asyncio.wait((check, *until, *others), return_when=asyncio.FIRST_COMPLETED)
@@ -2591,16 +2630,17 @@ class Brain:
                 task.cancel()
             await asyncio.gather(check, *others, return_exceptions=True)
 
-    async def _result_shown(self, ran: str) -> str:
-        """What shows the task's result on the screen after the lines in `ran`,
-        as the done check saw it, or "". A verdict counts only for a screen that is still there: one
-        that changed while the model looked (a dialog that opens late, a page
-        that loads) is looked at once more, then left to the planner."""
+    async def _result_shown(self, claim: Claim) -> str:
+        """What shows the task's result on the screen after the claim's lines,
+        as the done check saw it, or "". A verdict counts only for a screen
+        that is still there: one that changed while the model looked (a dialog
+        that opens late, a page that loads) is looked at once more, then left
+        to the planner."""
         for _ in range(2):
             frame = self.ring.newest()
             if frame is None or self._stopping() or self._frames_held_now() or self._app_check():
                 return ""  # a stop, a takeover, an update or a hold: no frame goes to a model
-            context = "\n".join([*task_lines(self.task, self.updates), f"Commands that ran: {ran}"])
+            context = "\n".join([*task_lines(self.task, self.updates), f"Commands that ran: {claim.ran}"])
             try:
                 async with asyncio.timeout(DONE_CHECK_TIMEOUT_S):
                     shown = await self.done_check.shown(context + await self._app_state(frame), frame)
@@ -2612,6 +2652,10 @@ class Brain:
                 return ""
             self._log("done_check", ok=bool(shown), frame_seq=frame.seq)
             if not self._changed_since(frame):
+                if shown and not await self._typed_landed(claim, frame):
+                    self.print("done not confirmed: the app does not show every typed text")
+                    self._log("done_check", ok=False, reason="a typed text is not in the app state")
+                    return ""
                 return shown
         return ""
 
@@ -2637,8 +2681,8 @@ class Brain:
             self._verify_held = why
             return None
         if self._claimed_done:  # the last turn: no planner's look is left
-            offered = self.done_check is not None and self.done_check.available()
-            self._seen = await self._look(self._lines_run()) if offered else ""
+            claim = self._claim(summary)
+            self._seen = await self._look(claim) if self._can_check(claim) else ""
             if not self._seen:
                 self.print("done not confirmed: nothing saw the result on screen")
                 return 0.0
@@ -2740,10 +2784,8 @@ class Brain:
             early = None
             claimed, claim = claim, None
             after_claim = claimed is not None
-            if claimed is not None and (
-                self.done_check is None or not self.done_check.available() or claimed.at != self._user_changes
-            ):
-                claimed = None  # no model to check with, or the user changed the screen or the task since
+            if claimed is not None and (not self._can_check(claimed) or claimed.at != self._user_changes):
+                claimed = None  # nothing for a check, or the user changed the screen or the task since
             # The planner looks at the result while the faster check does, and
             # the first of the two decides.
             self._first = first = FirstAnswer() if claimed is not None else None
@@ -2765,7 +2807,7 @@ class Brain:
             self._brain_refused = self._line_passed = False
             self._turn_strokes = self._stroke_points = 0
             self._stroke_capped = False
-            self._turn_verbs = set()
+            self._turn_verbs, self._turn_acts = set(), []
             self._turn_actions, self._repeat_blocked = [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
@@ -2929,7 +2971,7 @@ class Brain:
                 if self._claimed_done and self.cfg.verify_done and turn < self.cfg.max_turns:
                     # Written before its lines ran: the next turn starts on the
                     # result now, and the check may end the task meanwhile.
-                    claim = Claim(summary, self._lines_run(), self._user_changes)
+                    claim = self._claim(summary)
                     self._take_back_done()
                     if self._after_repeat(changes0, result):
                         break
