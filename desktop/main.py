@@ -823,6 +823,7 @@ class Panel(QWidget):
                 with contextlib.suppress(pywintypes.error, OSError):
                     self.dictation.point = win32api.GetCursorPos()
             self.job.finish_recording()
+            self.show_status(self.job, "Transcribing")  # now, not once the recording thread gets to it
 
     def steer(self, text):
         """Send an update to the task that runs, typed (Send) or spoken. It changes what the task does, never how
@@ -1004,8 +1005,14 @@ class Panel(QWidget):
 
     def show_status(self, job, status):
         self.status.setText("●  " + status)
+        if job.speech and status == "Transcribing":  # a release, or a recording that stopped by itself
+            self.companion.set_state(State.TRANSCRIBING)
 
     def show_label(self, job, data):
+        if data["label"] == "Listening" and not job.engine.req.live:
+            # What the brain says before a typed or spoken task starts planning and after it ends: the task is
+            # neither listening nor idle then, so the pill keeps saying Thinking (start) or the result (complete).
+            return
         paused = data.get("paused", False)  # the user took over; a stop's "Paused" is not this (Desktop.send)
         if paused and not self.paused:
             self.append(PAUSED_NOTE)
@@ -1037,6 +1044,13 @@ class Panel(QWidget):
         self.dictation.text = text
         self.ask.setText(text)
         self.show_activity("Transcribed" if self.prefs["autorun"] else "Review your transcript and press Enter to run.")
+        if self.runs_dictation():
+            self.companion.set_state(State.THINKING)  # the request runs as soon as the recording's thread ends
+
+    def runs_dictation(self):
+        """The dictation's transcript runs as a task on its own when the recording ends (complete)."""
+        voice = self.dictation
+        return bool(self.prefs["autorun"] and voice.text and not (voice.shortcut and voice.point is None))
 
     def say(self, job, data):
         self.append(data["text"])
@@ -1263,7 +1277,9 @@ class Panel(QWidget):
             box.reject()
         self.busy(False)
         self.ink.set_clickable(True)
-        self.companion.end(job.result)
+        located = not (autorun and voice.shortcut and voice.point is None)
+        if not (autorun and located):  # a dictation that runs keeps its Thinking pill, never hidden in between
+            self.companion.end(job.result)
         self.status.setText("●  " + job.result)
         if job.result == "Failed":
             self.status.setStyleSheet("background:#ffe2d9;color:#962b10")
@@ -1311,12 +1327,14 @@ class Panel(QWidget):
         job.deleteLater()
         if self.quitting:
             QApplication.quit()
-        elif autorun and voice.shortcut and voice.point is None:
+        elif not located:
             self.append("Could not locate your cursor. Review the request before running it.")
             self.reveal()
         elif autorun:
             # Submit this recording before another UI event can replace the text or change the target.
             self.submit(point=voice.point)
+            if not self.job:  # it could not start, and the activity says why
+                self.companion.end(job.result)
             for note in voice.notes:  # the task's activity, or the reason it could not start, replaced the recording's
                 self.append(note)
         elif self.restore_after_drive:

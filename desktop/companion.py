@@ -37,6 +37,7 @@ CANOPY, HOLD, CUTAWAY, LANDED = "#eb481e", "#d49a00", "#d0342c", "#13b569"
 class State(Enum):
     IDLE = ""
     LISTENING = "Listening"
+    TRANSCRIBING = "Transcribing"  # the talk key is up: the app, not the brain, says it
     THINKING = "Thinking"
     WORKING = "Working"
     WAITING = "Waiting for you"
