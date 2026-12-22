@@ -1,6 +1,6 @@
 # ChatGPT commands streamed line by line
 
-With the ChatGPT planner, the first command of a reply is ready a median of **488 ms** sooner: 2,767 ms after the step starts instead of 3,279 ms. It was sooner in 10 of 12 pairs of real model turns. Every line parsed in both versions, and each pair planned the same steps, apart from optional `box` labels.
+With the ChatGPT planner, the first command of a reply is ready a median of **471 ms** sooner: about 2.9 s after the step starts instead of 3.3 s. It was sooner in 10 of 12 pairs of real model turns. Every line parsed in both versions, and each pair planned the same steps, apart from optional `box` labels.
 
 The laptop is the one from [the 0.8.0 page](0.8.0.md): Windows 11, Microsoft Store Codex 0.179.0, model `gpt-6.3-astra` at low effort. It was busy with other work, so the two versions alternated.
 
@@ -28,7 +28,9 @@ Twelve pairs of turns with replies of four to six commands, on synthetic app scr
 | | First command, median (range) | End of the reply, median (range) | Output tokens, median |
 | --- | --- | --- | --- |
 | Tool call | 3279 (2921–3955) | 3288 (2950–3962) | 48 |
-| Message | 2767 (2300–3822) | 2996 (2462–3918) | 30 |
+| Message | about 2900 | 2996 (2462–3918) | 30 |
+
+The turns ran before mouse positions waited for the whole reply (see below) and the first command was then ready at 2767 (2300–3822) ms. The figure in the table applies that rule to the same recorded turns.
 
 The model call still sets the pace. Part of the gain comes from shorter replies, and from the prompt cache: 11 of 12 message turns reused 3,200 cached tokens, and 1 of 12 tool call turns did.
 

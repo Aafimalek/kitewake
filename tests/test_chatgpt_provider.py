@@ -1334,8 +1334,9 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
     created = next(e["data"] for e in events if e["type"] == "session.created")
     assert created.get("mode", "dry-run") == "dry-run"
     sent = [e["in"] for e in codex.entries() if "in" in e]
-    tool_answers = [m for m in sent if "result" in m and "contentItems" in m["result"]]
-    assert len(tool_answers) == 1
+    assert not [m for m in sent if "contentItems" in (m.get("result") or {})]  # the lines came as text, not a tool call
+    started = [m for m in sent if m.get("method") == "thread/start"]
+    assert started and not any("dynamicTools" in m["params"] for m in started)
     print(
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
