@@ -1027,7 +1027,7 @@ class Panel(QWidget):
         self.resume.setVisible(paused)
         self.label_ask(self.steering)
         self.status.setText("●  " + data["label"])
-        self.companion.set_label(data["label"], paused)
+        self.companion.set_label(data["label"], paused, step=len(self.steps) + 1)  # the next row of the activity
 
     def resume_task(self):
         """Resume, on the pill or the panel: hand the paused task back. The brain says Resuming, then Thinking."""

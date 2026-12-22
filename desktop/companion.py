@@ -72,6 +72,7 @@ FADE = 0.5  # seconds a label takes to fade
 STIFFNESS = (2 * math.pi / 0.2) ** 2
 DAMPING = 2 * 0.6 * (2 * math.pi / 0.2)
 RETURN_FLIGHT = 40  # px: a kite this far from the pointer after a hold flies back instead of springing
+COUNT_AFTER = 2  # seconds of Thinking before the pill counts them: a quick answer never shows a number
 
 
 def flight_seconds(distance, factor=1.0):
@@ -337,12 +338,19 @@ class Pill(QWidget):
             " QPushButton#run {padding:2px 9px; border-radius:9px; font-size:12px}"
         )
 
-    def show_state(self, state, text, stoppable, resumable=False):
+    def show_state(self, state, text, stoppable, resumable=False, name=None):
+        """name: what a screen reader hears, when the text counts seconds it should not read out each time."""
         self.dot.setStyleSheet(f"color:{state.dot}")
-        self.text.setText(text)
+        self.text.setAccessibleName(name or text)
+        self.say(text)
         self.resume.setVisible(resumable)
         self.stop.setVisible(stoppable)
         self.adjustSize()
+
+    def say(self, text):
+        if text != self.text.text():
+            self.text.setText(text)
+            self.adjustSize()
 
     @painted
     def paintEvent(self, event):
@@ -374,6 +382,8 @@ class Companion:
         self.factor = 1.0
         self.state = State.IDLE
         self.text = ""
+        self.since = 0.0  # when the pill began to show this state
+        self.step = 0  # while a task thinks: the number of the step the model plans, from 2 on
         self.task = False
         self.stoppable = False
         self.reset_at = None
@@ -414,17 +424,35 @@ class Companion:
         self.reset_at = self.clock() + HOLD_AFTER if state != State.IDLE else None
         self.refresh()  # again, now that there is a time to clear the pill at
 
-    def set_label(self, label, paused=False):
-        """paused: the user took over and the task waits for Resume. A stop's "Paused" is not that."""
-        self.set_state(State.TAKEN_OVER if paused else State.from_label(label))
+    def set_label(self, label, paused=False, step=0):
+        """paused: the user took over and the task waits for Resume. A stop's "Paused" is not that. step: the
+        number of the step the task is on."""
+        self.set_state(State.TAKEN_OVER if paused else State.from_label(label), step=step)
 
-    def set_state(self, state, text=None):
-        self.state, self.text = state, text if text is not None else state.value
+    def set_state(self, state, text=None, step=0):
+        if state != self.state:
+            self.since = self.clock()
+        self.state, self.text, self.step = state, text if text is not None else state.value, step
         self.reset_at = None
         yours = self.task and state == State.TAKEN_OVER
-        self.pill.show_state(state, self.text, self.task and (self.stoppable or yours), yours)
+        stoppable = self.task and (self.stoppable or yours)
+        self.pill.show_state(state, self.words(), stoppable, yours, name=self.words(counted=False))
         self.kite.set_paused(yours)
         self.refresh()
+
+    @property
+    def thinking(self):
+        """A task waits for its model: the pill counts the seconds."""
+        return self.task and self.state == State.THINKING and self.text == State.THINKING.value
+
+    def words(self, now=None, counted=True):
+        """What the pill says. While a task thinks, which step it plans and, after a moment, for how long: never
+        anything the task types or reads. counted=False: without the seconds."""
+        if not self.thinking:
+            return self.text
+        parts = [self.text] + ([f"step {self.step}"] if self.step > 1 else [])
+        seconds = int((self.clock() if now is None else now) - self.since)
+        return " · ".join(parts + ([f"{seconds} s"] if counted and seconds >= COUNT_AFTER else []))
 
     @property
     def still(self):
@@ -540,6 +568,7 @@ class Companion:
         if self.state == State.IDLE:
             self.pill.hide()
         else:
+            self.pill.say(self.words(now))
             x = round(self.tip.x()) + 34
             screen = QApplication.screenAt(self.tip.toPoint())
             if screen and x + self.pill.width() > screen.geometry().right():
@@ -550,7 +579,9 @@ class Companion:
             self.watch(False)
             self.wake_in(FRAME)
             return None
-        deadlines = [t for t in (self.reset_at, self.hold_until, word_at) if t is not None and t > now]
+        # While a task thinks, the pill's count goes up once a second: the only wake it needs then.
+        count_at = self.since + max(COUNT_AFTER, math.floor(now - self.since) + 1) if self.thinking else None
+        deadlines = [t for t in (self.reset_at, self.hold_until, word_at, count_at) if t is not None and t > now]
         # Resting beside the pointer, a mouse move wakes it; on a target or paused, the pointer does not matter.
         beside = now >= self.hold_until and not self.still
         if not self.watch(beside) and beside:

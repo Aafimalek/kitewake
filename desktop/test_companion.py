@@ -151,7 +151,7 @@ def test_an_idle_kite_sleeps_until_the_mouse_moves(kite):
 
 def test_the_kite_flies_to_a_target_turning_and_growing_then_returns(kite):
     kite.configure(True, False, "Normal")
-    kite.begin(State.THINKING, stoppable=True)
+    kite.begin(State.WORKING, stoppable=True)  # a flight is an action's: Thinking would count its seconds
     settle(kite)
     kite.fly(QPoint(800, 300))  # 376 px: a 0.6 s flight
     kite.time.t += 0.3
@@ -311,8 +311,9 @@ def test_a_new_task_starts_without_the_last_ones_label(kite):
     assert kite.bubble.isVisible()
     kite.begin(State.THINKING, stoppable=True)  # Panel.start clears the drawings, then begins
     assert not kite.bubble.isVisible()
-    run(kite)
-    assert kite.tip == QPointF(kite.pointer[0] + REST) and not kite.bubble.isVisible() and not kite.timer.isActive()
+    run(kite, 5)
+    assert kite.tip == QPointF(kite.pointer[0] + REST) and not kite.bubble.isVisible()
+    assert kite.timer.interval() >= 1000 - 16  # asleep but for the pill's count of the seconds Thinking
 
 
 def test_with_follow_off_the_kite_leaves_with_the_done_pill_even_in_flight(kite):

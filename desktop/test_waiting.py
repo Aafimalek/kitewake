@@ -9,7 +9,7 @@ import sys
 import pytest
 from companion import State
 from job import Job
-from PySide6.QtCore import QEvent, QObject
+from PySide6.QtCore import QEvent, QObject, QPoint
 from PySide6.QtWidgets import QApplication
 
 
@@ -107,3 +107,85 @@ def test_a_spoken_request_that_cannot_run_leaves_no_thinking_pill(panel):
     recording.result = "Ready"
     panel.complete()
     assert panel.job is None and panel.companion.state == State.IDLE and not panel.companion.pill.isVisible()
+
+
+class Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def kite(app, monkeypatch):
+    """A companion with a fixed pointer and a clock the test moves. Windows posts it mouse moves."""
+    from companion import Companion
+
+    monkeypatch.setattr("companion.watch_pointer", lambda hwnd: True)
+    c = Companion(lambda: None, cursor=lambda: QPoint(400, 300), clock=Clock())
+    c.configure(True, False, "Normal")
+    yield c
+    c.configure(False, False, "Normal")
+
+
+def wake(c, seconds):
+    """Let `seconds` pass, waking the companion each time its timer asks to, as the event loop does."""
+    end = c.clock.t + seconds
+    while c.timer.isActive() and (due := c.last + c.timer.interval() / 1000) <= end + 1e-9:
+        c.clock.t = due  # the timer started at the last frame
+        c.timer.timeout.emit()
+    c.clock.t = end
+
+
+def test_while_the_model_thinks_the_pill_counts_the_seconds_once_a_second(kite):
+    kite.begin(State.THINKING, stoppable=True)
+    wake(kite, 0.5)
+    assert kite.pill.text.text() == "Thinking" and kite.timer.interval() >= 1000  # a quick answer shows no number
+    wake(kite, 1.5)
+    assert kite.pill.text.text() == "Thinking · 2 s"
+    wake(kite, 1.0)
+    assert kite.pill.text.text() == "Thinking · 3 s"
+    assert kite.timer.interval() >= 1000 - 16  # resting, it wakes for the count alone
+    assert kite.pill.text.accessibleName() == "Thinking"  # a screen reader is not read each second
+
+
+def test_later_steps_name_their_number_and_count_from_their_own_start(kite):
+    kite.begin(State.THINKING, stoppable=True)
+    wake(kite, 5)
+    kite.set_label("Working")
+    assert kite.pill.text.text() == "Working"
+    wake(kite, 1)
+    kite.set_label("Thinking", step=3)
+    assert kite.pill.text.text() == "Thinking · step 3"
+    wake(kite, 2)
+    assert kite.pill.text.text() == "Thinking · step 3 · 2 s"
+    assert kite.pill.text.accessibleName() == "Thinking · step 3"
+
+
+def test_the_count_stops_while_the_task_waits_for_the_user_or_has_ended(kite):
+    kite.begin(State.THINKING, stoppable=True)
+    wake(kite, 2)
+    assert kite.pill.text.text() == "Thinking · 2 s"
+    kite.set_label("Paused", paused=True)
+    wake(kite, 5)
+    assert kite.pill.text.text() == "Paused: you have control" and not kite.timer.isActive()
+    kite.set_label("Waiting for you")
+    wake(kite, 5)
+    assert kite.pill.text.text() == "Waiting for you"
+    kite.set_state(State.THINKING, "Got your update")
+    wake(kite, 5)
+    assert kite.pill.text.text() == "Got your update"
+    kite.set_label("Thinking")
+    kite.end("Done")
+    wake(kite, 10)
+    assert not kite.timer.isActive()  # Done cleared, and an idle kite keeps no timer
+
+
+def test_the_pill_names_the_step_the_activity_will_show_next(panel):
+    panel.ask.setText("open notepad")
+    panel.submit()
+    for i, line in enumerate(("click 4 6", "press ctrl+s")):
+        panel.event_received("computer.commands", {"cmds": [dict(cmd_id=f"c_{i}", line=line)], "desktop_region": None})
+    label(panel, "Thinking")
+    assert pill(panel) == "Thinking · step 3"
