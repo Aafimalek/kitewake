@@ -303,6 +303,24 @@ def test_a_task_that_fails_or_stops_takes_its_label_away_at_once(kite, follow, e
     assert_at_rest(kite, follow)
 
 
+def test_a_mouse_report_that_leaves_the_pointer_still_wakes_nothing(kite, monkeypatch):
+    from companion import WM_INPUT
+
+    kite.configure(True, True, "Normal")
+    run(kite)
+    ticks, tick = [], kite.tick
+    monkeypatch.setattr(kite, "tick", lambda: ticks.append(kite.time.t) or tick())
+    hwnd = ctypes.c_void_p(int(kite.kite.winId()))
+    for _ in range(3):  # a mouse held at a screen edge, or by a game, still reports
+        ctypes.windll.user32.PostMessageW(hwnd, WM_INPUT, 0, 0)
+    QApplication.processEvents()
+    assert ticks == [] and not kite.timer.isActive()
+    kite.pointer[0] = QPoint(300, 200)
+    ctypes.windll.user32.PostMessageW(hwnd, WM_INPUT, 0, 0)
+    QApplication.processEvents()
+    assert len(ticks) == 1 and kite.timer.isActive()
+
+
 def test_with_less_motion_the_kite_jumps_and_the_label_shows_whole(kite, full_motion):
     full_motion[0] = True
     kite.configure(True, True, "Normal")

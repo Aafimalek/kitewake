@@ -468,8 +468,9 @@ class Companion:
             self.pill.hide()
 
     def pointer_moved(self):
-        """Windows posted a mouse move while the kite rested."""
-        if self.watching:
+        """Windows posted a mouse report while the kite rested beside the pointer, where a frame leaves it exactly. A
+        report that left the pointer where it was (held at a screen edge, or by a game) changes nothing."""
+        if self.watching and QPointF(self.cursor() + REST) != self.tip:
             self.tick()
 
     def forget(self):
