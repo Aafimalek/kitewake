@@ -316,14 +316,16 @@ def test_the_prompt_asks_for_such_a_done_only_when_it_is_checked(platform):
 @pytest.mark.parametrize(
     "reply, yes",
     [
-        ('done "yes"\n', True),
-        ('say "no"\n', False),
+        ('done "yes: Settings applied"\n', True),
+        ('done "yes"\n', False),  # nothing named: it took a ticked box for a pressed Apply
+        ('done "yes: "\n', False),
+        ('say "no: No changes applied is still shown"\n', False),
         ('done "Saved."\n', False),
-        ('done "yes"\nsay "no"\n', False),
+        ('done "yes: Saved"\nsay "no: an error"\n', False),
         ("", False),
     ],
 )
-def test_only_the_exact_yes_confirms(reply, yes):
+def test_only_a_yes_that_names_what_shows_it_confirms(reply, yes):
     class Model:
         async def stream(self, messages, *, images, max_tokens):
             yield reply
