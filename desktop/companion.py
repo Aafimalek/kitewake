@@ -37,6 +37,8 @@ CANOPY, HOLD, CUTAWAY, LANDED = "#eb481e", "#d49a00", "#d0342c", "#13b569"
 class State(Enum):
     IDLE = ""
     LISTENING = "Listening"
+    TRANSCRIBING = "Transcribing"  # the talk key is up: the app, not the brain, says it
+    STARTING = "Starting"  # a task is on its way and its model has not been asked yet: the app says it too
     THINKING = "Thinking"
     WORKING = "Working"
     WAITING = "Waiting for you"
@@ -71,6 +73,8 @@ FADE = 0.5  # seconds a label takes to fade
 STIFFNESS = (2 * math.pi / 0.2) ** 2
 DAMPING = 2 * 0.6 * (2 * math.pi / 0.2)
 RETURN_FLIGHT = 40  # px: a kite this far from the pointer after a hold flies back instead of springing
+COUNT_AFTER = 2  # seconds of Thinking before the pill counts them: a quick answer never shows a number
+NOTE_FOR = 4.0  # seconds a note (notice) stays on the pill
 
 
 def flight_seconds(distance, factor=1.0):
@@ -128,6 +132,19 @@ def region_point(region, target):
         if g.contains(point):
             return point
     return None
+
+
+def screen_near(point):
+    """The screen `point` is on, or the nearest one: between screens of different scale, Qt's desktop has gaps."""
+    point = point.toPoint()
+
+    def away(screen):
+        g = screen.geometry()
+        dx = max(g.left() - point.x(), 0, point.x() - g.right())
+        dy = max(g.top() - point.y(), 0, point.y() - g.bottom())
+        return dx * dx + dy * dy
+
+    return QApplication.screenAt(point) or min(QApplication.screens(), key=away, default=None)
 
 
 def injected():
@@ -336,12 +353,27 @@ class Pill(QWidget):
             " QPushButton#run {padding:2px 9px; border-radius:9px; font-size:12px}"
         )
 
-    def show_state(self, state, text, stoppable, resumable=False):
+    def show_state(self, state, text, stoppable, resumable=False, name=None, counts=False):
         self.dot.setStyleSheet(f"color:{state.dot}")
-        self.text.setText(text)
+        self.say(text, name or text, counts)
         self.resume.setVisible(resumable)
         self.stop.setVisible(stoppable)
         self.adjustSize()
+
+    def say(self, text, name, counts=False):
+        """name: what a screen reader hears, when the text counts seconds it should not read out each time. counts:
+        the text keeps room for its seconds from the start, so Stop never moves from under the pointer."""
+        if name != self.text.accessibleName():  # an unchanged name is not announced again
+            self.text.setAccessibleName(name)
+        room = 0
+        if counts:
+            self.text.ensurePolished()  # with the style sheet's font
+            advance = self.text.fontMetrics().horizontalAdvance
+            room = max(advance(f"{name} · {str(digit) * 3} s") for digit in range(10)) + 1
+        if text != self.text.text() or room != self.text.minimumWidth():
+            self.text.setMinimumWidth(room)
+            self.text.setText(text)
+            self.adjustSize()
 
     @painted
     def paintEvent(self, event):
@@ -373,6 +405,9 @@ class Companion:
         self.factor = 1.0
         self.state = State.IDLE
         self.text = ""
+        self.since = 0.0  # when the pill began to show this state
+        self.step = 0  # while a task thinks: the number of the step the model plans, from 2 on
+        self.note, self.note_until = "", 0.0  # a few words the pill says over the task's state for a moment
         self.task = False
         self.stoppable = False
         self.reset_at = None
@@ -413,17 +448,51 @@ class Companion:
         self.reset_at = self.clock() + HOLD_AFTER if state != State.IDLE else None
         self.refresh()  # again, now that there is a time to clear the pill at
 
-    def set_label(self, label, paused=False):
-        """paused: the user took over and the task waits for Resume. A stop's "Paused" is not that."""
-        self.set_state(State.TAKEN_OVER if paused else State.from_label(label))
+    def set_label(self, label, paused=False, step=0):
+        """paused: the user took over and the task waits for Resume. A stop's "Paused" is not that. step: the
+        number of the step the task is on."""
+        self.set_state(State.TAKEN_OVER if paused else State.from_label(label), step=step)
 
-    def set_state(self, state, text=None):
-        self.state, self.text = state, text if text is not None else state.value
+    def set_state(self, state, text=None, step=0):
+        if state != self.state:
+            self.since = self.clock()
+        if state not in (State.THINKING, State.WORKING):  # the user is needed, or the task ended: no more note
+            self.note_until = 0.0
+        self.state, self.text, self.step = state, text if text is not None else state.value, step
         self.reset_at = None
+        if self.still:
+            self.halt()
         yours = self.task and state == State.TAKEN_OVER
-        self.pill.show_state(state, self.text, self.task and (self.stoppable or yours), yours)
+        stoppable = self.task and (self.stoppable or yours)
+        self.pill.show_state(state, self.words(), stoppable, yours, self.words(counted=False), self.thinking)
         self.kite.set_paused(yours)
         self.refresh()
+
+    def notice(self, text):
+        """Say `text` on the pill for a few seconds over what the task does, which it says again after. A state
+        that needs the user, or the task's end, takes the pill back at once. In any other state it stays until the
+        next one."""
+        if self.task and self.state in (State.THINKING, State.WORKING):
+            self.note, self.note_until = text, self.clock() + NOTE_FOR
+            self.set_state(self.state, self.text, self.step)
+        else:
+            self.set_state(self.state, text)
+
+    @property
+    def thinking(self):
+        """A task waits for its model: the pill counts the seconds."""
+        return self.task and self.state == State.THINKING and self.text == State.THINKING.value
+
+    def words(self, now=None, counted=True):
+        """What the pill says. While a task thinks, which step it plans and, after a moment, for how long: never
+        anything the task types or reads. counted=False: without the seconds."""
+        if (self.clock() if now is None else now) < self.note_until:
+            return self.note
+        if not self.thinking:
+            return self.text
+        parts = [self.text] + ([f"step {self.step}"] if self.step > 1 else [])
+        seconds = int((self.clock() if now is None else now) - self.since)
+        return " · ".join(parts + ([f"{seconds} s"] if counted and seconds >= COUNT_AFTER else []))
 
     @property
     def still(self):
@@ -521,6 +590,17 @@ class Companion:
             self.flight, self.away = None, True
             self.angle, self.scale = 0.0, 1.0
 
+    def halt(self):
+        """The user took over: stop dead, so Resume does not move from under the pointer. A Guide place it was on its
+        way to waits first in line until Resume."""
+        if self.flight:
+            if self.label:
+                self.visits.appendleft((self.flight.end, self.label))
+            self.flight, self.away = None, True
+            self.label, self.said_at = "", None
+        self.angle, self.scale = 0.0, 1.0
+        self.velocity, self.trail = QPointF(), []
+
     def tick(self):
         now = self.clock()
         dt = 0.0 if self.last is None else min(0.05, max(0.0, now - self.last))
@@ -539,17 +619,17 @@ class Companion:
         if self.state == State.IDLE:
             self.pill.hide()
         else:
-            x = round(self.tip.x()) + 34
-            screen = QApplication.screenAt(self.tip.toPoint())
-            if screen and x + self.pill.width() > screen.geometry().right():
-                x = round(self.tip.x()) - 6 - self.pill.width()  # no room on the right: show it on the kite's left
-            self.pill.move(x, round(self.tip.y()) + 22)
+            self.pill.say(self.words(now), self.words(now, counted=False), self.thinking)
+            self.pill.move(self.pill_place())
             self.pill.show()
         if moving or talking:
             self.watch(False)
             self.wake_in(FRAME)
             return None
-        deadlines = [t for t in (self.reset_at, self.hold_until, word_at) if t is not None and t > now]
+        # While a task thinks, the pill's count goes up once a second: the only wake it needs then.
+        count_at = self.since + max(COUNT_AFTER, math.floor(now - self.since) + 1) if self.thinking else None
+        moments = (self.reset_at, self.hold_until, word_at, count_at, self.note_until)
+        deadlines = [t for t in moments if t is not None and t > now]
         # Resting beside the pointer, a mouse move wakes it; on a target or paused, the pointer does not matter.
         beside = now >= self.hold_until and not self.still
         if not self.watch(beside) and beside:
@@ -560,6 +640,18 @@ class Companion:
             self.timer.stop()
             self.last = None
         return None
+
+    def pill_place(self):
+        """Where the pill goes: below the kite and to its right, or to its left with no room there, and always whole
+        on the kite's screen clear of the taskbar, so Resume and Stop can be clicked."""
+        x, y = round(self.tip.x()) + 34, round(self.tip.y()) + 22
+        if screen := screen_near(self.tip):
+            room, width, height = screen.availableGeometry(), self.pill.width(), self.pill.height()
+            if x + width > room.right():
+                x = round(self.tip.x()) - 6 - width
+            x = max(room.left(), min(x, room.right() + 1 - width))
+            y = max(room.top(), min(y, room.bottom() + 1 - height))
+        return QPoint(x, y)
 
     def wake_in(self, ms):
         if ms != self.timer.interval() or not self.timer.isActive():
@@ -629,11 +721,11 @@ class Companion:
         opacity = 1.0 if t < fade_at else 1 - motion.ease_out((t - fade_at) / FADE)
         box = self.bubble.box_size(self.label)
         x = round(self.tip.x()) + 34
-        screen = QApplication.screenAt(self.tip.toPoint())
+        screen = screen_near(self.tip)
         left = bool(screen and x + box.width() > screen.geometry().right())
         if left:
             x = round(self.tip.x()) - 8 - round(box.width())  # no room on the right: on the kite's left
-        top = round(self.tip.y()) + 18 - round(box.height())  # just above the pill
+        top = self.pill_place().y() - 4 - round(box.height())  # just above the pill
         if screen:
             top = max(top, screen.geometry().top())
         self.bubble.pose(chars, grow, opacity, left)

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from companion import FADE, HOLD_AFTER, REST, SAY, STAY, TRAIL, TYPE, Companion, Flight, State, flight_seconds
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -151,7 +151,7 @@ def test_an_idle_kite_sleeps_until_the_mouse_moves(kite):
 
 def test_the_kite_flies_to_a_target_turning_and_growing_then_returns(kite):
     kite.configure(True, False, "Normal")
-    kite.begin(State.THINKING, stoppable=True)
+    kite.begin(State.WORKING, stoppable=True)  # a flight is an action's: Thinking would count its seconds
     settle(kite)
     kite.fly(QPoint(800, 300))  # 376 px: a 0.6 s flight
     kite.time.t += 0.3
@@ -311,8 +311,9 @@ def test_a_new_task_starts_without_the_last_ones_label(kite):
     assert kite.bubble.isVisible()
     kite.begin(State.THINKING, stoppable=True)  # Panel.start clears the drawings, then begins
     assert not kite.bubble.isVisible()
-    run(kite)
-    assert kite.tip == QPointF(kite.pointer[0] + REST) and not kite.bubble.isVisible() and not kite.timer.isActive()
+    run(kite, 5)
+    assert kite.tip == QPointF(kite.pointer[0] + REST) and not kite.bubble.isVisible()
+    assert kite.timer.interval() >= 1000 - 16  # asleep but for the pill's count of the seconds Thinking
 
 
 def test_with_follow_off_the_kite_leaves_with_the_done_pill_even_in_flight(kite):
@@ -383,6 +384,43 @@ def test_a_long_pill_near_the_right_edge_stays_on_screen(kite):
     settle(kite)
     assert kite.pill.isVisible() and kite.pill.geometry().right() <= edge
     assert kite.pill.geometry().right() < kite.tip.x()  # beside the kite, not over it
+
+
+# Qt's desktop with a 100% screen (its taskbar at the bottom) and a 150% one to its right, whose tops line up. Qt's
+# logical points leave a gap under the smaller one.
+SCREENS = [
+    SimpleNamespace(geometry=lambda: QRect(0, 0, 1920, 1080), availableGeometry=lambda: QRect(0, 0, 1920, 1040)),
+    SimpleNamespace(geometry=lambda: QRect(1920, 0, 1280, 720), availableGeometry=lambda: QRect(1920, 0, 1280, 680)),
+]
+
+
+@pytest.mark.parametrize(
+    ("at", "screen"),
+    [
+        (QPoint(400, 1075), 0),
+        (QPoint(1915, 1075), 0),
+        (QPoint(1925, 715), 1),
+        (QPoint(3195, 715), 1),
+        (QPoint(2500, 740), 1),  # in the gap: the nearest screen
+    ],
+)
+def test_the_whole_pill_stays_on_the_kites_screen(kite, monkeypatch, at, screen):
+    on = lambda point: next((s for s in SCREENS if s.geometry().contains(point)), None)  # noqa: E731
+    monkeypatch.setattr("companion.QApplication", SimpleNamespace(screens=lambda: SCREENS, screenAt=on))
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=False)
+    kite.tip = QPointF(at)
+    kite.label, kite.said_at = "Open the menu", kite.time.t
+    kite.bubble.say("Open the menu")
+    kite.set_label("Paused", paused=True)
+    pill = kite.pill
+    assert pill.resume.isVisibleTo(pill) and pill.stop.isVisibleTo(pill)
+    assert SCREENS[screen].availableGeometry().contains(pill.geometry())
+    assert not pill.geometry().intersects(QRect(at, QSize(28, 28)))  # beside the kite, not over it
+    settle(kite, 1)
+    assert kite.bubble.isVisible()
+    box = kite.bubble.geometry().adjusted(*[kite.bubble.GLOW] * 2, *[-kite.bubble.GLOW] * 2)
+    assert not box.intersects(pill.geometry())  # nor its label
 
 
 def test_stop_ignores_a_press_the_worker_posted(kite, monkeypatch):
@@ -819,7 +857,7 @@ def test_a_task_drives_the_pill_from_start_to_done(app, tmp_path):
     try:
         panel.prefs["drive"] = True
         panel.start(job, "Permission")
-        assert c.state == State.THINKING and not c.pill.stop.isVisibleTo(c.pill)  # Drive: Esc twice
+        assert c.state == State.STARTING and not c.pill.stop.isVisibleTo(c.pill)  # Drive: Esc twice
         assert panel.ink.testAttribute(Qt.WA_TransparentForMouseEvents)
         panel.event_received("computer.label.updated", {"label": "Working"})
         assert c.pill.text.text() == "Working"
@@ -863,6 +901,24 @@ def test_a_paused_kite_starts_no_flight_until_resume(kite):
     assert not kite.timer.isActive() and not kite.watching  # and no frames while the user has control
     kite.set_label("Resuming")
     assert kite.flight is not None and kite.flight.end == QPointF(200, 500)  # then the tour goes on
+
+
+@pytest.mark.parametrize("label", ["", "Open the menu"])
+def test_a_takeover_stops_a_flying_kite_at_once_so_resume_never_moves(kite, label):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=False)
+    settle(kite)
+    kite.visit(QPoint(900, 400), label)
+    settle(kite, kite.flight.seconds / 2)
+    kite.set_label("Paused", paused=True)
+    resume = kite.pill.resume.mapToGlobal(QPoint(0, 0))
+    assert kite.flight is None and (kite.kite.angle, kite.kite.scale, kite.trail) == (0, 1, [])
+    run(kite, 5)
+    assert kite.pill.resume.mapToGlobal(QPoint(0, 0)) == resume and not kite.timer.isActive()
+    kite.set_label("Resuming")
+    assert kite.flight.home != bool(label)  # home, or on to the Guide place it was on its way to
+    settle(kite, 3)
+    assert kite.bubble.isVisible() == bool(label) and kite.label == label
 
 
 def test_with_the_companion_off_a_pause_says_so_from_the_tray(task_panel):

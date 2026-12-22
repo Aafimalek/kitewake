@@ -44,6 +44,8 @@ LIVE = ["gemini-live:gemini-live-1", "openai-realtime:gpt-realtime"]
 VENDORS = {"chatgpt", "openai", "openrouter", "anthropic", "gemini", "ollama", "lmstudio", "vllm", "deepseek", "vercel"}
 
 
+ASKING = "Permission"  # the status while the worker's own box asks to allow the task
+
 # Said once per recording when the chosen microphone is gone, because Windows still has one to listen with.
 MIC_FALLBACK = "{} is not connected. Using the system default microphone."
 
@@ -497,6 +499,8 @@ class Desktop:
             env=env,
         )
         self.writer = p.stdin
+        if "KITEWAKE_TASK_ACCESS" not in env and r.model != DEMO:  # the worker opens its "Allow this task?" box now
+            self.notify("status", ASKING)
         if not quiet:
             # Only start the local app-server. Screen and task data wait for worker consent.
             self.session.start_warming()

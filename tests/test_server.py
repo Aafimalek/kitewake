@@ -161,6 +161,34 @@ def test_nack_stops_pending_and_requires_fresh_frame():
     asyncio.run(run())
 
 
+def test_every_planner_turn_says_thinking_while_the_model_plans(monkeypatch):
+    """The model's wait after the first step is the longest part of a task: the app's pill says Thinking then, not
+    the words of the step before it."""
+    planner = FakeProvider(script=["click 4 6\n", 'done "ok"\n'])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+
+    async def run():
+        async with client() as (ws, s):
+            await send(ws, "input.text.append", text="click the square")
+            said = []
+            async with asyncio.timeout(3):
+                while not said or said[-1] != "task done":
+                    event = json.loads(await ws.recv())
+                    kind, data = event["type"], event["data"]
+                    if kind == "computer.label.updated":
+                        said.append(data["label"])
+                    elif kind == "computer.commands":
+                        cmd = data["cmds"][0]
+                        said.append(cmd["line"])
+                        await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+                    elif kind == "task.updated" and data["state"] == "done":
+                        said.append("task done")
+            click, done = said.index("click 4 6"), said.index('done "ok"')
+            assert "Thinking" in said[click:done], said
+
+    asyncio.run(run())
+
+
 def test_held_modifier_runs_without_confirmation_but_delete_asks(monkeypatch):
     as_brain_host(monkeypatch, "macos")
 
