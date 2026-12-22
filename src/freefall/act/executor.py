@@ -39,6 +39,11 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
+    # The done check's proof for typed text. `type #N`: this line's id.
+    # `press #N`: the ids of the lines whose field, read by the client
+    # right before the press, showed exactly the text they typed.
+    cmd_id: str = ""
+    typed_shown: tuple[str, ...] = ()
 
 
 class Executor:

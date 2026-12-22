@@ -19,9 +19,11 @@ from test_pause_resume import planner_for
 from test_server import frame, send, until
 
 from freefall.brain import done_check, loop
-from freefall.brain.done_check import DoneCheck, for_planner
+from freefall.brain.done_check import DoneCheck, Typed, commits, for_planner, reads_otherwise
 from freefall.brain.prompt import DONE_IN_REPLY as ASKS
+from freefall.commands import parse_line
 from freefall.config import Config
+from freefall.elements import parse_table
 from freefall.providers import chatgpt
 from freefall.providers.base import Message, ProviderError
 from freefall.providers.fake import FakeProvider
@@ -111,9 +113,10 @@ async def table(ws, rows, seq):
     await send(ws, "ax.elements", table=f"t{seq}", frame_seq=seq, frame=[128, 96], elements=rows)
 
 
-def run_task(monkeypatch, script, check, second_s, still=False, before=None, after=None, **config):
+def run_task(monkeypatch, script, check, second_s, still=False, before=None, after=None, shown=(), **config):
     """Run one Background task to its end; each action changes the screen, unless it is `still`. before, after: the
-    app's elements when the task starts and with every frame since."""
+    app's elements when the task starts and with every frame since. shown: per press of an element, the typed
+    lines whose field the client saw showing exactly their text right before it, or what it says of them."""
     fake = Streamed(script, second_s) if isinstance(second_s, list) else Planner(script, second_s)
     planner = planner_for(monkeypatch, fake)
     monkeypatch.setattr(done_check, "for_planner", lambda *_: check)
@@ -129,6 +132,7 @@ def run_task(monkeypatch, script, check, second_s, still=False, before=None, aft
     monkeypatch.setattr(loop.Brain, "_run", _run)
 
     async def run():
+        ids, presses = {}, iter(shown)
         async with app_client() as (ws, _):
             seq = 18
             if before is not None:
@@ -143,7 +147,13 @@ def run_task(monkeypatch, script, check, second_s, still=False, before=None, aft
                     if kind == "computer.commands":
                         cmd = data["cmds"][0]
                         seen.lines.append(cmd["line"])
-                        await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+                        ids[cmd["line"]] = cmd["cmd_id"]
+                        observed = {"via": "ax-press"}
+                        if cmd["line"].startswith("press #") and (said := next(presses, ())):
+                            named = [ids.get(line, line) for line in said] if isinstance(said, tuple) else said
+                            observed["typed_shown"] = named
+                        result = dict(cmd_id=cmd["cmd_id"], at=1, ok=True, observed=observed)
+                        await send(ws, "computer.command.results", results=[result])
                         if not still and not cmd["line"].startswith("done"):
                             await asyncio.sleep(0.03)
                             await ws.send(frame(seq, ("gray", "navy", "olive", "teal")[seq % 4]))
@@ -282,6 +292,188 @@ def test_after_any_typing_or_key_press_the_planner_looks_itself(monkeypatch, lin
 def test_after_a_click_or_an_element_press_the_check_looks(monkeypatch, line):
     seen = run_task(monkeypatch, [f"{line}\ndone\n"], Check("Saved"), SLOW, before=FORM, after=FORM)
     assert seen.result.summary == "Saved"
+
+
+CONTACT = [("field", "Name", ""), ("field", "City", ""), ("button", "Save", ""), ("text", "2 contacts", "")]
+NAME, CITY = 'type #1 "Grace Hopper"', 'type #2 "Arlington"'
+SAVE = f"{NAME}\n{CITY}\npress #3\ndone\n"
+SAVED = els(*CONTACT[:3], ("text", "Contact saved", ""))  # the form is empty again
+
+
+def test_a_form_whose_texts_were_in_their_fields_when_it_was_saved_gets_a_check(monkeypatch):
+    seen = run_task(
+        monkeypatch, [SAVE], Check("Contact saved"), SLOW, before=els(*CONTACT), after=SAVED, shown=[(NAME, CITY)]
+    )
+    assert (seen.result.status, seen.result.summary) == ("done", "Contact saved")
+
+
+def test_a_proved_form_is_looked_at_again_when_its_row_appears_late(monkeypatch):
+    async def row_appears(look):
+        if look == 1:
+            await check.brain.executor.s.receive(frame(30, "red"))
+            rows = els(*CONTACT[:3], ("row", "Grace Hopper", ""))
+            check.brain.elements.receive(dict(table="t30", frame_seq=30, frame=[128, 96], elements=rows))
+
+    check = Check(False, "Contact saved", during=row_appears)
+    seen = run_task(monkeypatch, [SAVE], check, SLOW, before=els(*CONTACT), after=SAVED, shown=[(NAME, CITY)])
+    assert len(check.asked) == 2 and seen.result.summary == "Contact saved"
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        (),  # an older client, or one that saw neither text in its field
+        (NAME,),  # the country typed after the city cleared it, or the city became "Old Arlington"
+        (CITY,),
+        "all",
+        ["", None, 1],
+        {"typed": True},
+        True,
+    ],
+)
+def test_a_form_saved_without_proof_for_every_text_is_left_to_the_planner(monkeypatch, shown):
+    script, check = [SAVE, 'done "looked"\n'], Check("Contact saved")
+    seen = run_task(monkeypatch, script, check, 0.1, before=els(*CONTACT), after=SAVED, shown=[shown])
+    assert check.asked == [] and seen.result.summary == "looked"
+
+
+KEYS_X = 'type "x"'
+
+
+@pytest.mark.parametrize(
+    "lines, shown",
+    [
+        ([NAME, "press #3", CITY, "press #3"], [(NAME,), (CITY,)]),  # the last press proves its own form only
+        ([NAME, CITY, "press #3", "click 4 6"], [(NAME, CITY)]),  # and something else came last
+        ([NAME, CITY, "press #3", "scroll 4 6 0 120"], [(NAME, CITY)]),
+        ([NAME, CITY, "click 34 33"], []),  # a pixel on Save: the client reads no field before a click
+        ([NAME, "press tab", CITY, "press #3"], [(NAME, CITY)]),  # any other key, as without proof
+        ([NAME, KEYS_X, "press #3"], [(NAME, KEYS_X, "")]),  # keys go to no known field, whatever a client says
+        ([NAME, CITY], []),
+    ],
+)
+def test_a_proof_is_for_typing_into_elements_and_then_pressing_the_button(monkeypatch, lines, shown):
+    script, check = ["\n".join([*lines, "done\n"]), 'done "looked"\n'], Check("Contact saved")
+    seen = run_task(monkeypatch, script, check, 0.1, before=els(*CONTACT), after=SAVED, shown=shown)
+    assert check.asked == [] and seen.result.summary == "looked"
+
+
+def test_a_wait_after_the_button_keeps_the_proof(monkeypatch):
+    script = [f"{NAME}\npress #3\nwait 10\ndone\n"]
+    seen = run_task(
+        monkeypatch, script, Check("Contact saved"), SLOW, before=els(*CONTACT), after=SAVED, shown=[(NAME,)]
+    )
+    assert seen.result.summary == "Contact saved"
+
+
+def test_a_form_left_by_another_button_is_left_to_the_planner(monkeypatch):
+    form = els(*CONTACT[:2], ("button", "Start over", ""))
+    script, check = [SAVE, 'done "looked"\n'], Check("The form is empty")
+    seen = run_task(monkeypatch, script, check, 0.1, before=form, after=form, shown=[(NAME, CITY)])
+    assert check.asked == [] and seen.result.summary == "looked"
+
+
+def pressed(role="button", **names):
+    row = dict(els((role, "", ""))[0], **names)
+    return parse_line("press #1", elements=parse_table(dict(table="t", frame_seq=1, frame=[128, 96], elements=[row])))
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Save", "SAVE", "Save changes", "Save & close", "Add", "Add contact", "Add to cart", "Submit", "Submit order"]
+    + ["Send", "Send message", "Create account", "Apply", "Apply now", "OK", "Ok", "Okay", "Done"],
+)
+def test_a_button_whose_name_says_it_commits_the_form(name):
+    assert commits(pressed(title=name)) and commits(pressed(label=name))
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Start over",
+        "Refresh",
+        "×",
+        "Leeren",
+        "删除",
+        "Clear",
+        "Reset",
+        "Cancel",
+        "Close",
+        "Next",
+        "Speichern",
+        "保存",
+        "",
+    ]
+    + ["Add new", "Create new contact", "Add another", "Send nothing", "Save as...", "Don't save", "Do not save"]
+    + [
+        "Save without contact",
+        "Apply and reset",
+        "Discard",
+        "Saved items",
+        "Address",
+        "Sender",
+        "OK, clear it",
+        "Done?",
+    ],
+)
+def test_any_other_name_proves_nothing(name):
+    assert not commits(pressed(title=name))
+
+
+def test_what_else_a_button_says_can_take_the_proof_back():
+    assert commits(pressed(title="Save", label="Save this contact (Ctrl+S)"))
+    assert commits(pressed(title="OK", dialog="New contact Name City"))
+    assert not commits(pressed(title="Done", label="Discard this contact"))
+    assert not commits(pressed(title="OK", dialog="Discard changes? They will be lost."))
+    assert not commits(pressed(title="OK", dialog="Leave page? Your changes are not saved."))
+    assert not commits(pressed(title="×", label="Save"))
+    assert not commits(pressed(id="save"))  # nobody reads an id
+    for role in ("link", "menuitem", "checkbox", "tab", "text"):
+        assert not commits(pressed(role, title="Save"))
+    assert not commits(parse_line("click 4 6", width=128, height=96))
+
+
+def table_of(*rows):
+    return parse_table(dict(table="t", frame_seq=1, frame=[128, 96], elements=els(*rows)))
+
+
+@pytest.mark.parametrize(
+    "after, otherwise",
+    [
+        ([("field", "Quantity", "")], False),  # cleared by the save
+        ([("field", "Quantity", "5")], False),
+        ([("text", "Saved", "")], False),  # the form closed
+        ([("field", "Quantity", "15")], True),  # raised when the field lost the focus
+        ([("field", "Quantity", "5 pcs")], True),
+        ([("field", "Quantity", "•")], True),
+        ([("text", "Not saved", ""), ("field", "Quantity", "15")], True),  # it moved
+        ([("field", "Quantity: at least 15", "15")], True),  # it has another name, in the same place
+    ],
+)
+def test_a_field_that_reads_otherwise_after_the_save(after, otherwise):
+    typed = [Typed(table_of(("field", "Quantity", "")).get(1), "5")]
+    assert reads_otherwise(typed, table_of(*after)) is otherwise
+
+
+def test_only_line_breaks_and_spaces_the_table_folds_may_differ_after_the_save():
+    typed = [Typed(table_of(("field", "Note", "")).get(1), "Two\n  lines")]
+    assert not reads_otherwise(typed, table_of(("field", "Note", "Two\r\n  lines")))
+    assert reads_otherwise(typed, table_of(("field", "Note", "two lines")))
+
+
+@pytest.mark.parametrize("city", ["ARLINGTON", "Arling"])
+def test_a_yes_does_not_count_when_the_app_changed_a_text_on_the_save(monkeypatch, city):
+    after = els(CONTACT[0], ("field", "City", city), CONTACT[2], ("text", "Contact saved", ""))
+    script, check = [SAVE, 'done "looked"\n'], Check("Contact saved")
+    seen = run_task(monkeypatch, script, check, 0.3, before=els(*CONTACT), after=after, shown=[(NAME, CITY)])
+    assert len(check.asked) == 1 and seen.result.summary == "looked"
+
+
+def test_a_yes_after_typing_waits_for_the_apps_elements_after_the_save(monkeypatch):
+    """The client sent none since, so whether the app changed a text is not known."""
+    script, check = [SAVE, 'done "looked"\n'], Check("Contact saved")
+    seen = run_task(monkeypatch, script, check, 0.8, before=els(*CONTACT), shown=[(NAME, CITY)])
+    assert len(check.asked) == 1 and seen.result.summary == "looked"
 
 
 def test_on_the_last_turn_a_done_after_typing_is_unverified(monkeypatch):

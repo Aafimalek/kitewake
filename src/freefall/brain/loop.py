@@ -62,7 +62,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .done_check import DoneCheck
+from .done_check import Act, DoneCheck, Typed, proved, reads_otherwise
 from .prompt import build_context, one_line, system_prompt, task_lines
 from .stream_guard import StreamGuard
 
@@ -243,7 +243,9 @@ class Claim:
     summary: str
     ran: str  # the reply's lines and how each went
     at: tuple[int, int]  # Brain._user_changes when it was made; void once that moved
-    by_keys: bool = False  # it typed or pressed a key: the planner looks, not the check
+    # The texts it typed, each in its field as the form was saved. None: it
+    # typed or pressed a key without that proof: the planner looks, not the check.
+    typed: tuple[Typed, ...] | None = ()
 
 
 class FirstAnswer:
@@ -261,13 +263,6 @@ class FirstAnswer:
             self.by = who
             self.taken.set()
         return self.by == who
-
-
-def types_or_presses_keys(cmd: Command) -> bool:
-    """Typing or a key press of any kind. `press #N` presses an element, not a key."""
-    if cmd.verb in ("hold", "release"):
-        return cmd.args.get("key") != "mouse"
-    return cmd.verb in ("type", "el_type", "press")
 
 
 class RunState(Enum):
@@ -608,7 +603,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
-        self._turn_acts: list[Command] = []  # this turn's lines that act on the app, in order
+        self._turn_acts: list[Act] = []  # this turn's lines that act on the app, in order
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
         # turn that acted, and how many turns in a row repeated them.
@@ -1551,8 +1546,9 @@ class Brain:
                 assessment.cancel()
             return
         self._turn_verbs.add(cmd.verb)
+        act = Act(cmd)
         if cmd.verb not in CHANGES_NOTHING and cmd.verb not in ("wait", "move"):
-            self._turn_acts.append(cmd)
+            self._turn_acts.append(act)
         if self.refuses(cmd):
             self._refuse(cmd, timing, assessment)
             return
@@ -1718,6 +1714,7 @@ class Brain:
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
+        act.cmd_id, act.typed_shown = res.cmd_id, res.typed_shown
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
@@ -2553,16 +2550,23 @@ class Brain:
 
     def _claim(self, summary: str) -> Claim:
         """This turn's done, made before its lines ran."""
-        return Claim(summary, self._lines_run(), self._user_changes, any(map(types_or_presses_keys, self._turn_acts)))
+        return Claim(summary, self._lines_run(), self._user_changes, proved(self._turn_acts))
 
     def _can_check(self, claim: Claim) -> bool:
         """The check may be asked about this claim. Otherwise the planner
         decides, as without a check. Not after a reply that typed or pressed a
         key: the check, which reads the lines too, has taken text that never
-        landed for text on the screen (gpt-6-luna, 3 of 3). The app's own
-        elements are no proof either: a typed text can be added to what a
-        field held, or stand in the app for another reason."""
-        return self.done_check is not None and self.done_check.available() and not claim.by_keys
+        landed for text on the screen (gpt-6-luna, 3 of 3). Only the client's
+        proof that every text was in its field (proved) allows it."""
+        return self.done_check is not None and self.done_check.available() and claim.typed is not None
+
+    async def _kept_what_was_typed(self, claim: Claim, frame: Frame) -> bool:
+        """No field the claim typed into reads otherwise in the app's elements
+        as of `frame`. Without them that is not known."""
+        if not claim.typed:
+            return True
+        now = await self.elements.wait_for(frame.seq, frame.width, frame.height)
+        return now is not None and now.frame_seq >= frame.seq and not reads_otherwise(claim.typed, now)
 
     def _lines_run(self) -> str:
         """This turn's lines and how each went, without its done: the claim is no evidence for itself."""
@@ -2637,6 +2641,9 @@ class Brain:
                 return ""
             self._log("done_check", ok=bool(shown), frame_seq=frame.seq)
             if not self._changed_since(frame):
+                if shown and not await self._kept_what_was_typed(claim, frame):
+                    self._log("done_check", ok=False, reason="a typed field reads otherwise")
+                    return ""
                 return shown
         return ""
 

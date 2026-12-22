@@ -9,7 +9,9 @@ else (a no, an error, no answer in time, the planner's first line) leaves the
 decision to the planner.
 
 The check sees the lines that ran as well as the screen, and can take one for
-the other. So it is not asked after a reply that typed or pressed any key.
+the other. So it is not asked after a reply that typed or pressed any key,
+unless the client saw every typed text in its field right before the reply's
+last action pressed a button that saves the form (proved).
 
 A claim is also cheap to make: the planner's reply ends as soon as `done`
 begins, because the summary it would write (0.3 to 0.5 s) is a guess about a
@@ -20,8 +22,12 @@ from __future__ import annotations
 
 import asyncio
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 
+from ..commands import Command, element_dialog, element_role
 from ..config import split_spec
+from ..elements import ElementTable
 from ..providers.base import Message, ProviderError
 from ..providers.chatgpt import MODEL_NOT_ON_PLAN, ChatGPTProvider
 from ..types import Frame
@@ -93,6 +99,84 @@ class DoneCheck:
         lines = [line.strip() for line in reply.splitlines() if line.strip()]
         yes = YES.fullmatch(lines[0]) if len(lines) == 1 else None
         return yes[1].strip() if yes and not DOUBT.search(yes[1]) else ""
+
+
+@dataclass
+class Act:
+    """A line of the reply that acts on the app, and what the client said of
+    it (ExecResult) once it ran."""
+
+    cmd: Command
+    cmd_id: str = ""
+    typed_shown: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Typed:
+    """A text that was in its field when the form was saved."""
+
+    field: dict
+    text: str
+
+
+# The whole name of a button that takes what the form holds: "Save", "Add contact", "OK".
+COMMITS = re.compile(r"(?:save|add|submit|send|create|apply)(?:(?: | & )[a-z]+){0,3}|ok|okay|done", re.I)
+# "Add new" may open an empty form, "Save as" asks for more, "Send nothing" sends nothing.
+NOT_THIS = re.compile(r"\b(?:new|another|more|blank|empty|as|no|not|nothing|cancel)\b", re.I)
+# In the name, the tooltip or the dialog's text ("Discard changes?" over an OK): the texts may go.
+LOSES = re.compile(r"\b(?:clear|reset|discard|delete|remove|erase|undo|revert|lose|lost|unsaved|leave|without)\b", re.I)
+
+
+def types_or_presses_keys(cmd: Command) -> bool:
+    """Typing or a key press of any kind. `press #N` presses an element, not a key."""
+    if cmd.verb in ("hold", "release"):
+        return cmd.args.get("key") != "mouse"
+    return cmd.verb in ("type", "el_type", "press")
+
+
+def commits(cmd: Command) -> bool:
+    """It presses a button whose name says it takes the form. Any name that is
+    not known to, in any language, may be one that empties it."""
+    el = cmd.args.get("element") if cmd.verb == "el_press" else None
+    if not el or element_role(el) != "button":
+        return False
+    title, tip = el.get("title") or "", el.get("label") or ""
+    name = title or tip
+    return bool(COMMITS.fullmatch(name)) and not (
+        NOT_THIS.search(name) or any(map(LOSES.search, (title, tip, element_dialog(el))))
+    )
+
+
+def proved(acts: Sequence[Act]) -> tuple[Typed, ...] | None:
+    """What these lines typed, () for nothing, or None when they typed or
+    pressed a key without proof that every text was in its field as the last
+    of them saved the form. Only the client can tell: it compares each field's
+    whole value, read right before that press. A text elsewhere in the app is
+    no proof, nor is one that was in its field earlier."""
+    keyed = [act for act in acts if types_or_presses_keys(act.cmd)]
+    if not keyed:
+        return ()
+    last = acts[-1]
+    if not commits(last.cmd) or any(act.cmd_id not in last.typed_shown for act in keyed):
+        return None
+    return tuple(Typed(act.cmd.args["element"], act.cmd.args["text"]) for act in keyed)
+
+
+def reads_otherwise(typed: Sequence[Typed], after: ElementTable) -> bool:
+    """A field shows another text since the form was saved: the app corrected
+    or masked it as the field lost the focus. The field goes by its names or,
+    renamed, by its place. Saving often empties or closes a form."""
+
+    def same(el: dict, field: dict) -> bool:
+        return all(el.get(k) == field.get(k) for k in ("role", "title", "label", "placeholder", "id")) or all(
+            abs(el[k] - field[k]) <= 1 for k in ("x", "y", "w", "h")
+        )
+
+    return any(
+        (value := el.get("value")) and value != " ".join(t.text.split()) and same(el, t.field)
+        for t in typed
+        for el in after.elements.values()
+    )
 
 
 def for_planner(planner: object, decider: str, config) -> DoneCheck | None:

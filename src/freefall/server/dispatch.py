@@ -366,6 +366,12 @@ class WireSink(Executor):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:
                 result.opened_app = display
+        if cmd.verb == "el_type":
+            result.cmd_id = item["cmd_id"]
+        if cmd.verb == "el_press" and isinstance(observed, dict):
+            ids = observed.get("typed_shown")
+            if isinstance(ids, list):
+                result.typed_shown = tuple(i for i in ids if isinstance(i, str) and i)
         return result
 
 
