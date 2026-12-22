@@ -44,7 +44,6 @@ from ..commands import (
 )
 from ..decide import base as dq
 from ..decide.base import Decider
-from ..elements import ElementTable
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
@@ -63,7 +62,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .done_check import DoneCheck, texts_landed
+from .done_check import DoneCheck
 from .prompt import build_context, one_line, system_prompt, task_lines
 from .stream_guard import StreamGuard
 
@@ -244,9 +243,7 @@ class Claim:
     summary: str
     ran: str  # the reply's lines and how each went
     at: tuple[int, int]  # Brain._user_changes when it was made; void once that moved
-    by_keys: bool = False  # its last act was typing or a key press: the planner looks, not the check
-    typed: tuple[str, ...] = ()  # every text it typed
-    planned_on: ElementTable | None = None  # the app's elements when it was written
+    by_keys: bool = False  # it typed or pressed a key: the planner looks, not the check
 
 
 class FirstAnswer:
@@ -2556,28 +2553,16 @@ class Brain:
 
     def _claim(self, summary: str) -> Claim:
         """This turn's done, made before its lines ran."""
-        by_keys = bool(self._turn_acts) and types_or_presses_keys(self._turn_acts[-1])
-        typed = tuple(c.args["text"] for c in self._turn_acts if c.verb in ("type", "el_type"))
-        return Claim(summary, self._lines_run(), self._user_changes, by_keys, typed, self.table)
+        return Claim(summary, self._lines_run(), self._user_changes, any(map(types_or_presses_keys, self._turn_acts)))
 
     def _can_check(self, claim: Claim) -> bool:
         """The check may be asked about this claim. Otherwise the planner
-        decides, as without a check. Not after typing or a key press: such a
-        line often has no outcome but the text itself, and the check, which
-        reads the lines too, has taken text that never landed for text on the
-        screen (gpt-6-luna, 3 of 3). Nor after any typing in a session without
-        the app's elements: its yes could not count (_typed_landed)."""
-        if self.done_check is None or not self.done_check.available() or claim.by_keys:
-            return False
-        return not claim.typed or claim.planned_on is not None
-
-    async def _typed_landed(self, claim: Claim, frame: Frame) -> bool:
-        """The claim typed nothing, or the app's elements, read after its last
-        action, show every text it typed."""
-        if not claim.typed:
-            return True
-        now = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
-        return texts_landed(claim.typed, claim.planned_on, now if now and now.frame_seq >= frame.seq else None)
+        decides, as without a check. Not after a reply that typed or pressed a
+        key: the check, which reads the lines too, has taken text that never
+        landed for text on the screen (gpt-6-luna, 3 of 3). The app's own
+        elements are no proof either: a typed text can be added to what a
+        field held, or stand in the app for another reason."""
+        return self.done_check is not None and self.done_check.available() and not claim.by_keys
 
     def _lines_run(self) -> str:
         """This turn's lines and how each went, without its done: the claim is no evidence for itself."""
@@ -2652,10 +2637,6 @@ class Brain:
                 return ""
             self._log("done_check", ok=bool(shown), frame_seq=frame.seq)
             if not self._changed_since(frame):
-                if shown and not await self._typed_landed(claim, frame):
-                    self.print("done not confirmed: the app does not show every typed text")
-                    self._log("done_check", ok=False, reason="a typed text is not in the app state")
-                    return ""
                 return shown
         return ""
 

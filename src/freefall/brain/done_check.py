@@ -9,9 +9,7 @@ else (a no, an error, no answer in time, the planner's first line) leaves the
 decision to the planner.
 
 The check sees the lines that ran as well as the screen, and can take one for
-the other. So it is not asked after typing or a key press, and after a reply
-that typed anything its yes counts only when the app's own elements show every
-typed text (texts_landed).
+the other. So it is not asked after a reply that typed or pressed any key.
 
 A claim is also cheap to make: the planner's reply ends as soon as `done`
 begins, because the summary it would write (0.3 to 0.5 s) is a guess about a
@@ -22,10 +20,8 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Sequence
 
 from ..config import split_spec
-from ..elements import ElementTable
 from ..providers.base import Message, ProviderError
 from ..providers.chatgpt import MODEL_NOT_ON_PLAN, ChatGPTProvider
 from ..types import Frame
@@ -97,36 +93,6 @@ class DoneCheck:
         lines = [line.strip() for line in reply.splitlines() if line.strip()]
         yes = YES.fullmatch(lines[0]) if len(lines) == 1 else None
         return yes[1].strip() if yes and not DOUBT.search(yes[1]) else ""
-
-
-# Shorter than this, a text is found in others by chance ("NY" in "sunny").
-TOLD_APART = 3
-
-
-def plain(text: str) -> str:
-    """Spaces and case do not make two texts different."""
-    return " ".join(text.split()).casefold()
-
-
-def shown_texts(table: ElementTable) -> set[str]:
-    """What the app's elements read: their values and names. Not a hint in an
-    empty field, a tooltip or an id. A masked field reads as dots, and a
-    password field is not in the table at all."""
-    return {
-        plain(text) for el in table.elements.values() for key in ("value", "title", "label") if (text := el.get(key))
-    }
-
-
-def texts_landed(typed: Sequence[str], before: ElementTable | None, after: ElementTable | None) -> bool:
-    """Every typed text is in the app now, in an element that did not read so
-    when the reply was planned. Kitewake reads this itself: the check also gets
-    the lines that typed the texts, and has taken them for the screen."""
-    if before is None or after is None:
-        return False
-    new = shown_texts(after) - shown_texts(before)
-    return all(
-        text in new if len(text) < TOLD_APART else any(text in shown for shown in new) for text in map(plain, typed)
-    )
 
 
 def for_planner(planner: object, decider: str, config) -> DoneCheck | None:
