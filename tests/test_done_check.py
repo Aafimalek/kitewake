@@ -264,6 +264,57 @@ def test_after_a_failed_check_a_claimed_done_still_gets_a_planner_look(monkeypat
     assert [ASKS in context(seen.planner, i) for i in range(3)] == [True, False, False]
 
 
+def test_a_claim_nobody_invited_is_not_sent_to_a_model_codex_does_not_offer(monkeypatch):
+    """The planner can write such a done unasked. The next turn then looks at the result alone."""
+    check = Check()
+    check.offered = False
+    seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "looked"\n'], check, 0.1)
+    assert check.asked == [] and seen.result.summary == "looked"
+
+
+def test_a_model_codex_refused_in_this_run_is_not_asked_again(monkeypatch):
+    async def refused(look):
+        check.offered = False
+
+    check = Check(False, during=refused)
+    script = [ACT_AND_DONE, 'click 8 9\ndone "saved"\n', 'done "looked"\n']
+    seen = run_task(monkeypatch, script, check, 0.2)
+    assert len(check.asked) == 1 and seen.result.summary == "looked"
+
+
+def test_on_the_last_turn_the_user_reads_what_the_check_saw(monkeypatch):
+    seen = run_task(monkeypatch, ["click 4 6\ndone\n"], Check("Contact added. 3 contacts"), SLOW, max_turns=1)
+    assert (seen.result.status, seen.result.summary) == ("done", "Contact added. 3 contacts")
+
+
+@pytest.mark.parametrize("how", ["update", "takeover"])
+def test_the_user_is_heard_before_codex_has_the_planners_request(monkeypatch, how):
+    """The check waits for that request. The user's words must not wait with it."""
+    waited = []
+
+    async def never_accepted():
+        began = asyncio.get_running_loop().time()
+        later.append(asyncio.create_task(user_acts()))
+        try:
+            await asyncio.sleep(60)
+        finally:
+            waited.append(asyncio.get_running_loop().time() - began)
+
+    async def user_acts():
+        await asyncio.sleep(0.1)
+        if how == "update":
+            assert check.brain.steer("and close it")
+        else:
+            check.brain.interrupt("user input")
+        await asyncio.sleep(0.05)
+        await check.brain.executor.s.receive(frame(30, "red"))
+
+    later, check = [], Check()
+    check.planner_asked = never_accepted
+    run_task(monkeypatch, [ACT_AND_DONE, 'done "saved"\n', 'done "again"\n'], check, 1.5)
+    assert check.asked == [] and waited[0] < 0.6  # not the 1.5 s the planner's reply took
+
+
 def test_without_the_model_the_run_is_as_without_a_check(monkeypatch):
     check = Check()
     check.offered = False
@@ -658,9 +709,13 @@ def test_mouse_lines_go_out_together_once_done_begins():
         assert out[0][1] == out[1][1] <= len("click 4 6\nclick 8 9\ndone ") + 4
 
 
-@pytest.mark.parametrize("text", ['done "Added"', 'say "Hi"\ndone "Added"', 'box 1 1 9 9 "here"\ndone "Added"'])
-def test_a_done_the_planner_wrote_looking_at_the_result_keeps_its_summary(text):
-    out, claimed = streamed(text, True)
+@pytest.mark.parametrize(
+    "before",
+    ["", 'say "Hi"\n', 'box 1 1 9 9 "here"\n', 'box #8 "here"\n', 'point 5 6 "here"\n', 'point #8 "here"\n']
+    + ['badge 1 5 6 "here"\n', "rect 1 1 9 9\n", "task done 1\n", "```\n"],
+)
+def test_a_done_the_planner_wrote_looking_at_the_result_keeps_its_summary(before):
+    out, claimed = streamed(before + 'done "Added"', True)
     assert not claimed and out[-1][0] == 'done "Added"'
 
 
@@ -678,7 +733,13 @@ def test_a_done_in_a_message_not_called_the_final_answer_is_no_claim():
 
 
 @pytest.mark.parametrize(
-    "text", ["press #3\ntask done 3", 'press #3\nsay "done with it"', "press #3\nDone with the form"]
+    "text",
+    [
+        "press #3\ntask done 3",
+        'press #3\nsay "done with it"',
+        "press #3\nDone with the form",
+        'press #3\n"Done" is grey now',
+    ],
 )
 def test_only_a_done_line_is_a_claim(text):
     assert not streamed(text, True)[1]

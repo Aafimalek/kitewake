@@ -580,6 +580,7 @@ class Brain:
         self._turn_frame: Frame | None = None  # what this turn's planner looks at
         self._turn_began = 0  # len(confirmed) when this turn began
         self._done_at: int | None = None  # where this turn's done is in confirmed
+        self._seen = ""  # what the check saw of a claim made on the last turn
         self._turn_mutated = False
         self._model_failed = False  # the last turn ended because the model call failed
         self._turn_commands = 0  # command lines of the current turn handed to the dispatcher
@@ -2544,6 +2545,12 @@ class Brain:
         lines = enumerate(self.confirmed[self._turn_began :], self._turn_began)
         return "; ".join(one_line(line) for i, line in lines if i != self._done_at) or "none"
 
+    @staticmethod
+    def _told(summary: str, seen: str) -> str:
+        """What the user reads: the planner's summary, or what the check saw
+        when the claim was taken before the planner wrote one."""
+        return one_line(seen)[:200] if seen and summary == "done" else summary
+
     def _take_back_done(self) -> None:
         """A done that did not count leaves the planner's history, so its next
         turn reads as if it had not been written."""
@@ -2557,15 +2564,18 @@ class Brain:
         at the same screen in `turn`, has written a line. "" as soon as the
         planner did or its turn ended, or the user took over or updated the
         task: then the planner's turn decides, as without a check."""
-        taken = asyncio.ensure_future(first.taken.wait())
+        self._updated.clear()
+        if claim.at != self._user_changes:
+            return ""
         asked = asyncio.ensure_future(self.done_check.planner_asked())
+        taken, *user = [asyncio.ensure_future(e.wait()) for e in (first.taken, self._updated, self.interrupted)]
         try:
-            await asyncio.wait((asked, turn, taken), return_when=asyncio.FIRST_COMPLETED)  # the planner's request first
+            await asyncio.wait((asked, turn, taken, *user), return_when=asyncio.FIRST_COMPLETED)  # the planner's first
             shown = await self._look(claim.ran, turn, taken) if asked.done() else ""
             return shown if claim.at == self._user_changes and shown and first.take("check") else ""
         finally:
-            taken.cancel()
-            asked.cancel()
+            for task in (asked, taken, *user):
+                task.cancel()
 
     async def _look(self, ran: str, *until: asyncio.Future) -> str:
         """_result_shown, ended at once when the user takes over or updates
@@ -2626,9 +2636,12 @@ class Brain:
             self.print(f"done not judged: the app is holding screen frames ({why})")
             self._verify_held = why
             return None
-        if self._claimed_done and not (self.done_check and await self._look(self._lines_run())):
-            self.print("done not confirmed: nothing saw the result on screen")  # the last turn: no look is left
-            return 0.0
+        if self._claimed_done:  # the last turn: no planner's look is left
+            offered = self.done_check is not None and self.done_check.available()
+            self._seen = await self._look(self._lines_run()) if offered else ""
+            if not self._seen:
+                self.print("done not confirmed: nothing saw the result on screen")
+                return 0.0
         frame = self.ring.newest()
         if frame is None:
             return None
@@ -2727,8 +2740,10 @@ class Brain:
             early = None
             claimed, claim = claim, None
             after_claim = claimed is not None
-            if claimed is not None and (self.done_check is None or claimed.at != self._user_changes):
-                claimed = None  # nothing to check with, or the user changed the screen or the task since
+            if claimed is not None and (
+                self.done_check is None or not self.done_check.available() or claimed.at != self._user_changes
+            ):
+                claimed = None  # no model to check with, or the user changed the screen or the task since
             # The planner looks at the result while the faster check does, and
             # the first of the two decides.
             self._first = first = FirstAnswer() if claimed is not None else None
@@ -2784,9 +2799,7 @@ class Brain:
                         continue
                     if claimed is not None:
                         self._log("claim_confirmed", turn=turn)
-                        # A summary the planner did not get to write: what the check saw.
-                        seen = one_line(p)[:200]
-                        result.status, result.summary = "done", seen if claimed.summary == "done" else claimed.summary
+                        result.status, result.summary = "done", self._told(claimed.summary, p)
                     else:
                         self._log("early_done", turn=turn, p=p)
                         result.status, result.verified_p = "done", p
@@ -2969,7 +2982,7 @@ class Brain:
                         f"(the latest screenshot does not show the claimed effect; {why})"
                     )
                     break
-                result.status, result.summary = "done", summary
+                result.status, result.summary = "done", self._told(summary, self._seen)
                 break
             # Let the screen react before the next observation.
             await self._settle()

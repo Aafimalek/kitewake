@@ -803,14 +803,19 @@ def as_json(text: str) -> str:
     return "" if value is None else json.dumps(value, ensure_ascii=False)
 
 
-# A `done` line whose summary has begun.
-DONE_BEGUN = re.compile(r"\W*(?:done|finish)\s*[\"“]", re.I)
+# A `done` line whose summary has begun, after what LineParser lets stand before a command (a bullet, a number, `).
+DONE_BEGUN = re.compile(r"\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?(?:done|finish)\s*[\"“]", re.I)
+# A line that acts on an element. LineParser refuses it here: only the brain has the element table.
+ON_ELEMENT = re.compile(r"\W*(?:press|type|focus|click)\s+#\d", re.I)
 
 
-def may_act(line: str) -> bool:
-    """Not one of the lines that leave the app as it was (say, note, a drawing)."""
-    word = re.match(r"\W*([a-z_]+)", line, re.I)
-    return word is not None and word[1].lower() not in CHANGES_NOTHING
+def acts(line: str, commands: list) -> bool:
+    """A line, read as `commands`, that certainly does not leave the app as it
+    was. A done after one is a claim; after any other its summary is waited for."""
+    return any(
+        c.verb not in CHANGES_NOTHING if isinstance(c, Command) else ON_ELEMENT.match(line) is not None
+        for c in commands
+    )
 
 
 class ReplyLines:
@@ -914,6 +919,7 @@ class ReplyLines:
         parser = LineParser()  # reads each line as the brain will
         lines: list[str] = []
         prose: list[str] = []
+        acted = False
         ready = 0  # lines up to the last command: a code fence says nothing yet about what follows
         for line in filter(None, map(str.strip, written)):
             seen = len(parser.prose)
@@ -923,11 +929,12 @@ class ReplyLines:
             at_position = any(isinstance(c, Command) and c.verb in POINTER for c in commands)
             if not whole and (prose or at_position and not done_begun):
                 break
+            acted = acted or acts(line, commands)
             if not prose and len(lines) < MAX_LINES_PER_REPLY:
                 lines.append(line[:MAX_LINE_CHARS])
                 ready = len(lines) if commands or whole or done_begun else ready
         out = self._out(lines[self._lines : ready] + (prose if whole else []))
-        if done_begun and self.cut_claims and not prose and any(map(may_act, lines)):
+        if done_begun and self.cut_claims and not prose and acted:
             out += self._out(["done"])
             self.claimed = True
         return out
