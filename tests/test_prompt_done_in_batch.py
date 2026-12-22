@@ -3,8 +3,9 @@
 Whole-task bench (7 simulated apps, ChatGPT planner): the model batched a
 task's actions in one reply, then spent a whole planner turn (about 3 s)
 writing only done. The prompt now asks for done at the end of that same
-reply. The loop still settles and judges the screen before the task ends,
-and a refused or failed line cancels the done (server/dispatch.py).
+reply. A refused or failed line still cancels the done (server/dispatch.py).
+The offline decider cannot tell a wrong done: it answers 0.5 for every
+step_done, which is the threshold.
 """
 
 import pytest
