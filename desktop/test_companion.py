@@ -423,6 +423,15 @@ def test_the_whole_pill_stays_on_the_kites_screen(kite, monkeypatch, at, screen)
     assert not box.intersects(pill.geometry())  # nor its label
 
 
+def test_words_with_no_button_after_them_keep_clear_of_the_pills_round_end(kite):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=False)
+    kite.set_state(State.WORKING, "Clicking Save and close")
+    assert kite.pill.width() - kite.pill.text.geometry().right() > 10
+    kite.begin(State.WORKING, stoppable=True)
+    assert kite.pill.width() - kite.pill.stop.geometry().right() <= 5  # a button fits the end itself
+
+
 def test_stop_ignores_a_press_the_worker_posted(kite, monkeypatch):
     monkeypatch.setattr("companion.injected", lambda: True)
     kite.configure(True, False, "Normal")

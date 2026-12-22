@@ -358,6 +358,7 @@ class Pill(QWidget):
         self.say(text, name or text, counts)
         self.resume.setVisible(resumable)
         self.stop.setVisible(stoppable)
+        self.layout().setContentsMargins(10, 4, 4 if stoppable or resumable else 12, 4)  # words need more room
         self.adjustSize()
 
     def say(self, text, name, counts=False):
