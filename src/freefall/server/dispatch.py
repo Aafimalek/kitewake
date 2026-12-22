@@ -659,6 +659,9 @@ class SessionBrain(Brain):
                 t.extra["reported"] = (t.app_response_t, t.feedback_t)
 
     async def _turn(self, turn):
+        # The model plans the next step: no step works meanwhile, so the client stops naming the last one. Not
+        # while the user has control (Session.label).
+        await self.executor.s.label("Thinking")
         result = await super()._turn(turn)
         await self.report_updates()
         return result

@@ -368,7 +368,7 @@ def test_the_check_keeps_its_own_spare_thread_beside_the_planners():
     """One spare per app-server would be dropped by every check, and the next step would wait for Codex again."""
 
     async def steps(planner, client, t):
-        chatgpt.prestart_thread(client, planner._thread_params(chatgpt.TOOL_PREAMBLE + "PLAN"))
+        chatgpt.prestart_thread(client, planner._thread_params(chatgpt.TOOL_PREAMBLE + "PLAN", "", ""))
         assert await DoneCheck(planner, "gpt-6-luna").ready()
         for task in client.spares.values():
             await task
@@ -379,6 +379,23 @@ def test_the_check_keeps_its_own_spare_thread_beside_the_planners():
     assert "model" not in plan and check["model"] == "gpt-6-luna"
     locked = {k: v for k, v in plan.items() if k != "baseInstructions"}
     assert locked == {k: v for k, v in check.items() if k not in ("baseInstructions", "model")}  # the same lockdown
+
+
+def test_the_check_never_asks_for_the_priority_tier_the_user_chose_for_the_planner():
+    """Fastest with a model the user picked: the planner's steps use the priority tier, the check does not."""
+
+    async def steps(planner, client, t):
+        planner.model, planner.speed = "gpt-6.3-astra", "fastest"
+        check = DoneCheck(planner, "gpt-6-luna")
+        assert await check.ready()
+        for task in client.spares.values():
+            await task
+        assert await check.provider._choose(client) == ("gpt-6-luna", "")
+        assert planner.speed == "fastest"
+        return thread_starts(t)
+
+    [start] = codex(["gpt-6-luna", "gpt-6.3-astra"], steps)
+    assert start["model"] == "gpt-6-luna" and "serviceTier" not in start
 
 
 def test_a_model_the_account_does_not_list_or_codex_refused_is_never_asked():

@@ -317,6 +317,7 @@ class Session:
         # It only transcribes: nothing is planned or run before the release.
         self.early = None
         self.warming = None  # the chosen provider getting ready (warm_provider)
+        self.on_notice = None  # an in-process client's callback for a provider's plain-words note to the user
         self._prepared = None
         self.display = 0
         self.live = None
@@ -1020,6 +1021,8 @@ class Session:
         if model is None and provider is None:
             model, self._prepared = self._prepared, None
         planner = model or get_provider(provider or cfg.provider, cfg)
+        if self.on_notice and hasattr(planner, "on_notice"):
+            planner.on_notice = self.on_notice
         acts = planning and not guide and self.mode != "dry-run"
         b = SessionBrain(
             provider=planner,

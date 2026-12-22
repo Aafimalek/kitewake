@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import atexit
+import contextlib
 import json
 import os
 import re
@@ -134,16 +135,21 @@ EARLY_END = (0, 141, 0)
 # thread/start answers in 25-185 ms; a thread started ahead that is not answered by then is not waited for.
 SPARE_WAIT_S = 2.0
 MAX_SPARES = 2  # the planner's next step, and the done check (brain/done_check.py)
+SPEEDS = ("balanced", "fast", "fastest")  # Config.codex_speed
+FAST_MODEL = "gpt-6-luna"  # what "fast" and "fastest" ask for when the user picked no model
+PRIORITY = "priority"  # the service tier "fastest" asks for
+TIER_REFUSED = re.compile(r"service[ _-]?tier|priority (?:tier|processing)|fast mode", re.I)
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
 
 
-def codex_error(prefix: str, err: Any, model: str | None) -> str:
+def codex_error(prefix: str, err: Any, model: str | None, *, by_speed: bool = False) -> str:
     """Codex's error in plain words. Codex often passes the API's JSON body
     on as its message; the readable part is the inner message, which a
     200-character cut of the raw JSON can lose. A model the ChatGPT plan does
     not offer gets a next step: `model` is the name Freefall asked for, "" when
     it asked for none (Codex then uses the model from its own settings), and
-    None when the caller does not know."""
+    None when the caller does not know. by_speed: the speed setting chose it,
+    not the user."""
     raw = str((err.get("message") if isinstance(err, dict) else None) or "unknown")
     text, code = raw, ""
     start = raw.find("{")
@@ -159,7 +165,9 @@ def codex_error(prefix: str, err: Any, model: str | None) -> str:
             code = str(inner.get("code") or "")
     out = f"{prefix}: {text[:300]}"
     if code == "model_not_found" or MODEL_NOT_ON_PLAN.search(raw):
-        if model:
+        if by_speed:
+            out += f' The speed setting chose "{model}". Set Speed to Balanced to use the default model.'
+        elif model:
             out += f' Freefall asked Codex for "{model[:80]}". Set the model to "default" so Codex picks one your ChatGPT plan includes.'
         elif model == "":
             out += (
@@ -600,6 +608,7 @@ class CodexClient:
         # The next step's thread, started ahead (prestart_thread): its thread/start parameters and the request.
         self.spares: dict[str, asyncio.Future] = {}  # threads started ahead, by their parameters
         self.refused: set[str] = set()  # models Codex would not run for this account (brain/done_check.py)
+        self.tier_refused: dict[str, str] = {}  # model -> what to tell the user once Codex refused its priority tier
 
     async def start(self) -> None:
         self._reader = asyncio.create_task(self._read_loop())
@@ -858,15 +867,22 @@ class ChatGPTProvider:
         codex_bin: str | None = None,
         workdir: str | None = None,
         effort: str = "low",
+        speed: str = "balanced",
         argv: list[str] | None = None,
         transport_factory: Callable[[list[str], str | None], Transport] | None = None,
         turn_timeout_s: float = 90.0,
     ):
+        if speed not in SPEEDS:
+            raise ProviderError(f"unknown codex_speed {speed!r}; use one of {', '.join(SPEEDS)}")
         self.model = "" if model in ("", "default") else model
         self.name = f"chatgpt:{self.model or 'default'}"
         self.codex_bin = codex_bin
         self.workdir = workdir
         self.effort = effort
+        self.speed = speed
+        self.on_notice: Callable[[str], None] | None = None  # told, once each, how a task differs from its speed
+        self._noticed: set[str] = set()
+        self._rows: dict[str, dict] | None = None  # Codex's models, read once per task by a faster speed
         self._argv = argv
         self._launch_lock = asyncio.Lock()
         self._factory = transport_factory
@@ -925,6 +941,40 @@ class ChatGPTProvider:
             params["cursor"] = page["nextCursor"]
         raise ProviderError("Codex returned too many model pages")
 
+    def _notice(self, text: str) -> None:
+        if text not in self._noticed:
+            self._noticed.add(text)
+            if self.on_notice:
+                self.on_notice(text)
+
+    async def _choose(self, client: CodexClient) -> tuple[str, str]:
+        """The model and service tier this step asks for, "" for Codex's own.
+        A model the user picked always wins: speed then sets only the tier.
+        The local app-server answers model/list in 7 to 30 ms, with no model call."""
+        if self.speed == "balanced" or (self.model and self.speed == "fast"):
+            return self.model, ""
+        if self._rows is None:
+            try:
+                self._rows = await self._model_rows(client)
+            except (ProviderError, KeyError, TypeError, AttributeError):
+                self._rows = {}  # no list: as if nothing were listed
+        model = self.model
+        if not model:
+            if FAST_MODEL not in self._rows:
+                self._notice(f"Codex does not list {FAST_MODEL} for your account, so this task runs at Balanced speed.")
+                return "", ""
+            model = FAST_MODEL
+        if self.speed == "fast":
+            return model, ""
+        row = self._rows.get(model)
+        if row is not None and not any(t.get("id") == PRIORITY for t in row.get("serviceTiers") or []):
+            self._notice(f"Codex does not offer the priority tier for {model}, so this task runs without it.")
+            return model, ""
+        if why := client.tier_refused.get(model):
+            self._notice(why)
+            return model, ""
+        return model, PRIORITY
+
     async def warm(self) -> None:
         """Start the shared app-server now (no thread, no turn, nothing sent
         about the screen), so the first request does not wait for it. A
@@ -932,8 +982,10 @@ class ChatGPTProvider:
         await self._client()
 
     def with_model(self, model: str) -> "ChatGPTProvider":
-        """Another model on this provider's app-server, with the same lockdown."""
+        """Another model on this provider's app-server, with the same lockdown. The user's Speed is the planner's:
+        this model never asks for the priority tier, which uses more of the plan."""
         other = copy.copy(self)
+        other.speed = "balanced"
         other.model, other.name, other.timing = model, f"chatgpt:{model}", StreamTiming()
         return other
 
@@ -944,14 +996,14 @@ class ChatGPTProvider:
         client = await self._client()
         if self.model in client.refused or self.model not in await self._model_rows(client):
             return False
-        prestart_thread(client, self._thread_params(TOOL_PREAMBLE + instructions))
+        prestart_thread(client, self._thread_params(TOOL_PREAMBLE + instructions, self.model, ""))
         return True
 
     async def refuse(self) -> None:
         """Codex would not run this model: never ask this app-server for it again."""
         (await self._client()).refused.add(self.model)
 
-    def _thread_params(self, instructions: str) -> dict:
+    def _thread_params(self, instructions: str, model: str, tier: str) -> dict:
         p: dict[str, Any] = {
             "baseInstructions": instructions,
             "sandbox": "read-only",
@@ -963,8 +1015,10 @@ class ChatGPTProvider:
         }
         if self.workdir:
             p["cwd"] = self.workdir
-        if self.model:
-            p["model"] = self.model
+        if model:
+            p["model"] = model
+        if tier:
+            p["serviceTier"] = tier
         return p
 
     async def stream(
@@ -978,7 +1032,31 @@ class ChatGPTProvider:
         self.timing = StreamTiming()
         client = await self._client()
         instructions, items = build_input(messages, images)
-        thread_params = self._thread_params(instructions)
+        model, tier = await self._choose(client)
+        started = False
+        # aclosing: a stopped step interrupts its Codex turn now, not when the inner generator is collected.
+        try:
+            async with contextlib.aclosing(self._turn(client, instructions, items, model, tier)) as turn:
+                async for part in turn:
+                    started = True
+                    yield part
+            return
+        except ProviderError as exc:
+            if not tier or started or client.closed or not TIER_REFUSED.search(str(exc)):
+                raise
+            why = f"Codex refused the priority tier, so this task runs without it. {exc}"
+        client.tier_refused[model] = why
+        self._notice(why)
+        async with contextlib.aclosing(self._turn(client, instructions, items, model, "")) as turn:
+            async for part in turn:
+                yield part
+
+    async def _turn(
+        self, client: CodexClient, instructions: str, items: list[dict], model: str, tier: str
+    ) -> AsyncIterator[str]:
+        """One turn on one thread."""
+        by_speed = bool(model) and not self.model
+        thread_params = self._thread_params(instructions, model, tier)
         spare = await take_thread(client, thread_params)
         thread_id = spare or await self._start_thread(client, thread_params)
         queue = client.subscribe(thread_id)
@@ -1080,9 +1158,11 @@ class ChatGPTProvider:
                         # would now ask the model again only to end the turn
                         # (1.5 s or more); the finally below interrupts it.
                         break
+                elif method == "warning" and tier and TIER_REFUSED.search(str(params.get("message") or "")):
+                    self._notice(f"Codex: {str(params['message'])[:300]}")  # it runs the turn without the tier
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
-                    raise ProviderError(codex_error("Codex error", err, self.model))
+                    raise ProviderError(codex_error("Codex error", err, model, by_speed=by_speed))
                 elif method == "error":
                     # Codex retries the request but continues the reply: a
                     # tool call it finished was saved before it ran, so the
@@ -1097,7 +1177,7 @@ class ChatGPTProvider:
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
-                        raise ProviderError(codex_error("Codex turn failed", err, self.model))
+                        raise ProviderError(codex_error("Codex turn failed", err, model, by_speed=by_speed))
                     break
             if not sent_lines and "".join(text).strip():
                 # The model wrote its lines as chat text: the parser and the
@@ -1148,4 +1228,5 @@ def create(model: str, config: Any) -> ChatGPTProvider:
         codex_bin=find_codex(config),
         workdir=str(data_dir / "chatgpt-workdir"),
         effort=getattr(config, "codex_effort", "low"),
+        speed=getattr(config, "codex_speed", "balanced"),
     )

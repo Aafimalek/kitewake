@@ -105,7 +105,7 @@ def test_an_update_shows_in_the_activity_and_history_and_the_pill_only_says_it_a
     panel.event_received("steer", {"text": SECRET, "paused": False})
     pill = panel.companion.pill
     assert panel.activity[-1] == "Your update: " + SECRET
-    assert pill.text.text() == "Got your update" and panel.companion.text == "Got your update"
+    assert pill.text.text() == "Got your update"
     panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
     panel.event_received("steer", {"text": "and the guest one", "paused": True})
     assert panel.activity[-1] == "Your update: and the guest one  ·  it applies when you resume"

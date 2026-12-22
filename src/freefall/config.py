@@ -279,6 +279,9 @@ class Config:
     # both acted and said done (brain/done_check.py). "" = off: the planner
     # looks at the result itself, with one more turn. Not from ./freefall.toml.
     codex_check_model: str = "gpt-6-luna"
+    # "balanced": the model of the provider spec. "fast": a faster model when the spec names none and Codex
+    # lists it. "fastest": that, plus the priority service tier, which uses more of the ChatGPT plan.
+    codex_speed: str = "balanced"
 
     # Ollama: thinking is off by default so thinking models
     # answer with command lines fast. [ollama] think = true keeps it on for

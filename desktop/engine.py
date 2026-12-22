@@ -44,6 +44,8 @@ LIVE = ["gemini-live:gemini-live-1", "openai-realtime:gpt-realtime"]
 VENDORS = {"chatgpt", "openai", "openrouter", "anthropic", "gemini", "ollama", "lmstudio", "vllm", "deepseek", "vercel"}
 
 
+ASKING = "Permission"  # the status while the worker's own box asks to allow the task
+
 # Said once per recording when the chosen microphone is gone, because Windows still has one to listen with.
 MIC_FALLBACK = "{} is not connected. Using the system default microphone."
 
@@ -147,6 +149,7 @@ class Request:
     insert: bool = False  # type text, a reply Kitewake gave, into the focused field (Session.insert_answer)
     confirmations: bool = True
     task_access: str = ASK_EACH
+    chatgpt_speed: str = "balanced"  # Config.codex_speed, used by the ChatGPT planner only
     point: tuple[int, int] | None = None  # screen pixels when the talk shortcut was released
 
     def validate(self):
@@ -171,6 +174,8 @@ class Request:
             raise ValueError("Unknown mode.")
         if self.speed not in ("careful", "normal") or self.pointer not in ("sensitive", "standard", "assistive"):
             raise ValueError("Choose a speed and pointer tolerance in Safety.")
+        if self.chatgpt_speed not in ("balanced", "fast", "fastest"):
+            raise ValueError("Choose a ChatGPT speed in Settings > Models.")
         if self.talk and Shortcut.parse(self.talk) is None:
             raise ValueError("Choose the talk shortcut again in Personalize.")
         if self.mode == "background" and not self.target:
@@ -433,6 +438,7 @@ class Desktop:
             grounder="",
             stt_language=r.language,
             codex_bin="windows-store",
+            codex_speed=r.chatgpt_speed,
         )
         intent = r.instant_intent()
         quiet = intent is not None or r.insert
@@ -442,6 +448,7 @@ class Desktop:
             if not store_codex():
                 raise ValueError("Install Codex from the Microsoft Store and sign in with ChatGPT first.")
         self.session = Session(cfg, self)
+        self.session.on_notice = lambda text: self.notify("notice", redact(text))
         if r.point is not None:
             self.session.request_pointer = dict(x=r.point[0], y=r.point[1])
         self.session.owner = True  # inherited anonymous pipes, no network listener
@@ -492,6 +499,8 @@ class Desktop:
             env=env,
         )
         self.writer = p.stdin
+        if "KITEWAKE_TASK_ACCESS" not in env and r.model != DEMO:  # the worker opens its "Allow this task?" box now
+            self.notify("status", ASKING)
         if not quiet:
             # Only start the local app-server. Screen and task data wait for worker consent.
             self.session.start_warming()

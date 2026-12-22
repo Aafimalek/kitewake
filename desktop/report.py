@@ -58,6 +58,7 @@ def facts(prefs, mode):
         f"Worker: {'present' if worker_path().is_file() else 'missing'}",
         f"Speech helper: {'present' if worker_path().with_name('KitewakeSpeech.exe').is_file() else 'missing'}",
         f"Planner: {prefs['model']}, key {'saved' if credential(prefs['model'].partition(':')[0]) else 'none'}",
+        f"ChatGPT speed: {prefs['chatgpt_speed']}",
         f"Safety decisions: {prefs['decision']}",
         f"Speech: {prefs['speech']}, live {prefs['live']}",
         f"Mode: {mode}, theme {prefs['theme']}, confirmation waits {prefs['countdown']} s",

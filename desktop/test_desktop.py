@@ -94,6 +94,50 @@ def test_only_planned_tasks_start_codex_and_the_first_turn_reuses_it(text, monke
     asyncio.run(check())
 
 
+def test_the_speed_reaches_the_chatgpt_planner_and_its_notices_reach_the_panel(monkeypatch):
+    from freefall.providers import _store
+
+    monkeypatch.setattr(_store, "store_codex", lambda: "fixture")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(side_effect=OSError("no worker")))
+    events = []
+    request = Request("Describe this window", model="chatgpt:default", chatgpt_speed="fastest")
+    desktop = Desktop(request, lambda *event: events.append(event))
+    with pytest.raises(OSError, match="no worker"):
+        asyncio.run(desktop.run())
+    provider = desktop.session.brain().provider
+    assert provider.speed == "fastest"
+    provider.on_notice("Codex refused the priority tier.")
+    assert events == [("notice", "Codex refused the priority tier.")]
+    with pytest.raises(ValueError, match="ChatGPT speed"):
+        Request("Describe this window", model="chatgpt:default", chatgpt_speed="warp").validate()
+
+
+@pytest.mark.parametrize(
+    ("access", "model", "asks"),
+    [
+        ("Ask every time", "ollama:fixture", True),
+        ("All tasks", "ollama:fixture", False),
+        ("Ask every time", "fake:demo", False),
+    ],
+)
+def test_the_panel_hears_when_the_worker_asks_to_allow_the_task(monkeypatch, access, model, asks):
+    from engine import ASKING
+
+    async def check():
+        events = []
+        stdout = asyncio.StreamReader()
+        stdout.feed_eof()  # No in the box: the worker ends
+        worker = Mock(stdin=Mock(drain=AsyncMock()), stdout=stdout, communicate=AsyncMock())
+        worker.stderr.read = AsyncMock(return_value=b"Permission declined.")
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=worker))
+        request = Request("scroll down", model, task_access=access)
+        with pytest.raises(RuntimeError, match="Permission declined"):
+            await Desktop(request, lambda *args: events.append(args)).run()
+        return ("status", ASKING) in events
+
+    assert asyncio.run(check()) is asks
+
+
 def test_the_spoken_click_uses_the_release_point_on_the_selected_display(monkeypatch):
     from types import SimpleNamespace
 

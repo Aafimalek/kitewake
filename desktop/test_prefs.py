@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 # What a user changes, by the label Settings shows, to a value other than the default.
 CHANGES = {
     "model": ("Planner", "ollama:test"),
+    "chatgpt_speed": ("ChatGPT speed", "Fastest"),
     "decision": ("Safety decisions", "openai:gpt-6-luna"),
     "speech": ("Hold to talk", SPEECH[2]),
     "live": ("Live voice", LIVE[1]),
@@ -50,6 +51,7 @@ def app():
 
 
 def field(dialog, label):
+    """The control a screen reader calls this: its own accessible name, else the label in front of it."""
     from PySide6.QtWidgets import QCheckBox, QFormLayout
 
     for box in dialog.findChildren(QCheckBox):
@@ -58,8 +60,9 @@ def field(dialog, label):
     for form in dialog.findChildren(QFormLayout):
         for row in range(form.rowCount()):
             title = form.itemAt(row, QFormLayout.LabelRole)
-            if title and title.widget().text() == label:
-                return form.itemAt(row, QFormLayout.FieldRole).widget()
+            widget = title and form.itemAt(row, QFormLayout.FieldRole).widget()
+            if widget and (widget.accessibleName() or title.widget().text()) == label:
+                return widget
     raise LookupError(label)
 
 

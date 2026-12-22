@@ -96,6 +96,45 @@ def test_only_chatgpt_offers_the_models_from_codex_and_saves_the_selected_planne
         dialog.deleteLater()
 
 
+def test_speed_is_offered_only_for_chatgpt_and_says_what_it_does_with_the_chosen_model(app, panel, monkeypatch):
+    monkeypatch.setattr(choice, "chatgpt_models", lambda: {"large": "Heavy", "gpt-6-luna": "Luna"})
+    dialog = settings(panel)
+    dialog.show()
+    try:
+        planner, speed = field(dialog, "Planner"), field(dialog, "ChatGPT speed")
+        assert not speed.isVisible()
+        planner.setCurrentText("chatgpt:default")
+        wait_until(app, lambda: field(dialog, "ChatGPT model").count() == 3)
+        assert speed.isVisible() and speed.currentText() == "Balanced"
+        speed.setCurrentText("Fast")
+        assert "Uses Luna" in words(dialog) and "more tries" in words(dialog)
+        speed.setCurrentText("Fastest")
+        assert "Uses Luna with priority" in words(dialog) and "more of your ChatGPT plan" in words(dialog)
+        planner.setCurrentText("chatgpt:large")
+        assert "Keeps Heavy" in words(dialog) and "Uses Luna" not in words(dialog)
+        speed.setCurrentText("Fast")
+        assert "No change: you picked Heavy" in words(dialog)
+        assert "No change: you picked Heavy" in speed.accessibleDescription()
+        assert planner.currentText() == "chatgpt:large"  # a speed never rewrites the model
+        assert panel.prefs["chatgpt_speed"] == "Balanced"  # nothing is stored before Save
+        dialog.save()
+        assert panel.prefs["chatgpt_speed"] == "Fast"
+    finally:
+        dialog.deleteLater()
+
+
+def test_an_account_without_the_fast_model_is_told_that_tasks_stay_balanced(app, panel, monkeypatch):
+    monkeypatch.setattr(choice, "chatgpt_models", lambda: {"large": "Heavy"})
+    panel.prefs["model"], panel.prefs["chatgpt_speed"] = "chatgpt:default", "Fast"
+    dialog = settings(panel)
+    dialog.show()
+    try:
+        wait_until(app, lambda: "does not list the fast model (gpt-6-luna)" in words(dialog))
+        assert "stay on Balanced" in words(dialog)
+    finally:
+        dialog.deleteLater()
+
+
 def test_a_saved_chatgpt_model_survives_an_unavailable_list_and_can_return_to_default(app, panel):
     panel.prefs["model"] = "chatgpt:large"
     dialog = settings(panel)
