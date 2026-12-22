@@ -22,7 +22,7 @@ from history import show_history
 from hotkeys import Hotkeys
 from shortcuts import Shortcut
 from identity import VERSION
-from companion import Companion, State, injected, region_point
+from companion import COUNT_AFTER, Companion, State, injected, region_point
 from ink import Ink, anchor
 from job import Job
 from library import Library
@@ -142,6 +142,9 @@ class Panel(QWidget):
         self.activity = []  # what the activity area shows: messages, and a Step per command
         self.steps = {}  # the running task's steps, by command id
         self.started_at = 0.0
+        self.clock = time.monotonic
+        self.thinking_since = None  # while the running task waits for its model: the activity's last row grows
+        self.thinking_shown = None  # that row as the activity last drew it
         self.candidate = None
         self.ink = Ink(self.erase)  # the user cleared or dismissed the drawings
         self.speaker = None
@@ -654,6 +657,17 @@ class Panel(QWidget):
     def update_elapsed(self):
         seconds = int(time.monotonic() - self.began)
         self.elapsed.setText(f"{seconds // 60}:{seconds % 60:02d}")
+        # The row of the model's wait counts up with the pill, unless the user is selecting text in the activity.
+        if self.thinking_row() != self.thinking_shown and not self.log.textCursor().hasSelection():
+            self.draw_activity()
+
+    def thinking_row(self):
+        """The activity's last row while the running task waits for its model: the seconds so far, as the pill counts
+        them. None otherwise."""
+        if self.thinking_since is None:
+            return None
+        seconds = int(self.clock() - self.thinking_since)
+        return "›  Thinking" + (f"   ·   {seconds} s" if seconds >= COUNT_AFTER else "")
 
     def update_scope(self):
         self.display.setVisible(self.planner != DEMO and not self.target.target() and self.mode != "background")
@@ -924,6 +938,7 @@ class Panel(QWidget):
         self.insert_answer.hide()
         self.save_plan.hide()
         self.steps = {}
+        self.thinking_since = None if job.speech or job.engine.req.live else self.clock()
         self.began = time.monotonic()
         self.started_at = time.time()
         self.timer.start(500)
@@ -960,9 +975,9 @@ class Panel(QWidget):
         bar = self.log.verticalScrollBar()
         at_end = bar.value() >= bar.maximum() - 2
         where = bar.value()
-        self.log.setPlainText(
-            "\n".join(entry if isinstance(entry, str) else self.step_text(entry) for entry in self.activity)
-        )
+        lines = [entry if isinstance(entry, str) else self.step_text(entry) for entry in self.activity]
+        self.thinking_shown = self.thinking_row()
+        self.log.setPlainText("\n".join(lines + ([self.thinking_shown] if self.thinking_shown else [])))
         bar.setValue(bar.maximum() if at_end else where)  # never scroll away from what is being read
 
     def refresh_recent(self):
@@ -1028,6 +1043,10 @@ class Panel(QWidget):
         self.label_ask(self.steering)
         self.status.setText("●  " + data["label"])
         self.companion.set_label(data["label"], paused, step=len(self.steps) + 1)  # the next row of the activity
+        thinking = data["label"] == "Thinking" and not paused and not job.engine.req.live
+        if thinking != (self.thinking_since is not None):
+            self.thinking_since = self.clock() if thinking else None
+            self.draw_activity()
 
     def resume_task(self):
         """Resume, on the pill or the panel: hand the paused task back. The brain says Resuming, then Thinking."""
@@ -1184,6 +1203,7 @@ class Panel(QWidget):
         return step
 
     def show_commands(self, job, data):
+        self.thinking_since = None  # its step's row and clocks say how long the model took
         for cmd in data["cmds"]:
             self.step_for(cmd["cmd_id"]).line = safe_line(cmd["line"])
             if text := narrate(cmd):  # the next label the brain sends (Thinking, Waiting for you) replaces it
@@ -1270,7 +1290,8 @@ class Panel(QWidget):
             and voice.text == self.ask.text()
         )
         self.timer.stop()
-        self.update_elapsed()
+        self.thinking_since = None
+        self.update_elapsed()  # and the activity, without a row still counting, before History keeps it
         if job.result != "Done":
             self.erase()
         for box in self.questions:

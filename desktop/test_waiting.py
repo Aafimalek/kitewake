@@ -189,3 +189,46 @@ def test_the_pill_names_the_step_the_activity_will_show_next(panel):
         panel.event_received("computer.commands", {"cmds": [dict(cmd_id=f"c_{i}", line=line)], "desktop_region": None})
     label(panel, "Thinking")
     assert pill(panel) == "Thinking · step 3"
+
+
+def lines(panel):
+    return panel.log.toPlainText().splitlines()
+
+
+def test_the_activity_counts_the_models_wait_live_and_each_step_keeps_its_time(panel):
+    clock = panel.clock = Clock()
+    panel.ask.setText("open notepad")
+    panel.submit()
+    assert lines(panel) == ["open notepad", "›  Thinking"]
+    clock.t += 2.4
+    panel.update_elapsed()  # the panel's own half-second timer while a task runs
+    assert lines(panel)[-1] == "›  Thinking   ·   2 s"
+    label(panel, "Working")
+    panel.event_received("computer.commands", {"cmds": [dict(cmd_id="c_1", line="click 640 360")]})
+    panel.event_received(
+        "clock.report", dict(cmd_id="c_1", obs=60.0, net=400.0, inf=2000.0, disp=8.0, app=None, fb=None)
+    )
+    assert lines(panel) == ["open notepad", "›  click 640 360   ·   2.5 s"]  # the model's wait is in its time
+    label(panel, "Thinking")
+    assert lines(panel)[-1] == "›  Thinking"
+    clock.t += 3.2
+    panel.update_elapsed()
+    assert lines(panel)[-1] == "›  Thinking   ·   3 s"
+    task = panel.job
+    task.result = "Done"
+    panel.complete()
+    assert lines(panel) == ["open notepad", "›  click 640 360   ·   2.5 s"]
+    assert "Thinking" not in panel.history[0].log
+
+
+def test_the_count_leaves_a_selection_in_the_activity_alone(panel):
+    clock = panel.clock = Clock()
+    panel.ask.setText("open notepad")
+    panel.submit()
+    panel.log.selectAll()
+    clock.t += 3
+    panel.update_elapsed()
+    assert panel.log.textCursor().hasSelection() and lines(panel)[-1] == "›  Thinking"
+    panel.log.moveCursor(panel.log.textCursor().MoveOperation.End)
+    panel.update_elapsed()
+    assert lines(panel)[-1] == "›  Thinking   ·   3 s"
