@@ -120,19 +120,22 @@ def test_an_update_shows_in_the_activity_and_history_and_the_pill_only_says_it_a
 
 def test_a_paused_task_takes_a_typed_update_and_resumes_in_one_press(panel):
     """A typed update in Drive means the panel, so the mouse: the task pauses first. Its button then reads Send and
-    resume and posts the update before Resume, so the resumed turn follows it. Running, Send only sends."""
+    resume and resumes the task once it took the update, never without it. Running, Send only sends."""
     task = run_task(panel)
     engine = task.engine
     panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
     assert panel.run.text() == "Send and resume" and panel.resume.isVisibleTo(panel)
     panel.ask.setText("use the guest account")
     QTest.keyClick(panel.ask, Qt.Key_Return)
-    assert task.posted == [(engine.steer, ("use the guest account",)), (engine.resume, ())]
-    assert panel.ask.text() == ""
+    assert task.posted == [(engine.steer, ("use the guest account",))] and panel.ask.text() == ""
+    panel.event_received("steer", {"text": "use the guest account", "paused": True})  # the task took it
+    assert task.posted[1:] == [(engine.resume, ())]
+    assert "it applies when you resume" not in panel.log.toPlainText()
     panel.event_received("computer.label.updated", {"label": "Resuming", "paused": False})
     assert panel.run.text() == "Send" and not panel.resume.isVisibleTo(panel)
     panel.ask.setText("and log out after")
     panel.run.click()
+    panel.event_received("steer", {"text": "and log out after", "paused": False})
     assert task.posted[2:] == [(engine.steer, ("and log out after",))]
     # An empty ask box resumes nothing, and Resume alone still resumes.
     panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
@@ -143,6 +146,17 @@ def test_a_paused_task_takes_a_typed_update_and_resumes_in_one_press(panel):
     task.result = "Stopped"
     task.finished.emit()
     assert panel.run.text() == "Run"
+
+
+def test_a_refused_or_spoken_update_leaves_a_paused_task_paused(panel):
+    task = run_task(panel)
+    panel.event_received("computer.label.updated", {"label": "Paused", "paused": True})
+    panel.ask.setText("use the guest account")
+    panel.run.click()
+    panel.event_received("steer", {"text": "use the guest account", "error": "This task already has 10 updates."})
+    assert panel.ask.text() == "use the guest account"  # refused: its words wait, and so does the task
+    panel.event_received("steer", {"text": "a spoken update", "paused": True})  # speaking never resumes
+    assert task.posted == [(task.engine.steer, ("use the guest account",))]
 
 
 def test_an_update_the_task_did_not_take_says_why_and_keeps_its_words(panel):

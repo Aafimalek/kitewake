@@ -273,6 +273,7 @@ class Panel(QWidget):
         self.resume.hide()
         self.paused = False  # the user took over the running task and it waits for Resume
         self.steering = False  # the running task takes updates (busy)
+        self.resume_with = None  # Send and resume: the update whose arrival resumes the paused task (show_steer)
         self.stop = button("■   Stop", self.cancel, "run")
         activity.addWidget(self.stop)
         self.stop.hide()
@@ -728,6 +729,7 @@ class Panel(QWidget):
             w.setEnabled(not value or steer)
         self.settings.setEnabled(not value)
         self.paused = False  # a task starts running and ends unpaused
+        self.resume_with = None
         self.resume.hide()
         self.label_ask(steer)
         self.mic.setEnabled(not value or steer or bool(self.job and self.job.speech))
@@ -836,19 +838,24 @@ class Panel(QWidget):
     def show_steer(self, job, data):
         """The task's answer to an update. The activity, and so History, keeps it; the pill only says it arrived,
         never its words, which are on screen. Not taken: why, and its words wait in the ask box."""
+        resumes, self.resume_with = self.resume_with == data["text"], None
         if "error" in data:
             self.append(data["error"])
             if not self.ask.text():
                 self.ask.setText(data["text"])
             return
-        self.append("Your update: " + data["text"] + ("  ·  it applies when you resume" if data["paused"] else ""))
+        waits = data["paused"] and not resumes
+        self.append("Your update: " + data["text"] + ("  ·  it applies when you resume" if waits else ""))
         self.companion.set_state(self.companion.state, "Got your update")
+        if resumes:
+            self.resume_task()
 
     def submit(self, live=False, routine=False, *, point=None):
         if self.job:
             if self.steer(self.ask.text()):
+                # Paused: Send and resume. The task resumes once it took the update, so never without it.
+                self.resume_with = self.ask.text().strip() if self.paused else None
                 self.ask.clear()
-                self.resume_task()  # paused: Send and resume; the update applies on the resumed turn (posted first)
             return
         if self.wizard:
             return
@@ -872,7 +879,9 @@ class Panel(QWidget):
             point=point,
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
-            talk="" if demo or live or routine else self.talk_shortcut,  # only a task that takes updates (steerable)
+            # Only a task that takes updates (steerable), and only when a spoken one is sent without the panel: to
+            # review it, push to talk brings the panel forward, so there the shortcut takes over and pauses as before.
+            talk=self.talk_shortcut if self.prefs["autorun"] and not (demo or live or routine) else "",
             confirmations=self.prefs["confirmations"],
             task_access=self.prefs["task_access"],
         )

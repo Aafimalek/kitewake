@@ -178,11 +178,12 @@ def test_a_target_named_like_a_flag_stays_a_target(launched):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    ("registered", "live", "talk"),
+    ("registered", "live", "autorun", "talk"),
     [
-        (True, False, ("--talk", "2,32")),  # Ctrl + Space: RegisterHotKey's MOD_CONTROL and VK_SPACE
-        (False, False, ()),  # another app holds the shortcut: it never records, so it is a key like any other
-        (True, True, ()),  # Live voice takes no updates: the shortcut does nothing while it runs
+        (True, False, True, ("--talk", "2,32")),  # Ctrl + Space: RegisterHotKey's MOD_CONTROL and VK_SPACE
+        (False, False, True, ()),  # another app holds the shortcut: it never records, so it is a key like any other
+        (True, True, True, ()),  # Live voice takes no updates: the shortcut does nothing while it runs
+        (True, False, False, ()),  # the update waits for review in the panel, which must not open over a running Drive
     ],
 )
 def test_the_talk_shortcut_reaches_the_worker_only_when_it_speaks_an_update(
@@ -191,6 +192,7 @@ def test_the_talk_shortcut_reaches_the_worker_only_when_it_speaks_an_update(
     launched,  # noqa: F811
     registered,
     live,
+    autorun,
     talk,
 ):
     import asyncio
@@ -198,7 +200,8 @@ def test_the_talk_shortcut_reaches_the_worker_only_when_it_speaks_an_update(
     from engine import Desktop
     from main import TALK
 
-    for key, value in dict(model="anthropic:claude-sonnet-4-6", hotkey=True, binding="Ctrl + Space").items():
+    prefs = dict(model="anthropic:claude-sonnet-4-6", hotkey=True, binding="Ctrl + Space", autorun=autorun)
+    for key, value in prefs.items():
         panel.prefs[key] = value
     panel.load()
     bound = []
