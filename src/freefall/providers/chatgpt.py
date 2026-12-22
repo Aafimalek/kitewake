@@ -599,6 +599,7 @@ class CodexClient:
         self.loop = asyncio.get_running_loop()
         # The next step's thread, started ahead (prestart_thread): its thread/start parameters and the request.
         self.spares: dict[str, asyncio.Future] = {}  # threads started ahead, by their parameters
+        self.refused: set[str] = set()  # models Codex would not run for this account (brain/done_check.py)
 
     async def start(self) -> None:
         self._reader = asyncio.create_task(self._read_loop())
@@ -899,22 +900,30 @@ class ChatGPTProvider:
             if not client.account or client.account.get("type") != "chatgpt":
                 return {}
             models = {}
-            params: dict[str, Any] = {"includeHidden": False}
-            for _ in range(50):
-                page = await client.request("model/list", params, timeout=10)
-                for row in page["data"]:
-                    if row.get("hidden") or "image" not in row.get("inputModalities", []):
-                        continue
-                    model = row.get("model")
-                    if isinstance(model, str) and model and model != "default":
-                        name = row.get("displayName")
-                        models[model] = name if isinstance(name, str) and name else model
-                if not page.get("nextCursor"):
-                    return models
-                params["cursor"] = page["nextCursor"]
-            raise ProviderError("Codex returned too many model pages")
+            for model, row in (await self._model_rows(client)).items():
+                name = row.get("displayName")
+                models[model] = name if isinstance(name, str) and name else model
+            return models
         finally:
             await client.close()
+
+    @staticmethod
+    async def _model_rows(client: CodexClient) -> dict[str, dict]:
+        """Codex's model/list rows for visible models that accept screenshots."""
+        rows = {}
+        params: dict[str, Any] = {"includeHidden": False}
+        for _ in range(50):
+            page = await client.request("model/list", params, timeout=10)
+            for row in page["data"]:
+                if row.get("hidden") or "image" not in row.get("inputModalities", []):
+                    continue
+                model = row.get("model")
+                if isinstance(model, str) and model and model != "default":
+                    rows[model] = row
+            if not page.get("nextCursor"):
+                return rows
+            params["cursor"] = page["nextCursor"]
+        raise ProviderError("Codex returned too many model pages")
 
     async def warm(self) -> None:
         """Start the shared app-server now (no thread, no turn, nothing sent
@@ -928,9 +937,19 @@ class ChatGPTProvider:
         other.model, other.name, other.timing = model, f"chatgpt:{model}", StreamTiming()
         return other
 
-    async def prepare(self, instructions: str) -> None:
-        """Start the thread for a coming stream() with these instructions (prestart_thread)."""
-        prestart_thread(await self._client(), self._thread_params(TOOL_PREAMBLE + instructions))
+    async def prepare(self, instructions: str) -> bool:
+        """Start the thread for a coming stream() with these instructions
+        (prestart_thread). False when Codex does not list this model for the
+        account, or refused it before. No model is called."""
+        client = await self._client()
+        if self.model in client.refused or self.model not in await self._model_rows(client):
+            return False
+        prestart_thread(client, self._thread_params(TOOL_PREAMBLE + instructions))
+        return True
+
+    async def refuse(self) -> None:
+        """Codex would not run this model: never ask this app-server for it again."""
+        (await self._client()).refused.add(self.model)
 
     def _thread_params(self, instructions: str) -> dict:
         p: dict[str, Any] = {

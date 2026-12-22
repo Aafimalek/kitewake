@@ -148,8 +148,9 @@ _TURN_END_LINE = (
     "- End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog)."
 )
 _DONE_IN_REPLY_LINE = (
-    '- When the lines of this reply finish the whole task, end the same reply with done "summary" (it may be a '
-    "7th line). The screen is checked after your lines ran, and you get another turn if the result is not there."
+    '- When this reply holds the last steps the task asked for, end the same reply with done "summary" (it may be a '
+    "7th line). The screen is checked after your lines ran. Never write done in a reply that answers a dialog, "
+    "question or offer the task did not mention."
 )
 OPEN_COMMAND_LINE = (
     _OPEN_LINK_LINE + 'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'

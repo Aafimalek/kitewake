@@ -1,7 +1,8 @@
-"""A done written in the reply that also acted counts only when a check sees the result on screen.
+"""A done written in the reply that also acted is a claim: the next planner turn starts on the result as before,
+and a faster check looks at the same screen meanwhile. Whichever answers first decides.
 
 The planner writes such a done before any of its lines ran, and the offline decider answers 0.5 to every
-step_done, so without the check a save that failed or a dialog that opened after the last click was reported
+step_done, so without this a save that failed or a dialog that opened after the last click was reported
 as done (whole-task bench: 4 of 4). No network, no model, no OS input: the test plays the client.
 """
 
@@ -21,110 +22,164 @@ from freefall.brain.done_check import DoneCheck, for_planner
 from freefall.brain.prompt import system_prompt
 from freefall.config import Config
 from freefall.providers import chatgpt
+from freefall.providers.base import ProviderError
 from freefall.providers.fake import FakeProvider
 
 ACT_AND_DONE = 'click 4 6\ndone "saved"\n'
 ASKS = "end the same reply with done"
+SLOW = 5.0  # a second planner reply that never beats the check
 
 
 class Check:
     """Answers in order; an exception is raised. `during` runs while the model looks."""
 
     def __init__(self, *answers, during=None):
-        self.answers, self.during, self.asked = list(answers), during, []
+        self.answers, self.during, self.asked, self.cancelled = list(answers), during, [], False
+        self.brain = None
+        self.available = True
 
-    def prepare(self):
-        pass
+    async def ready(self):
+        return self.available
 
     async def shown(self, context, frame):
         self.asked.append((context, frame.seq))
-        if self.during is not None:
-            await self.during(len(self.asked))
+        try:
+            if self.during is not None:
+                await self.during(len(self.asked))
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
 
-def run_task(monkeypatch, script, check):
+class Planner(FakeProvider):
+    """Its second reply, the turn that runs beside the check, comes after `second_s`."""
+
+    def __init__(self, script, second_s):
+        super().__init__(script=script)
+        self.second_s = second_s
+
+    async def stream(self, *args, **kwargs):
+        self.first_token_s = self.second_s if len(self.calls) == 1 else 0.0
+        async for chunk in super().stream(*args, **kwargs):
+            yield chunk
+
+
+def run_task(monkeypatch, script, check, second_s, **config):
     """Run one Background task to its end; each click changes the screen."""
-    planner = planner_for(monkeypatch, FakeProvider(script=script))
+    planner = planner_for(monkeypatch, Planner(script, second_s))
     monkeypatch.setattr(done_check, "for_planner", lambda *_: check)
-    seen = SimpleNamespace(planner=planner, state=None)
+    seen = SimpleNamespace(planner=planner, lines=[], result=None)
+    original = loop.Brain._run
+
+    async def _run(self, task):
+        check.brain = self
+        vars(self.cfg).update(config)
+        seen.result = await original(self, task)
+        return seen.result
+
+    monkeypatch.setattr(loop.Brain, "_run", _run)
 
     async def run():
         async with app_client() as (ws, _):
             seq = 18
             await send(ws, "input.text.append", text="save the form")
-            async with asyncio.timeout(10):
-                while seen.state is None:
+            async with asyncio.timeout(4):  # less than a SLOW reply: only the check can end such a task
+                while True:
                     event = json.loads(await ws.recv())
                     kind, data = event["type"], event["data"]
                     if kind == "computer.commands":
                         cmd = data["cmds"][0]
+                        seen.lines.append(cmd["line"])
                         await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
                         if not cmd["line"].startswith("done"):  # the click changes the screen
                             await asyncio.sleep(0.03)
                             await ws.send(frame(seq, ("gray", "navy", "olive", "teal")[seq % 4]))
                             seq += 1
                     if kind == "task.updated" and data["state"] in ("done", "stopped"):
-                        seen.state = data["state"]
+                        return
 
     asyncio.run(run())
     return seen
-
-
-def running_brain(monkeypatch):
-    """The brain, once it asks its check."""
-    brains, original = [], loop.Brain._result_shown
-
-    async def shown(self):
-        brains.append(self)
-        return await original(self)
-
-    monkeypatch.setattr(loop.Brain, "_result_shown", shown)
-    return brains
 
 
 def context(planner, call):
     return planner.calls[call]["messages"][-1].content
 
 
-def test_a_confirmed_done_ends_the_task_without_another_planner_turn(monkeypatch):
+def test_a_confirmed_claim_ends_the_task_and_the_planners_turn_never_acts(monkeypatch):
     check = Check(True)
-    seen = run_task(monkeypatch, [ACT_AND_DONE], check)
-    assert seen.state == "done" and len(seen.planner.calls) == 1
+    seen = run_task(monkeypatch, [ACT_AND_DONE, "click 9 9\n"], check, SLOW)
+    assert (seen.result.status, seen.result.summary, seen.result.turns) == ("done", "saved", 1)
+    assert seen.lines == ["click 4 6", 'done "saved"']
     [(asked, seq)] = check.asked
     assert seq == 18  # the screen after the click, not the one it was planned on
     assert asked.startswith("Task: save the form") and "click 4 6 (ok)" in asked
 
 
-def test_a_result_the_check_does_not_see_gets_a_planner_turn(monkeypatch):
-    seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "saved"\n'], check := Check(False))
-    assert seen.state == "done" and len(seen.planner.calls) == 2
-    assert "did not see the finished task" in context(seen.planner, 1)
-    assert len(check.asked) == 1  # done alone: the planner wrote it looking at the result
+def test_a_claim_the_check_does_not_see_waits_for_the_planner(monkeypatch):
+    seen = run_task(monkeypatch, [ACT_AND_DONE, "click 9 9\n", 'done "saved"\n'], Check(False), 0.3)
+    assert seen.lines == ["click 4 6", 'done "saved"', "click 9 9", 'done "saved"']
+    told = context(seen.planner, 1)
+    assert "ended with done before any of its lines had run" in told
+    assert "missing" not in told  # told to do what was missing, a planner pressed a "Restart now" it used to ask about
 
 
-def test_a_check_that_fails_gives_the_planner_its_turn_and_is_not_asked_again(monkeypatch):
-    script = [ACT_AND_DONE, 'click 8 9\ndone "saved"\n']
-    seen = run_task(monkeypatch, script, check := Check(RuntimeError("model is not supported")))
-    assert len(check.asked) == 1 and len(seen.planner.calls) == 2
+def test_the_planner_decides_when_it_replies_before_the_check(monkeypatch):
+    """A slow check never makes the task slower than the planner's own look at the result."""
+    check = Check(True, during=lambda look: asyncio.sleep(60))
+    seen = run_task(monkeypatch, [ACT_AND_DONE, "click 9 9\n", 'done "saved"\n'], check, 0.2)
+    assert seen.lines[2:] == ["click 9 9", 'done "saved"'] and check.cancelled
+
+
+def test_after_a_failed_check_a_claimed_done_still_gets_a_planner_look(monkeypatch):
+    """The turn beside the check was already asked for done in its reply when the check failed."""
+    script = [ACT_AND_DONE, 'click 8 9\ndone "saved"\n', 'done "looked"\n']
+    seen = run_task(monkeypatch, script, check := Check(RuntimeError("no answer")), 0.2)
+    assert len(check.asked) == 1  # not asked again in this run
+    assert seen.result.summary == "looked" and len(seen.planner.calls) == 3
     prompts = [call["messages"][0].content for call in seen.planner.calls]
-    assert ASKS in prompts[0] and ASKS not in prompts[1]  # nothing checks such a done any more
+    assert ASKS in prompts[1] and ASKS not in prompts[2]
+
+
+def test_without_the_model_the_run_is_as_without_a_check(monkeypatch):
+    check = Check()
+    check.available = False
+    seen = run_task(monkeypatch, ["click 4 6\n", 'done "saved"\n'], check, 0.0)
+    assert check.asked == [] and seen.lines == ["click 4 6", 'done "saved"']
+    assert not any(ASKS in call["messages"][0].content for call in seen.planner.calls)
+
+
+@pytest.mark.parametrize("planner_ms", [0, 5, 10, 15, 20, 30, 45, 60])
+def test_a_yes_and_a_first_planner_line_that_meet_never_both_act(monkeypatch, planner_ms):
+    check = Check(True, during=lambda look: asyncio.sleep(0.02))
+    script = [ACT_AND_DONE, "click 9 9\n", 'done "planner"\n']
+    seen = run_task(monkeypatch, script, check, planner_ms / 1000)
+    outcome = (seen.result.summary, "click 9 9" in seen.lines)
+    assert outcome in (("saved", False), ("planner", True))
+
+
+@pytest.mark.parametrize("winner, loser", [("planner", "check"), ("check", "planner")])
+def test_the_first_answer_is_the_only_one(winner, loser):
+    async def go():
+        first = loop.FirstAnswer()
+        return first.take(winner), first.take(loser), first.take(winner), first.taken.is_set()
+
+    assert asyncio.run(go()) == (True, False, True, True)
 
 
 def test_a_screen_that_changes_during_the_check_is_looked_at_again(monkeypatch):
-    brains = running_brain(monkeypatch)
-
     async def late_dialog(look):
         if look == 1:
-            await brains[0].executor.s.receive(frame(30, "red"))
+            await check.brain.executor.s.receive(frame(30, "red"))
 
     check = Check(True, False, during=late_dialog)
-    out = run_task(monkeypatch, [ACT_AND_DONE, 'done "saved"\n'], check)
+    seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "saved"\n'], check, 0.4)
     assert [seq for _, seq in check.asked] == [18, 30]
-    assert len(out.planner.calls) == 2  # the yes was on the screen before the dialog
+    assert len(seen.lines) == 3  # the yes was on the screen before the dialog: the planner decided
 
 
 def test_a_frame_the_ring_dropped_counts_as_a_change():
@@ -135,35 +190,103 @@ def test_a_frame_the_ring_dropped_counts_as_a_change():
     assert not loop.Brain._changed_since(brain, SimpleNamespace(seq=10))
 
 
-def test_an_update_during_the_check_drops_its_verdict(monkeypatch):
-    brains = running_brain(monkeypatch)
+def test_an_update_during_the_check_voids_the_claim(monkeypatch):
+    later = []
+
+    async def newer_frame():  # the turn with the update waits for one
+        await asyncio.sleep(0.1)
+        await check.brain.executor.s.receive(frame(30, "red"))
 
     async def steer(look):
-        assert brains[0].steer("and close it")
+        later.append(asyncio.create_task(newer_frame()))  # the update cancels this check
+        assert check.brain.steer("and close it")
+        await asyncio.sleep(0.01)
 
-    planner = planner_for(monkeypatch, FakeProvider(script=[ACT_AND_DONE, 'done "saved"\n']))
     check = Check(True, during=steer)
+    seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "saved"\n', 'done "saved and closed"\n'], check, 0.5)
+    assert seen.result.summary == "saved and closed"
+    assert "and close it" in context(seen.planner, 2)
+
+
+def test_a_takeover_during_the_check_voids_the_claim(monkeypatch):
+    async def take_over(look):
+        check.brain.interrupt("user input")
+
+    check = Check(True, during=take_over)
+    seen = run_task(monkeypatch, [ACT_AND_DONE, 'done "saved"\n', 'done "checked"\n'], check, 0.5)
+    assert seen.result.summary == "checked"  # planned again on the user's screen
+
+
+def test_a_pause_during_the_check_cancels_both_looks_until_resume(monkeypatch):
+    """The client's NACK pauses the run: the check and the planner's request end, and no model is asked while paused."""
+    looking = asyncio.Event()
+
+    async def look_on(look):
+        looking.set()
+        await asyncio.sleep(60)
+
+    check = Check(True, during=look_on)
+    planner = planner_for(monkeypatch, Planner([ACT_AND_DONE, "click 9 9\n", 'done "ok"\n'], SLOW))
+    closed = []
+    stream = Planner.stream
+
+    async def tracked(self, *args, **kwargs):
+        try:
+            async for chunk in stream(self, *args, **kwargs):
+                yield chunk
+        except (asyncio.CancelledError, GeneratorExit):
+            closed.append(len(self.calls))
+            raise
+
+    monkeypatch.setattr(Planner, "stream", tracked)
     monkeypatch.setattr(done_check, "for_planner", lambda *_: check)
+    monkeypatch.setattr("freefall.server.session.RESUME_GRACE_S", 0.0)
 
     async def run():
-        async with app_client() as (ws, _):
+        async with app_client() as (ws, s):
+            s.capabilities.add("pause")
             await send(ws, "input.text.append", text="save the form")
-            click = (await until(ws, "computer.commands"))["cmds"][0]
-            await send(ws, "computer.command.results", results=[dict(cmd_id=click["cmd_id"], at=1, ok=True)])
-            await asyncio.sleep(0.03)
-            await ws.send(frame(18, "gray"))
-            done = (await until(ws, "computer.commands"))["cmds"][0]
-            await send(ws, "computer.command.results", results=[dict(cmd_id=done["cmd_id"], at=1, ok=True)])
-            while not brains or not brains[0].updates:
-                await asyncio.sleep(0.01)
+            for color in ("gray", None):
+                cmd = (await until(ws, "computer.commands"))["cmds"][0]
+                await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
+                if color:
+                    await asyncio.sleep(0.03)
+                    await ws.send(frame(17 + 1, color))
+            await asyncio.wait_for(looking.wait(), 3)
+            await asyncio.sleep(0.05)
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+            await until(ws, "computer.label.updated", label="Paused")
+            await asyncio.sleep(0.2)
+            assert check.cancelled and closed == [2]  # the check, and the planner's second request
+            asked, calls = len(check.asked), len(planner.calls)
+            await asyncio.sleep(0.3)
+            assert (len(check.asked), len(planner.calls)) == (asked, calls) == (1, 2)
+            assert await s.resume()
             await asyncio.sleep(0.05)
             await ws.send(frame(19, "navy"))
-            done = (await until(ws, "computer.commands"))["cmds"][0]
-            await send(ws, "computer.command.results", results=[dict(cmd_id=done["cmd_id"], at=1, ok=True)])
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            assert cmd["line"] == 'done "ok"'  # not the claim, nor a line of the cancelled turn
+            await send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], at=1, ok=True)])
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
-    assert len(planner.calls) == 2 and "and close it" in context(planner, 1)
+
+
+def test_a_stop_during_the_check_ends_both_looks(monkeypatch):
+    async def stop(look):
+        stopping.append(asyncio.create_task(check.brain.executor.s.stop()))
+        await asyncio.sleep(60)
+
+    stopping = []
+    check = Check(True, during=stop)
+    seen = run_task(monkeypatch, [ACT_AND_DONE, "click 9 9\n"], check, SLOW)
+    assert check.cancelled and seen.result is None  # stopped, never done
+    assert "click 9 9" not in seen.lines
+
+
+def test_on_the_last_turn_an_unconfirmed_claim_is_unverified(monkeypatch):
+    seen = run_task(monkeypatch, [ACT_AND_DONE], Check(False), SLOW, max_turns=1)
+    assert seen.result.status == "unverified" and len(seen.planner.calls) == 1
 
 
 # ------------------------------------------------------------ who may be asked, and what a yes is
@@ -175,6 +298,12 @@ def test_only_a_chatgpt_planner_with_the_offline_decider_gets_a_check():
     assert for_planner(planner, "openai:gpt-6-luna", cfg) is None  # that decider judges the screen itself
     assert for_planner(chatgpt.ChatGPTProvider(cfg.codex_check_model), "local", cfg) is None
     assert for_planner(planner, "local", Config(codex_check_model="")) is None
+
+
+def test_the_fast_speeds_plan_with_the_checks_model_and_get_no_check():
+    fast = SimpleNamespace(codex_check_model="gpt-6-luna", codex_speed="fast")
+    assert for_planner(chatgpt.ChatGPTProvider(""), "local", fast) is None
+    assert for_planner(chatgpt.ChatGPTProvider("gpt-6.3-astra"), "local", fast) is not None  # the user's own pick
 
 
 @pytest.mark.parametrize("platform", ["macos", "windows", "linux"])
@@ -200,32 +329,75 @@ def test_only_the_exact_yes_confirms(reply, yes):
             yield reply
 
     async def go():
-        check = DoneCheck(None, "gpt-6-luna")
-        check._ready = asyncio.ensure_future(asyncio.sleep(0, Model()))
+        check = DoneCheck(Model(), "gpt-6-luna")
         return await check.shown("Task: save", FRAME)
 
     assert asyncio.run(go()) is yes
 
 
-def test_the_check_keeps_its_own_spare_thread_beside_the_planners():
-    """One spare per app-server would be dropped by every check, and the next step would wait for Codex again."""
+def codex(listed, steps):
+    """Run `steps(planner, client, transport)` against an in-memory Codex that lists these models."""
 
     async def go():
         t = MemoryTransport()
+        send_message = t.send
+
+        async def answer(msg):
+            await send_message(msg)
+            if msg.get("method") == "model/list":
+                rows = [dict(model=m, inputModalities=["text", "image"]) for m in listed]
+                await t.from_codex.put({"id": msg["id"], "result": {"data": rows}})
+
+        t.send = answer
         peer = asyncio.create_task(numbered_codex(t, (), (), ()))
         planner = chatgpt.ChatGPTProvider("", argv=["codex", "app-server"], transport_factory=lambda argv, cwd: t)
         try:
-            await planner.prepare("PLAN")
-            await planner.with_model("gpt-6-luna").prepare("CHECK")
-            client = await planner._client()
-            return [await task for task in client.spares.values()], [
-                m["params"] for m in t.sent if m.get("method") == "thread/start"
-            ]
+            return await steps(planner, await planner._client(), t)
         finally:
             peer.cancel()
             await chatgpt.close_all()
 
-    spares, (plan, check) = asyncio.run(go())
-    assert len(spares) == 2 and "model" not in plan and check["model"] == "gpt-6-luna"
+    return asyncio.run(go())
+
+
+def thread_starts(t):
+    return [m["params"] for m in t.sent if m.get("method") == "thread/start"]
+
+
+def test_the_check_keeps_its_own_spare_thread_beside_the_planners():
+    """One spare per app-server would be dropped by every check, and the next step would wait for Codex again."""
+
+    async def steps(planner, client, t):
+        chatgpt.prestart_thread(client, planner._thread_params(chatgpt.TOOL_PREAMBLE + "PLAN"))
+        assert await DoneCheck(planner, "gpt-6-luna").ready()
+        for task in client.spares.values():
+            await task
+        assert len(client.spares) == 2
+        return thread_starts(t)
+
+    plan, check = codex(["gpt-6-luna"], steps)
+    assert "model" not in plan and check["model"] == "gpt-6-luna"
     locked = {k: v for k, v in plan.items() if k != "baseInstructions"}
     assert locked == {k: v for k, v in check.items() if k not in ("baseInstructions", "model")}  # the same lockdown
+
+
+def test_a_model_the_account_does_not_list_or_codex_refused_is_never_asked():
+    async def unlisted(planner, client, t):
+        return await DoneCheck(planner, "gpt-6-luna").ready(), thread_starts(t)
+
+    assert codex(["gpt-6.3-astra"], unlisted) == (False, [])
+
+    async def refused(planner, client, t):
+        check = DoneCheck(planner, "gpt-6-luna")
+        assert await check.ready()
+
+        async def refuse(*args, **kwargs):
+            raise ProviderError("Codex turn failed: The 'gpt-6-luna' model is not supported with a ChatGPT account.")
+            yield
+
+        check.provider.stream = refuse
+        with pytest.raises(ProviderError):
+            await check.shown("Task: save", FRAME)
+        return await DoneCheck(planner, "gpt-6-luna").ready()  # the next task
+
+    assert codex(["gpt-6-luna"], refused) is False
