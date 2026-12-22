@@ -200,6 +200,11 @@ class Models(Tab):
             text = f"No change: you picked {name}, and Kitewake keeps it. For the fast model, choose Codex default."
         elif picked:
             text = f"Keeps {name}, which you picked, and answers sooner. Uses more of your ChatGPT plan."
+        elif self.catalog == {}:
+            text = (
+                "Kitewake could not read the model list from Codex. Your next task checks it again, "
+                "and runs at Balanced speed without the fast model."
+            )
         elif self.catalog is not None and FAST_MODEL not in self.catalog:
             text = f"Codex does not list the fast model ({FAST_MODEL}) for your account, so tasks stay on Balanced."
         elif speed == "Fast":

@@ -109,7 +109,7 @@ SPARE_WAIT_S = 2.0
 SPEEDS = ("balanced", "fast", "fastest")  # Config.codex_speed
 FAST_MODEL = "gpt-6-luna"  # what "fast" and "fastest" ask for when the user picked no model
 PRIORITY = "priority"  # the service tier "fastest" asks for
-TIER_REFUSED = re.compile(r"service[ _-]?tier|priority (?:tier|processing)|fast mode", re.I)
+TIER_REFUSED = re.compile(r"service[ _-]?tier|priority (?:tier|processing)|unknown variant\W+priority|fast mode", re.I)
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
 
 
@@ -623,7 +623,8 @@ class CodexClient:
     async def _refuse(self, msg: dict) -> None:
         await self.reply(msg, error={"code": -32601, "message": "not supported by Freefall"})
 
-    async def request(self, method: str, params: dict, timeout: float = 60) -> Any:
+    async def request(self, method: str, params: dict, timeout: float = 60, *, speed_model: str = "") -> Any:
+        """speed_model: the model the speed setting chose for this request, named in the error if Codex refuses it."""
         if self.closed:
             raise ProviderError("the Codex CLI is not running")
         self._next += 1
@@ -643,7 +644,9 @@ class CodexClient:
                 fut.cancel()
         if "error" in msg:
             err = msg["error"] if isinstance(msg["error"], dict) else {}
-            raise ProviderError(codex_error(f"Codex {method} failed", err, None))
+            raise ProviderError(
+                codex_error(f"Codex {method} failed", err, speed_model or None, by_speed=bool(speed_model))
+            )
         return msg.get("result")
 
     async def reply(self, request: dict, result: Any = None, error: dict | None = None) -> None:
@@ -914,6 +917,7 @@ class ChatGPTProvider:
         self.on_notice: Callable[[str], None] | None = None  # told, once each, how a task differs from its speed
         self._noticed: set[str] = set()
         self._rows: dict[str, dict] | None = None  # Codex's models, read once per task by a faster speed
+        self._list_failed = False
         self._argv = argv
         self._launch_lock = asyncio.Lock()
         self._factory = transport_factory
@@ -988,11 +992,14 @@ class ChatGPTProvider:
             try:
                 self._rows = await self._model_rows(client)
             except (ProviderError, KeyError, TypeError, AttributeError):
-                self._rows = {}  # no list: as if nothing were listed
+                self._rows, self._list_failed = {}, True
         model = self.model
         if not model:
             if FAST_MODEL not in self._rows:
-                self._notice(f"Codex does not list {FAST_MODEL} for your account, so this task runs at Balanced speed.")
+                why = f"Codex does not list {FAST_MODEL} for your account"
+                if self._list_failed:
+                    why = "Kitewake could not read the model list from Codex"
+                self._notice(f"{why}, so this task runs at Balanced speed.")
                 return "", ""
             model = FAST_MODEL
         if self.speed == "fast":
@@ -1064,9 +1071,10 @@ class ChatGPTProvider:
     ) -> AsyncIterator[str]:
         """One turn on one thread."""
         by_speed = bool(model) and not self.model
+        speed_model = model if by_speed else ""
         thread_params = self._thread_params(instructions, model, tier)
         spare = await take_thread(client, thread_params)
-        thread_id = spare or await self._start_thread(client, thread_params)
+        thread_id = spare or await self._start_thread(client, thread_params, speed_model)
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = ended = False
@@ -1076,15 +1084,17 @@ class ChatGPTProvider:
             if self.effort:
                 turn_params["effort"] = self.effort
             try:
-                turn = await client.request("turn/start", turn_params)
+                turn = await client.request("turn/start", turn_params, speed_model=speed_model)
             except ProviderError as exc:
                 if not spare or client.closed or isinstance(exc.__cause__, TimeoutError):
                     raise  # an unanswered turn/start may still run: never start a second turn
                 # Codex refused the thread started ahead ("thread not found"): one fresh thread.
                 client.unsubscribe(thread_id)
-                thread_id = await self._start_thread(client, thread_params)
+                thread_id = await self._start_thread(client, thread_params, speed_model)
                 queue = client.subscribe(thread_id)
-                turn = await client.request("turn/start", {**turn_params, "threadId": thread_id})
+                turn = await client.request(
+                    "turn/start", {**turn_params, "threadId": thread_id}, speed_model=speed_model
+                )
             turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
             self.timing.mark_headers()
             # A deadline per read, never around the yields below: those would
@@ -1178,8 +1188,8 @@ class ChatGPTProvider:
             self.timing.mark_done()
 
     @staticmethod
-    async def _start_thread(client: CodexClient, params: dict) -> str:
-        started = await client.request("thread/start", params)
+    async def _start_thread(client: CodexClient, params: dict, speed_model: str = "") -> str:
+        started = await client.request("thread/start", params, speed_model=speed_model)
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
             raise ProviderError("Codex thread/start returned no thread id")

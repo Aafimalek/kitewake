@@ -108,8 +108,18 @@ def test_the_speed_reaches_the_chatgpt_planner_and_its_notices_reach_the_panel(m
     assert provider.speed == "fastest"
     provider.on_notice("Codex refused the priority tier.")
     assert events == [("notice", "Codex refused the priority tier.")]
-    with pytest.raises(ValueError, match="ChatGPT speed"):
-        Request("Describe this window", model="chatgpt:default", chatgpt_speed="warp").validate()
+
+
+@pytest.mark.parametrize("model", ["chatgpt:default", "ollama:test"])
+def test_a_damaged_stored_speed_runs_the_task_at_balanced(monkeypatch, model):
+    from freefall.providers import _store
+
+    monkeypatch.setattr(_store, "store_codex", lambda: "fixture")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(side_effect=OSError("no worker")))
+    desktop = Desktop(Request("Describe this window", model=model, chatgpt_speed="warp"), lambda *_: None)
+    with pytest.raises(OSError, match="no worker"):  # past validation, up to the worker
+        asyncio.run(desktop.run())
+    assert desktop.session.cfg.codex_speed == "balanced"
 
 
 @pytest.mark.parametrize(

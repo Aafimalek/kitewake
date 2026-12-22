@@ -901,12 +901,19 @@ def test_a_changed_speed_never_runs_on_the_thread_started_ahead_for_the_old_one(
 
 
 @pytest.mark.parametrize("speed", ["fast", "fastest"])
-@pytest.mark.parametrize("rows", [[model_row("large")], [], None])
+@pytest.mark.parametrize("rows", [[model_row("large")], []])
 def test_an_account_without_the_fast_model_stays_balanced_and_is_told_once(speed, rows):
     out, notices, t = run_speed([speed], steps=2, rows=rows)
     assert out == [CLICK, CLICK]
     assert set(t.asked) == {(None, None)}
     assert len(notices) == 1 and "does not list gpt-6-luna" in notices[0] and "Balanced" in notices[0]
+
+
+@pytest.mark.parametrize("speed", ["fast", "fastest"])
+def test_a_model_list_that_cannot_be_read_is_not_called_a_missing_model(speed):
+    out, notices, t = run_speed([speed], steps=2, rows=None)
+    assert out == [CLICK, CLICK] and set(t.asked) == {(None, None)}
+    assert notices == ["Kitewake could not read the model list from Codex, so this task runs at Balanced speed."]
 
 
 def test_a_model_without_the_priority_tier_runs_without_it():
@@ -953,6 +960,13 @@ def test_a_tier_refused_before_any_line_went_out_plans_the_step_once_more_withou
     assert [t.threads[i].get("serviceTier") for i in turns] == ["priority", None]
 
 
+def test_a_codex_that_does_not_know_the_priority_tier_still_runs_the_task():
+    error = "Invalid request: unknown variant `priority`, expected `fast` or `flex`"
+    out, notices, t = run_speed(["fastest"], refuse="thread/start", error=error)
+    assert out == [CLICK] and t.asked[1] == ("gpt-6-luna", None)
+    assert len(notices) == 1 and error in notices[0]
+
+
 def test_codex_leaving_the_tier_out_is_shown_and_the_step_runs_once():
     out, notices, t = run_speed(["fastest"], refuse="warning")
     assert out == [CLICK] and len(sent_params(t.sent, "turn/start")) == 1
@@ -964,9 +978,10 @@ def test_another_failure_at_the_priority_tier_is_not_retried():
         run_speed(["fastest"], refuse="turn", error="You have hit your usage limit.")
 
 
-def test_a_fast_model_the_plan_refuses_points_to_speed_not_to_a_model_the_user_never_picked():
+@pytest.mark.parametrize("where", ["thread/start", "turn/start", "turn"])
+def test_a_fast_model_the_plan_refuses_points_to_speed_not_to_a_model_the_user_never_picked(where):
     with pytest.raises(ProviderError, match="Set Speed to Balanced") as caught:
-        run_speed(["fastest"], refuse="turn", error=PLAN_MODEL_ERROR)
+        run_speed(["fastest"], refuse=where, error=PLAN_MODEL_ERROR)
     assert 'Set the model to "default"' not in str(caught.value)
 
 
