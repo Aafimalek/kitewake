@@ -264,6 +264,16 @@ Your own drawings (orange outlines, arrows, numbered badges, labels and cards wi
 """
 
 
+# Only when a done written with actions gets a look at the screen after them
+# (brain/done_check.py). In the turn's text, so the system prompt, and the
+# Codex thread set up ahead with it, stay the same with and without it.
+DONE_IN_REPLY = (
+    "If this reply holds the last steps the task asked for, end the same reply with done, without a summary: the "
+    "screen is checked after your lines ran. Never in a reply that answers a dialog, question or offer the task did "
+    "not mention."
+)
+
+
 def _language_hint(language: str) -> str:
     if not language:
         return ""
@@ -370,6 +380,7 @@ def build_context(
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
     updates: list[str] | None = None,
+    done_in_reply: bool = False,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -427,5 +438,7 @@ def build_context(
             "original screen. Assume every confirmed command worked. Do NOT repeat confirmed commands: "
             'continue with the next steps of the task, and write done "summary" once all steps are emitted.'
         )
+    if done_in_reply:
+        lines.append(DONE_IN_REPLY)
     lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only.")
     return "\n".join(lines)

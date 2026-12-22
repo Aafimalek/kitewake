@@ -100,6 +100,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "dexter_url",
         "dexter_allow_cleartext",
         "codex_bin",
+        "codex_check_model",
         # Where the screen and the voice go: a cloned repo must not pick
         # another company than the one the user chose.
         "provider",
@@ -276,6 +277,10 @@ class Config:
     # installed or downloaded by Freefall, and never set by ./freefall.toml.
     codex_bin: str = ""
     codex_effort: str = "low"  # reasoning effort per planner turn; "" = the model's default
+    # The faster model on the same plan that looks at the screen when a reply
+    # both acted and said done (brain/done_check.py). "" = off: the planner
+    # looks at the result itself, with one more turn. Not from ./freefall.toml.
+    codex_check_model: str = "gpt-6-luna"
     # "balanced": the model of the provider spec. "fast": a faster model when the spec names none and Codex
     # lists it. "fastest": that, plus the priority service tier, which uses more of the ChatGPT plan.
     codex_speed: str = "balanced"

@@ -271,7 +271,9 @@ def test_codex_starts_while_i_ask_and_the_task_reuses_that_process(servers, pane
     ask(panel("chatgpt:default"))
     until(lambda: verified(servers))
     # Only the start and its checks: nothing about the screen or a task reached Codex.
-    assert set(servers[0].methods) == {"initialize", "initialized", "account/read", "mcpServerStatus/list"}
+    # The model list, which says whether a done check can run, may still be on its way.
+    checks = {"initialize", "initialized", "account/read", "mcpServerStatus/list"}
+    assert checks <= set(servers[0].methods) <= checks | {"model/list"}
     run_task()
     assert len(servers) == 1 and len(servers[0].threads) == 1
 

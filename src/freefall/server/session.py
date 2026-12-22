@@ -22,7 +22,7 @@ from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
 from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
-from ..brain import BrainConfig
+from ..brain import BrainConfig, done_check
 from ..brain.loop import REFUSED_STUCK, RunState
 from ..brain.prompt import BACKGROUND_HINT
 from ..commands import PIXELS
@@ -1029,8 +1029,10 @@ class Session:
         planner = model or get_provider(provider or cfg.provider, cfg)
         if self.on_notice and hasattr(planner, "on_notice"):
             planner.on_notice = self.on_notice
+        acts = planning and not guide and self.mode != "dry-run"
         b = SessionBrain(
             provider=planner,
+            done_check=done_check.for_planner(planner, decider or cfg.decider, cfg) if acts else None,
             decider=decision,
             ring=self.ring,
             executor=sink,

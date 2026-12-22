@@ -107,6 +107,11 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 # refused in code (brain and client), so a verb added later is refused until
 # it is listed here.
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
+# Lines that leave the app as the planner saw it: what Guide lets through, but
+# not `wait` (the screen moves on meanwhile). A done after any other line was
+# written before that line's result was on screen (brain/done_check.py). A
+# verb added later counts as one of those until it is listed.
+CHANGES_NOTHING = GUIDE_VERBS - {"wait"}
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
