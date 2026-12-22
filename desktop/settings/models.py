@@ -9,6 +9,7 @@ from settings.form import PrefCombo, Tab
 from widgets import Background, button, note
 
 from freefall import first_model
+from freefall.providers.chatgpt import FAST_MODEL
 
 
 class KeyField(QWidget):
@@ -129,6 +130,11 @@ class Models(Tab):
         self.form.addRow("Planner", self.model)
         self.chatgpt = QComboBox()
         self.form.addRow("ChatGPT model", self.chatgpt)
+        self.speed = PrefCombo(prefs, "chatgpt_speed", ["Balanced", "Fast", "Fastest"])
+        self.speed.setAccessibleName("ChatGPT speed")  # Safety has a Speed too, for the pointer
+        self.form.addRow("Speed", self.speed)
+        self.speed_note = note("")
+        self.form.addRow(self.speed_note)
         self.form.addRow("Safety decisions", PrefCombo(prefs, "decision", ["local", "openai:gpt-6-luna"]))
         self.hint = note("")
         self.form.addRow(self.hint)
@@ -137,6 +143,7 @@ class Models(Tab):
             lambda: self.model.setCurrentText(f"chatgpt:{self.chatgpt.currentData()}")
         )
         self.model.currentTextChanged.connect(self.show_models)
+        self.speed.currentTextChanged.connect(self.explain_speed)
         self.show_models(self.model.currentText())
         self.form.addRow(note("Windows Credential Manager", "brand"))
         self.vendor = QComboBox()
@@ -155,7 +162,8 @@ class Models(Tab):
 
     def show_models(self, spec):
         vendor, _, model = spec.strip().partition(":")
-        self.form.setRowVisible(self.chatgpt, vendor == "chatgpt")
+        for row in (self.chatgpt, self.speed, self.speed_note):
+            self.form.setRowVisible(row, vendor == "chatgpt")
         if vendor != "chatgpt":
             self.hint.setText("Choose a preset or edit the model ID. Local planners require a running vision model.")
             return
@@ -164,7 +172,9 @@ class Models(Tab):
                 Background(choice.chatgpt_models, self.models_loaded, self)
             self.hint.setText("Looking for models in Codex…")
         elif self.catalog:
-            self.hint.setText("These models can see screenshots. Choose Codex default to let Codex pick.")
+            self.hint.setText(
+                "These models can see screenshots. With Codex default at Balanced speed, Codex picks the model."
+            )
         else:
             self.hint.setText(
                 "Codex could not list your models. Install Codex from the Microsoft Store, sign in with ChatGPT and reopen Settings."
@@ -177,6 +187,30 @@ class Models(Tab):
             if model and self.chatgpt.findData(model) < 0:
                 self.chatgpt.addItem(f"{model} (not listed)", model)
             self.chatgpt.setCurrentIndex(self.chatgpt.findData(model))
+        self.explain_speed()
+
+    def explain_speed(self):
+        """What the chosen speed does with the chosen ChatGPT model: the note under it, also for screen readers."""
+        speed = self.speed.currentText()
+        picked = self.model.currentText().strip().partition(":")[2] not in ("", "default")
+        name = self.chatgpt.currentText() if picked else (self.catalog or {}).get(FAST_MODEL, FAST_MODEL)
+        if speed == "Balanced":
+            text = "Normal speed, with the ChatGPT model above."
+        elif picked and speed == "Fast":
+            text = f"No change: you picked {name}, and Kitewake keeps it. For the fast model, choose Codex default."
+        elif picked:
+            text = f"Keeps {name}, which you picked, and answers sooner. Uses more of your ChatGPT plan."
+        elif self.catalog is not None and FAST_MODEL not in self.catalog:
+            text = f"Codex does not list the fast model ({FAST_MODEL}) for your account, so tasks stay on Balanced."
+        elif speed == "Fast":
+            text = f"Uses {name}. Answers sooner, may need more tries on hard tasks."
+        else:
+            text = (
+                f"Uses {name} with priority. Answers sooner still, may need more tries on hard tasks "
+                "and uses more of your ChatGPT plan."
+            )
+        self.speed_note.setText(text)
+        self.speed.setAccessibleDescription(text)
 
     def models_loaded(self, models):
         self.catalog = models

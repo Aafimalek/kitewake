@@ -897,6 +897,7 @@ class Panel(QWidget):
             microphone=self.prefs["microphone"],
             routine_only=routine,
             point=point,
+            chatgpt_speed=self.prefs["chatgpt_speed"].lower(),
             speed=self.prefs["speed"].lower(),
             pointer=self.prefs["pointer"].lower(),
             # Only a task that takes updates (steerable), and only when a spoken one is sent without the panel: to

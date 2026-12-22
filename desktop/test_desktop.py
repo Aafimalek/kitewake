@@ -94,6 +94,24 @@ def test_only_planned_tasks_start_codex_and_the_first_turn_reuses_it(text, monke
     asyncio.run(check())
 
 
+def test_the_speed_reaches_the_chatgpt_planner_and_its_notices_reach_the_panel(monkeypatch):
+    from freefall.providers import _store
+
+    monkeypatch.setattr(_store, "store_codex", lambda: "fixture")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(side_effect=OSError("no worker")))
+    events = []
+    request = Request("Describe this window", model="chatgpt:default", chatgpt_speed="fastest")
+    desktop = Desktop(request, lambda *event: events.append(event))
+    with pytest.raises(OSError, match="no worker"):
+        asyncio.run(desktop.run())
+    provider = desktop.session.brain().provider
+    assert provider.speed == "fastest"
+    provider.on_notice("Codex refused the priority tier.")
+    assert events == [("notice", "Codex refused the priority tier.")]
+    with pytest.raises(ValueError, match="ChatGPT speed"):
+        Request("Describe this window", model="chatgpt:default", chatgpt_speed="warp").validate()
+
+
 @pytest.mark.parametrize(
     ("access", "model", "asks"),
     [
