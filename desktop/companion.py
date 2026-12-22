@@ -373,8 +373,9 @@ class Companion:
         self.refresh()
 
     def begin(self, state, stoppable):
-        """A task or a recording starts."""
+        """A task or a recording starts, with the last one's drawings gone: nothing of its tour or labels stays."""
         self.task, self.stoppable = True, stoppable
+        self.recall()
         self.set_state(state)
 
     def end(self, result):

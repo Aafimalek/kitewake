@@ -303,6 +303,30 @@ def test_a_task_that_fails_or_stops_takes_its_label_away_at_once(kite, follow, e
     assert_at_rest(kite, follow)
 
 
+def test_a_new_task_starts_without_the_last_ones_label(kite):
+    kite.configure(True, True, "Normal")
+    kite.begin(State.WORKING, stoppable=True)
+    run(kite)
+    kite.visit(QPoint(900, 300), "Type the quarterly totals in column C, then press Save")
+    run(kite, kite.flight.seconds + 0.5)
+    finish(kite, "Done")  # Done keeps the label while its drawings stay
+    assert kite.bubble.isVisible()
+    kite.begin(State.THINKING, stoppable=True)  # Panel.start clears the drawings, then begins
+    assert not kite.bubble.isVisible()
+    run(kite)
+    assert kite.tip == QPointF(kite.pointer[0] + REST) and not kite.bubble.isVisible() and not kite.timer.isActive()
+
+
+def test_with_follow_off_the_kite_leaves_with_the_done_pill_even_in_flight(kite):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=False)
+    run(kite)
+    kite.fly(QPoint(1900, 1050))  # 1.4 s there and 1.6 s on it: Done clears 1 s into the flight home
+    finish(kite, "Done")
+    run(kite, HOLD_AFTER)
+    assert not kite.kite.isVisible() and not kite.timer.isActive()
+
+
 def test_a_mouse_report_that_leaves_the_pointer_still_wakes_nothing(kite, monkeypatch):
     from companion import WM_INPUT
 
