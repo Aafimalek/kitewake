@@ -133,6 +133,19 @@ def region_point(region, target):
     return None
 
 
+def screen_near(point):
+    """The screen `point` is on, or the nearest one: between screens of different scale, Qt's desktop has gaps."""
+    point = point.toPoint()
+
+    def away(screen):
+        g = screen.geometry()
+        dx = max(g.left() - point.x(), 0, point.x() - g.right())
+        dy = max(g.top() - point.y(), 0, point.y() - g.bottom())
+        return dx * dx + dy * dy
+
+    return QApplication.screenAt(point) or min(QApplication.screens(), key=away, default=None)
+
+
 def injected():
     """True while the message being handled came from the worker's own input, never from the user."""
     return ctypes.windll.user32.GetMessageExtraInfo() == EVENT_TAG
@@ -596,11 +609,7 @@ class Companion:
             self.pill.hide()
         else:
             self.pill.say(self.words(now), self.words(now, counted=False))
-            x = round(self.tip.x()) + 34
-            screen = QApplication.screenAt(self.tip.toPoint())
-            if screen and x + self.pill.width() > screen.geometry().right():
-                x = round(self.tip.x()) - 6 - self.pill.width()  # no room on the right: show it on the kite's left
-            self.pill.move(x, round(self.tip.y()) + 22)
+            self.pill.move(self.pill_place())
             self.pill.show()
         if moving or talking:
             self.watch(False)
@@ -620,6 +629,18 @@ class Companion:
             self.timer.stop()
             self.last = None
         return None
+
+    def pill_place(self):
+        """Where the pill goes: below the kite and to its right, or to its left with no room there, and always whole
+        on the kite's screen clear of the taskbar, so Resume and Stop can be clicked."""
+        x, y = round(self.tip.x()) + 34, round(self.tip.y()) + 22
+        if screen := screen_near(self.tip):
+            room, width, height = screen.availableGeometry(), self.pill.width(), self.pill.height()
+            if x + width > room.right():
+                x = round(self.tip.x()) - 6 - width
+            x = max(room.left(), min(x, room.right() + 1 - width))
+            y = max(room.top(), min(y, room.bottom() + 1 - height))
+        return QPoint(x, y)
 
     def wake_in(self, ms):
         if ms != self.timer.interval() or not self.timer.isActive():
@@ -689,11 +710,11 @@ class Companion:
         opacity = 1.0 if t < fade_at else 1 - motion.ease_out((t - fade_at) / FADE)
         box = self.bubble.box_size(self.label)
         x = round(self.tip.x()) + 34
-        screen = QApplication.screenAt(self.tip.toPoint())
+        screen = screen_near(self.tip)
         left = bool(screen and x + box.width() > screen.geometry().right())
         if left:
             x = round(self.tip.x()) - 8 - round(box.width())  # no room on the right: on the kite's left
-        top = round(self.tip.y()) + 18 - round(box.height())  # just above the pill
+        top = self.pill_place().y() - 4 - round(box.height())  # just above the pill
         if screen:
             top = max(top, screen.geometry().top())
         self.bubble.pose(chars, grow, opacity, left)

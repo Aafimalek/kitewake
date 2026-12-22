@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from companion import FADE, HOLD_AFTER, REST, SAY, STAY, TRAIL, TYPE, Companion, Flight, State, flight_seconds
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, QSize, Qt
 from PySide6.QtGui import QFont, QFontMetricsF
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -384,6 +384,43 @@ def test_a_long_pill_near_the_right_edge_stays_on_screen(kite):
     settle(kite)
     assert kite.pill.isVisible() and kite.pill.geometry().right() <= edge
     assert kite.pill.geometry().right() < kite.tip.x()  # beside the kite, not over it
+
+
+# Qt's desktop with a 100% screen (its taskbar at the bottom) and a 150% one to its right, whose tops line up. Qt's
+# logical points leave a gap under the smaller one.
+SCREENS = [
+    SimpleNamespace(geometry=lambda: QRect(0, 0, 1920, 1080), availableGeometry=lambda: QRect(0, 0, 1920, 1040)),
+    SimpleNamespace(geometry=lambda: QRect(1920, 0, 1280, 720), availableGeometry=lambda: QRect(1920, 0, 1280, 680)),
+]
+
+
+@pytest.mark.parametrize(
+    ("at", "screen"),
+    [
+        (QPoint(400, 1075), 0),
+        (QPoint(1915, 1075), 0),
+        (QPoint(1925, 715), 1),
+        (QPoint(3195, 715), 1),
+        (QPoint(2500, 740), 1),  # in the gap: the nearest screen
+    ],
+)
+def test_the_whole_pill_stays_on_the_kites_screen(kite, monkeypatch, at, screen):
+    on = lambda point: next((s for s in SCREENS if s.geometry().contains(point)), None)  # noqa: E731
+    monkeypatch.setattr("companion.QApplication", SimpleNamespace(screens=lambda: SCREENS, screenAt=on))
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=False)
+    kite.tip = QPointF(at)
+    kite.label, kite.said_at = "Open the menu", kite.time.t
+    kite.bubble.say("Open the menu")
+    kite.set_label("Paused", paused=True)
+    pill = kite.pill
+    assert pill.resume.isVisibleTo(pill) and pill.stop.isVisibleTo(pill)
+    assert SCREENS[screen].availableGeometry().contains(pill.geometry())
+    assert not pill.geometry().intersects(QRect(at, QSize(28, 28)))  # beside the kite, not over it
+    settle(kite, 1)
+    assert kite.bubble.isVisible()
+    box = kite.bubble.geometry().adjusted(*[kite.bubble.GLOW] * 2, *[-kite.bubble.GLOW] * 2)
+    assert not box.intersects(pill.geometry())  # nor its label
 
 
 def test_stop_ignores_a_press_the_worker_posted(kite, monkeypatch):
