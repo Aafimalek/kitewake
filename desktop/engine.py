@@ -147,6 +147,7 @@ class Request:
     insert: bool = False  # type text, a reply Kitewake gave, into the focused field (Session.insert_answer)
     confirmations: bool = True
     task_access: str = ASK_EACH
+    chatgpt_speed: str = "balanced"  # Config.codex_speed, used by the ChatGPT planner only
     point: tuple[int, int] | None = None  # screen pixels when the talk shortcut was released
 
     def validate(self):
@@ -171,6 +172,8 @@ class Request:
             raise ValueError("Unknown mode.")
         if self.speed not in ("careful", "normal") or self.pointer not in ("sensitive", "standard", "assistive"):
             raise ValueError("Choose a speed and pointer tolerance in Safety.")
+        if self.chatgpt_speed not in ("balanced", "fast", "fastest"):
+            raise ValueError("Choose a ChatGPT speed in Settings > Models.")
         if self.talk and Shortcut.parse(self.talk) is None:
             raise ValueError("Choose the talk shortcut again in Personalize.")
         if self.mode == "background" and not self.target:
@@ -433,6 +436,7 @@ class Desktop:
             grounder="",
             stt_language=r.language,
             codex_bin="windows-store",
+            codex_speed=r.chatgpt_speed,
         )
         intent = r.instant_intent()
         quiet = intent is not None or r.insert
@@ -442,6 +446,7 @@ class Desktop:
             if not store_codex():
                 raise ValueError("Install Codex from the Microsoft Store and sign in with ChatGPT first.")
         self.session = Session(cfg, self)
+        self.session.on_notice = lambda text: self.notify("notice", redact(text))
         if r.point is not None:
             self.session.request_pointer = dict(x=r.point[0], y=r.point[1])
         self.session.owner = True  # inherited anonymous pipes, no network listener

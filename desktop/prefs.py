@@ -7,6 +7,7 @@ from freefall.audio import local_speech
 
 PREFS = {
     "model": DEMO,
+    "chatgpt_speed": "Balanced",  # how the ChatGPT planner trades speed for care and plan use
     "decision": "local",
     "speech": SPEECH[0],
     "live": LIVE[0],
