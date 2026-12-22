@@ -255,6 +255,8 @@ MAX_PAUSE_S = 10 * 60
 # After Resume, the wait before the agent plans again: the hand that pressed
 # Resume can leave the mouse without taking over at once (BrainConfig).
 RESUME_GRACE_S = 1.5
+# Updates one task takes from the user (Session.steer): each one is in every turn's context.
+MAX_UPDATES = 10
 
 
 class Session:
@@ -373,7 +375,7 @@ class Session:
         # HISTORY_TTL_S. In this session only; never in run logs.
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
-        self.planning = None  # the Brain of the running task, for draw.event feedback and a takeover
+        self.planning = None  # the Brain of the running task, for draw.event feedback, a takeover and updates
         self.budget = None  # the running task's time limit (plan); a pause stops it counting
         self._budget_left = None  # seconds of it left when the task paused
         self._pause_expiry = None  # stops a paused task after MAX_PAUSE_S
@@ -1699,6 +1701,20 @@ class Session:
             self._budget_left = None
         await self.label("Resuming")
         return True
+
+    def steer(self, text):
+        """The user updates the running planner task (the app's ask box or push
+        to talk while it runs): the planner follows the update from its next
+        turn on (Brain.steer). It changes the instruction only: the mode,
+        target app, capture scope, task access and confirmations stay as they
+        are, and every line still goes through the safety gate. A paused task
+        keeps it for Resume. ValueError when no planner run takes it: while
+        the task starts or ends, a routine replay, an instant command."""
+        b = self.planning
+        if b is not None and len(b.updates) >= MAX_UPDATES:
+            raise ValueError(f"This task already has {MAX_UPDATES} updates. Stop it and ask again.")
+        if b is None or not b.steer(str(text)):
+            raise ValueError("The task is not planning right now, so your update was not sent.")
 
     async def _expire_pause(self, b):
         await asyncio.sleep(MAX_PAUSE_S)

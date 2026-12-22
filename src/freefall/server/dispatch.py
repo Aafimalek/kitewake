@@ -521,7 +521,7 @@ class SessionBrain(Brain):
             # Guide mode refuses acting lines before they get a command id.
             return await Brain._dispatch(self, cmd, timing, frame, assessment, plan)
         s = self.executor.s
-        if (self.interrupted.is_set() or self.killswitch.stopped) and not self._releasing:
+        if self._stopping():  # stopped, interrupted, or planned before the user updated the task
             self._not_run(cmd)
             if assessment:
                 assessment.cancel()
@@ -673,6 +673,11 @@ class SessionBrain(Brain):
         s = self.executor.s
         s.fresh_after = s.clock.now()  # the next turn plans on a frame from after the grace
         await s.label("Thinking")  # the client's takeover watch is on again
+
+    async def _take_update(self):
+        await super()._take_update()
+        s = self.executor.s
+        s.fresh_after = s.clock.now()  # the turn with the update plans on a frame from after it
 
     async def raw(self, lines):
         frame = self.ring.newest()
