@@ -75,8 +75,9 @@ done "summary"            (the whole task is complete)
 {draw}
 How to work:
 - Start with the single most useful command immediately; speed matters.
-- Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
-- End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
+- Write every command you can already see how to do, in order, in one reply (at most 6): fill every field of a form, then press its button. You will get a fresh screenshot showing the result.
+- End the turn after anything that changes the screen a lot (opening an app, a menu, loading a page, a dialog).
+- When the lines of this reply complete the whole task, end the same reply with done "summary" instead of waiting a turn to say it. A line that is refused or fails cancels that done, and you get another turn.
 {shortcuts}
 - Click the center of targets. Never guess coordinates outside the screenshot.
 {draw_in_app}
