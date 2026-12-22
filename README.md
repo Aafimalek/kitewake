@@ -49,7 +49,7 @@ If you installed this fork's **Freefall Desktop** MSI, quit the old app before y
 
 After a successful ChatGPT task, Kitewake keeps the local Codex process available for 90 seconds of inactivity. It checks the account and disabled tools again before reuse. Each task has its own conversation, screen scope and safety checks. Network and model generation times still depend on your provider.
 
-When you hold the talk shortcut, or open the panel from the tray or the **Open Kitewake** shortcut, Kitewake starts Codex while you speak or type. Each ChatGPT step ends as soon as the model sends its commands, and the next one is prepared while it runs. [See the 0.8.0 timing measurements](desktop/performance/0.8.0.md).
+When you hold the talk shortcut, or open the panel from the tray or the **Open Kitewake** shortcut, Kitewake starts Codex while you speak or type. Kitewake runs ChatGPT's commands as the model writes them, and prepares the next step while one runs. [See the 0.9.0 measurements](desktop/performance/streamed-commands.md). [See the 0.8.0 timing measurements](desktop/performance/0.8.0.md).
 
 With global push to talk enabled, your local speech model starts loading in the background. This uses memory before you record. It does not turn on the microphone. After each dictation on your PC, the activity says how long transcription took. Parakeet v3 is usually several times faster than Whisper on short requests. [See the 0.6.3 timing measurements](desktop/performance/0.6.3.md).
 

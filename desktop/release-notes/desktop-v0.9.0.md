@@ -1,6 +1,10 @@
-Kitewake 0.9.0 adds a speed choice for ChatGPT and shows what happens at every moment of a task.
+Kitewake 0.9.0 starts acting on ChatGPT's answer sooner, adds a speed choice, and shows what happens during a task.
 
 **This Windows x64 preview is unsigned.** Verify the package against `SHA256SUMS.txt` and the GitHub build provenance attestation before installing.
+
+## Faster ChatGPT steps
+
+Kitewake now reads ChatGPT's commands while the model writes them, and starts the first one at once. On one Windows laptop, the first command arrived after a median of 2.8 seconds instead of 3.3 seconds, and the whole answer after 3.0 seconds instead of 3.3 seconds. From the first command that aims at a position on the screenshot, Kitewake waits for the whole answer, so each click still matches what the model saw. [See the measurements](https://github.com/Aafimalek/kitewake/blob/desktop-v0.9.0/desktop/performance/streamed-commands.md).
 
 ## Choose your ChatGPT speed
 
