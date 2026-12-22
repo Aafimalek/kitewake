@@ -61,7 +61,8 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, one_line, system_prompt
+from .done_check import DoneCheck
+from .prompt import build_context, one_line, system_prompt, task_lines
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -218,6 +219,13 @@ class BrainConfig:
     # before it plans again, so the hand that pressed Resume can leave the
     # mouse without taking over at once.
     resume_grace_s: float = 0.0
+
+
+# The done check (Brain._result_shown): how long its model may take, how much
+# of the frame must change for a second look, and how many frames back it looks.
+DONE_CHECK_TIMEOUT_S = 8.0
+DONE_CHECK_MIN_AREA = 0.001
+DONE_CHECK_FRAMES = 64
 
 
 class RunState(Enum):
@@ -423,8 +431,12 @@ class Brain:
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
+        done_check: DoneCheck | None = None,
     ):
         self.provider = provider
+        # Looks at the screen when a reply both acted and said done; None: the
+        # prompt does not ask for such a done.
+        self.done_check = done_check
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
         # no done is judged from, a frame that arrived before the hold.
@@ -1948,6 +1960,7 @@ class Brain:
             app_client=self.client_opens(),
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            done_in_reply=self.done_check is not None,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -2283,7 +2296,7 @@ class Brain:
             return False
         return now is planned or now.table == planned.table or now.elements == planned.elements
 
-    def _small_change(self, f: Frame, base: Frame | None = None) -> bool:
+    def _small_change(self, f: Frame, base: Frame | None = None, min_area: float | None = None) -> bool:
         """True when the client says only a small region changed ([] = none).
 
         Never small when, compared with `base`, a window appeared or closed
@@ -2300,7 +2313,8 @@ class Brain:
             return True
         if len(rect) != 4:
             return False
-        return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
+        share = self.cfg.replan_min_area if min_area is None else min_area
+        return rect[2] * rect[3] < share * f.width * f.height
 
     async def _settle(self) -> bool:
         """Wait (bounded) until the screen shows a reaction to our last action.
@@ -2443,6 +2457,41 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
+    async def _result_shown(self) -> bool:
+        """The done check sees the task's result on the screen after this
+        turn's actions. A screen that changed while the model looked (a dialog
+        that opens late, a page that loads) is looked at once more: the
+        verdict was on the older one."""
+        for last in (False, True):
+            frame = self.ring.newest()
+            if frame is None or self._stopping() or self._frames_held_now():
+                return False  # a stop, a takeover, an update or a hold: no frame goes to a model
+            ran = "; ".join(map(one_line, self.confirmed[-self._turn_commands :]))
+            context = "\n".join([*task_lines(self.task, self.updates), f"Commands that ran: {ran}"])
+            try:
+                async with asyncio.timeout(DONE_CHECK_TIMEOUT_S):
+                    shown = await self.done_check.shown(context + await self._app_state(frame), frame)
+            except Exception as exc:
+                # Not on this plan, a usage limit, no answer: the planner looks for the rest of the run.
+                self.print(f"done check failed: {error_text(exc, limit=200)}")
+                self._log("done_check_error", error=error_text(exc, limit=300))
+                self.done_check = None
+                return False
+            self._log("done_check", ok=shown, frame_seq=frame.seq)
+            if last or not self._changed_since(frame):
+                return shown
+        return False
+
+    def _changed_since(self, frame: Frame) -> bool:
+        """The screen changed after `frame` by more than a caret or a clock.
+        Also True when the ring no longer holds every frame since: a slow
+        check outlasts it (8 frames, about 3 s), and what it dropped may have
+        been the dialog."""
+        later = [f for f in self.ring.latest(DONE_CHECK_FRAMES) if f.seq >= frame.seq]
+        if not later or later[0].seq != frame.seq:
+            return True
+        return any(f.changed and not self._small_change(f, frame, DONE_CHECK_MIN_AREA) for f in later[1:])
+
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
         if why := self._app_check():
@@ -2455,6 +2504,14 @@ class Brain:
             self.print(f"done not judged: the app is holding screen frames ({why})")
             self._verify_held = why
             return None
+        if self.done_check is not None and self._turn_mutated and not await self._result_shown():
+            self.print("done not confirmed: the check did not see the result on screen")
+            self.feedback.append(
+                "You wrote done together with your last actions, but a check of the screen after them did not see "
+                "the finished task. Look at this screenshot: do what is missing, or reply with done alone if the "
+                "task is complete."
+            )
+            return 0.0
         frame = self.ring.newest()
         if frame is None:
             return None
@@ -2511,6 +2568,8 @@ class Brain:
                 "error",
                 error="no frames captured (Screen Recording permission? The Mac app also holds frames while Accessibility is off or a focused password field cannot be hidden)",
             )
+        if self.done_check is not None:
+            self.done_check.prepare()
         utterance = self.transcript[-1] if self.transcript else task
         await self.ground_target(utterance, self.ring.newest() or first)
         result = RunResult("max_turns")

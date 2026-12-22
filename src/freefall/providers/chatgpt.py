@@ -38,6 +38,7 @@ One app-server process is shared per event loop and binary.
 from __future__ import annotations
 
 import asyncio
+import copy
 import atexit
 import json
 import os
@@ -132,6 +133,7 @@ INSTALL_HINT = (
 EARLY_END = (0, 141, 0)
 # thread/start answers in 25-185 ms; a thread started ahead that is not answered by then is not waited for.
 SPARE_WAIT_S = 2.0
+MAX_SPARES = 2  # the planner's next step, and the done check (brain/done_check.py)
 MODEL_NOT_ON_PLAN = re.compile(r"model_not_found|model is not supported|model[^.]{0,80}does not exist", re.I)
 
 
@@ -596,7 +598,7 @@ class CodexClient:
         self.version: tuple[int, ...] = ()  # the app-server's, from its initialize reply; () when unknown
         self.loop = asyncio.get_running_loop()
         # The next step's thread, started ahead (prestart_thread): its thread/start parameters and the request.
-        self.spare: tuple[str, asyncio.Future] | None = None
+        self.spares: dict[str, asyncio.Future] = {}  # threads started ahead, by their parameters
 
     async def start(self) -> None:
         self._reader = asyncio.create_task(self._read_loop())
@@ -687,9 +689,9 @@ class CodexClient:
 
     async def close(self) -> None:
         self.closed = True
-        if self.spare:
-            self.spare[1].cancel()
-            self.spare = None
+        for task in self.spares.values():
+            task.cancel()
+        self.spares.clear()
         await self.t.close()
         if self._reader:
             self._reader.cancel()
@@ -700,31 +702,27 @@ def prestart_thread(client: CodexClient, params: dict) -> None:
     1.6 s after thread/start answers, and the first turn on it waits for that
     (Codex 0.179). A thread started while this step's reply is written is
     ready when the next step needs it. thread/start carries the instructions
-    only, nothing about the screen, and calls no model. One spare per
-    app-server, for these exact parameters."""
+    only, nothing about the screen, and calls no model. One spare for these
+    exact parameters, and at most MAX_SPARES per app-server."""
     key = json.dumps(params, sort_keys=True)
-    if client.closed or (client.spare and client.spare[0] == key):
+    if client.closed or key in client.spares:
         return
-    if client.spare:
-        client.spare[1].cancel()
+    while len(client.spares) >= MAX_SPARES:
+        client.spares.pop(next(iter(client.spares))).cancel()  # the oldest
     try:
         task = asyncio.ensure_future(client.request("thread/start", params))
     except RuntimeError:
         return  # the event loop is shutting down
     task.add_done_callback(lambda t: t.cancelled() or t.exception())
-    client.spare = (key, task)
+    client.spares[key] = task
 
 
 async def take_thread(client: CodexClient, params: dict) -> str:
     """The spare thread's id when it was started with these exact parameters
     and Codex accepted it, else "". A spare Codex has not answered within
     SPARE_WAIT_S is dropped, so a lost request never holds up a step."""
-    spare, client.spare = client.spare, None
-    if spare is None:
-        return ""
-    key, task = spare
-    if key != json.dumps(params, sort_keys=True):
-        task.cancel()
+    task = client.spares.pop(json.dumps(params, sort_keys=True), None)
+    if task is None:
         return ""
     if not task.done():
         await asyncio.wait([task], timeout=SPARE_WAIT_S)
@@ -923,6 +921,16 @@ class ChatGPTProvider:
         about the screen), so the first request does not wait for it. A
         failure here changes nothing: the first request reports it as before."""
         await self._client()
+
+    def with_model(self, model: str) -> "ChatGPTProvider":
+        """Another model on this provider's app-server, with the same lockdown."""
+        other = copy.copy(self)
+        other.model, other.name, other.timing = model, f"chatgpt:{model}", StreamTiming()
+        return other
+
+    async def prepare(self, instructions: str) -> None:
+        """Start the thread for a coming stream() with these instructions (prestart_thread)."""
+        prestart_thread(await self._client(), self._thread_params(TOOL_PREAMBLE + instructions))
 
     def _thread_params(self, instructions: str) -> dict:
         p: dict[str, Any] = {

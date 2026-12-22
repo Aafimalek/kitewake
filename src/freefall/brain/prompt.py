@@ -142,6 +142,15 @@ _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write
 _OPEN_LINK_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
 )
+# Only when a done written with actions is checked on the screen after them
+# (brain/done_check.py): the model writes it before any of its lines ran.
+_TURN_END_LINE = (
+    "- End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog)."
+)
+_DONE_IN_REPLY_LINE = (
+    '- When the lines of this reply finish the whole task, end the same reply with done "summary" (it may be a '
+    "7th line). The screen is checked after your lines ran, and you get another turn if the result is not there."
+)
 OPEN_COMMAND_LINE = (
     _OPEN_LINK_LINE + 'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
     "copy X Y W H              (copy that part of the screenshot to the clipboard as a picture; paste it with press cmd+v)\n"
@@ -290,6 +299,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    done_in_reply: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -309,6 +319,8 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    done_in_reply: ask for done in the reply whose lines finish the task (the
+    brain has a done check, and looks at the screen after them).
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -320,6 +332,8 @@ def system_prompt(
         prompt = prompt.replace(_WINDOWS_START_LINE, _WINDOWS_OPEN_LINES).replace(
             "wait MS ", WINDOWS_OPEN_COMMAND_LINE + "wait MS ", 1
         )
+    if done_in_reply and not guide:
+        prompt = prompt.replace(_TURN_END_LINE, _TURN_END_LINE + "\n" + _DONE_IN_REPLY_LINE)
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":
