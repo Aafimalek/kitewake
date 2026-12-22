@@ -381,6 +381,11 @@ class CommandSink(Protocol):
     def release_all(self) -> list[OSEvent]: ...
 
 
+async def _no_reply():
+    """The reply of a turn interrupted before it asked: one empty chunk, no request."""
+    yield ""
+
+
 class Brain:
     # A mutating line, or a line a `point` returns, that is denied, declined
     # or fails stops the run (public #296): the lines after it were planned
@@ -1895,7 +1900,13 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
-        stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
+        if self.killswitch.stopped or self.interrupted.is_set():
+            # The user took over (or a stop came) while this turn was set up:
+            # the loop below reads this empty reply as interrupted, and no
+            # request goes to the planner.
+            stream = _no_reply()
+        else:
+            stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
         text_parts: list[str] = []
@@ -2054,7 +2065,7 @@ class Brain:
                 f"The {len(skipped)} line(s) after the rejected line did not run: {shown}. "
                 "Look at the new screenshot and plan from there."
             )
-        if n_cmds == 0 and not cut and not skipped:
+        if n_cmds == 0 and not cut and not skipped and not stopped:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")

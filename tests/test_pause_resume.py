@@ -348,6 +348,46 @@ def test_a_takeover_while_the_resumed_task_waits_for_its_frame_pauses_before_the
     asyncio.run(run())
 
 
+def test_a_takeover_while_the_next_turn_is_set_up_sends_the_model_nothing(monkeypatch):
+    from freefall.server.dispatch import SessionBrain as Brain
+
+    planner = planner_for(monkeypatch, FakeProvider(script=["click 4 6\n", 'done "ok"\n', 'done "ok"\n']))
+    setting_up, go_on = asyncio.Event(), asyncio.Event()
+    original = Brain.front_bundle
+    turns = []
+
+    async def front_bundle(self):
+        turns.append(1)
+        if len(turns) == 2:  # the second turn, after the click ran: the user takes over meanwhile
+            setting_up.set()
+            await go_on.wait()
+        return await original(self)
+
+    monkeypatch.setattr(Brain, "front_bundle", front_bundle)
+
+    async def run():
+        async with client(capabilities=["pause"]) as (ws, s):
+            await send(ws, "input.text.append", text="click the square")
+            first = (await until(ws, "computer.commands"))["cmds"][0]
+            await send(ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], at=1, ok=True)])
+            await asyncio.sleep(0.02)
+            await ws.send(frame(18))
+            await setting_up.wait()
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+            await until(ws, "computer.label.updated", label="Paused")
+            go_on.set()
+            await quiet(ws, 0.3)
+            assert len(planner.calls) == 1  # the turn set up before the takeover never asked the model
+            await resume(ws, s)
+            await ws.send(frame(19))
+            done = (await until(ws, "computer.commands"))["cmds"][0]
+            assert done["line"] == 'done "ok"' and len(planner.calls) == 2
+            context = planner.calls[1]["messages"][-1].content
+            assert TOOK_OVER in context and "no valid command lines" not in context
+
+    asyncio.run(run())
+
+
 def test_resume_waits_a_moment_before_the_agent_moves_again(monkeypatch):
     """The hand that pressed Resume can leave the mouse: until Thinking, the client does not count it as a takeover."""
     monkeypatch.setattr("freefall.server.session.RESUME_GRACE_S", 0.4)
