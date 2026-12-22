@@ -122,6 +122,8 @@ class Panel(QWidget):
         self.testing = testing
         self.job = None
         self.dictation = Dictation()
+        self.listening = None  # push to talk while a task runs: a recording of an update for it, beside self.job
+        self.listening_shortcut = False
         self.tip = ""  # advice for a hidden panel, said with the next task's result
         self.chatgpt = False  # Codex signed in with ChatGPT, once pick_first_model has asked
         self.wizard = None  # the first-run window, while it is open: no task starts meanwhile
@@ -430,8 +432,7 @@ class Panel(QWidget):
         self.model.setText(
             "Offline demo  ·  Fixed script" if demo else self.planner + "  ·  " + self.decision + " decisions"
         )
-        self.run.setText("Try demo" if demo else "Run")
-        self.ask.setPlaceholderText("Try the sample task" if demo else "Ask Kitewake to do something")
+        self.label_ask()
         self.show_activity(
             "Try demo runs a fixed sequence on a sample screen. Pick a real model for your own tasks."
             if demo
@@ -489,14 +490,17 @@ class Panel(QWidget):
         return super().nativeEvent(kind, address)
 
     def push_to_talk(self):
-        if self.job or self.wizard or QApplication.activeModalWidget():
+        """Record a request, or an update for the task that runs (steer)."""
+        if (self.job and not self.steerable()) or self.listening or self.wizard or QApplication.activeModalWidget():
             return False
         auto = self.prefs["autorun"]
         if not auto:
             self.reveal()
         self.talk(shortcut=auto)
-        job = self.job
-        self.hotkeys.hold(TALK, lambda: self.job is job and job.speech, lambda: self.release(shortcut=auto))
+        job = self.listening or self.job
+        self.hotkeys.hold(
+            TALK, lambda: (job is self.job or job is self.listening) and job.speech, lambda: self.release(shortcut=auto)
+        )
         return True
 
     def configure(self, tab=None):
@@ -715,9 +719,12 @@ class Panel(QWidget):
             locked = b.property("mode") == "drive" and not self.prefs["drive"]
             b.setEnabled(not value and (not demo or b.isChecked()) and not locked)
             b.setToolTip("Enable Drive in Personalize" if locked else MODES[b.property("mode")])
-        for w in (self.ask, self.run, self.settings):
-            w.setEnabled(not value)
-        self.mic.setEnabled(not value or bool(self.job and self.job.speech))
+        steer = value and self.steerable()  # the ask box, Send and the mic take updates for the task
+        for w in (self.ask, self.run):
+            w.setEnabled(not value or steer)
+        self.settings.setEnabled(not value)
+        self.label_ask(steer)
+        self.mic.setEnabled(not value or steer or bool(self.job and self.job.speech))
         self.stop.setVisible(value)
         self.paused = False  # a task starts running and ends unpaused
         self.resume.hide()
@@ -733,8 +740,30 @@ class Panel(QWidget):
         self.display.setAccessibleName("Display to share")
         self.target.setAccessibleName("Private target app")
 
+    def label_ask(self, steer=False):
+        """The ask box and its button: a new task, the demo, or an update for the task that runs."""
+        demo = self.planner == DEMO
+        self.run.setText("Send" if steer else "Try demo" if demo else "Run")
+        self.ask.setPlaceholderText(
+            "Tell Kitewake what to change"
+            if steer
+            else "Try the sample task"
+            if demo
+            else "Ask Kitewake to do something"
+        )
+
+    def steerable(self):
+        """A task runs that takes updates while it works (Session.steer): one the model plans, not a recording, the
+        demo's fixed script, Live voice or an Insert."""
+        if not self.job or self.job.speech:
+            return False
+        req = self.job.engine.req
+        return req.model != DEMO and not req.live and not req.insert
+
     def talk(self, *, shortcut=False):
-        if not self.job and not self.wizard:
+        if self.steerable() and not self.listening:
+            self.listen_for_update(shortcut)
+        elif not self.job and not self.wizard:
             self.warm_planner()
             self.dictation = Dictation(shortcut=shortcut)
             self.start(
@@ -745,7 +774,41 @@ class Panel(QWidget):
                 "Recording",
             )
 
+    def listen_for_update(self, shortcut):
+        """Push to talk while a task runs: record an update for it, beside the task's own job."""
+        task = self.job
+        job = self.listening = Job(
+            Request("Speech", language=self.prefs["language"], microphone=self.prefs["microphone"]), self.speech
+        )
+        self.listening_shortcut = shortcut
+        job.event.connect(lambda kind, data: self.heard_update(task, kind, data))
+        job.finished.connect(lambda: self.update_recorded(job))
+        job.start()
+
+    def heard_update(self, task, kind, data):
+        """What the update's recording says. With "Submit dictation" on, its transcript goes to the task at once;
+        otherwise it waits in the ask box for Send. It never starts a task of its own."""
+        if self.job is not task:
+            return  # the task ended first: complete() said so
+        if kind == "transcript":
+            if not (self.prefs["autorun"] and self.steer(data)):
+                self.ask.setText(data)
+                self.append("Review your update and press Enter to send it.")
+        elif kind == "error":
+            self.append(data["message"])
+        elif kind in ("notice", "advice"):
+            self.append(data)
+
+    def update_recorded(self, job):
+        if self.listening is job:
+            self.listening = None
+        job.deleteLater()
+
     def release(self, *, shortcut=False):
+        if self.listening:
+            if self.listening_shortcut == shortcut and not self.listening.release.is_set():
+                self.listening.finish_recording()
+            return
         if self.dictation.shortcut != shortcut:
             return
         if self.job and self.job.speech and not self.job.release.is_set():
@@ -754,8 +817,34 @@ class Panel(QWidget):
                     self.dictation.point = win32api.GetCursorPos()
             self.job.finish_recording()
 
+    def steer(self, text):
+        """Send an update to the task that runs, typed (Send) or spoken. It changes what the task does, never how
+        it runs: the request keeps its mode, app, scope and safety settings (Desktop.steer)."""
+        text = text.strip()
+        if not text or not self.steerable():
+            return False
+        if not self.job.post(self.job.engine.steer, text):
+            self.append("The task is still starting, so your update was not sent. Send it again in a moment.")
+            return False
+        return True
+
+    def show_steer(self, job, data):
+        """The task's answer to an update. The activity, and so History, keeps it; the pill only says it arrived,
+        never its words, which are on screen. Not taken: why, and its words wait in the ask box."""
+        if "error" in data:
+            self.append(data["error"])
+            if not self.ask.text():
+                self.ask.setText(data["text"])
+            return
+        self.append("Your update: " + data["text"] + ("  ·  it applies when you resume" if data["paused"] else ""))
+        self.companion.set_state(self.companion.state, "Got your update")
+
     def submit(self, live=False, routine=False, *, point=None):
-        if self.job or self.wizard:
+        if self.job:
+            if self.steer(self.ask.text()):
+                self.ask.clear()
+            return
+        if self.wizard:
             return
         demo = self.planner == DEMO
         text = self.ask.text().strip() or ("Try Kitewake" if demo else "")
@@ -823,6 +912,8 @@ class Panel(QWidget):
         self.timer.start(500)
         self.update_elapsed()
         self.job = job
+        if self.steerable():
+            self.ask.clear()  # the box takes updates for this task now; complete() gives the request back
         self.busy(True)
         self.status.setStyleSheet("")
         self.status.setText("●  " + status)
@@ -1104,6 +1195,7 @@ class Panel(QWidget):
         "computer.commands": show_commands,
         "clock.report": show_clocks,
         "task.updated": update_task,
+        "steer": show_steer,
         "live.transcript": live_transcript,
         "live.state": live_state,
     }
@@ -1122,7 +1214,12 @@ class Panel(QWidget):
                 box.reject()
 
     def complete(self):
+        took_updates = self.steerable()  # its start cleared the ask box for updates
         job, self.job = self.job, None
+        if self.listening:
+            self.listening.stop()  # an update still being spoken has no task to go to
+            self.listening = None
+            self.append("The task ended before your spoken update was sent.")
         voice, self.dictation = self.dictation, Dictation()
         autorun = (
             job.speech
@@ -1170,11 +1267,12 @@ class Panel(QWidget):
             if self.library.remember:
                 self.persist()
             self.save_plan.setVisible(bool(self.candidate and job.result == "Done"))
-            if job.result == "Done":
-                if job.engine.req.routine_only:
-                    self.ask.setText(job.engine.req.text)
-                else:
-                    self.ask.clear()
+            if job.result == "Done" and job.engine.req.routine_only:
+                self.ask.setText(job.engine.req.text)
+            elif job.result == "Done" and not took_updates:
+                self.ask.clear()
+            elif job.result != "Done" and took_updates and not self.ask.text():
+                self.ask.setText(job.engine.req.text)  # not done: the request is back for another try
         if self.isActiveWindow():
             self.ask.setFocus()
         hidden = not self.isVisible() or self.isMinimized()
