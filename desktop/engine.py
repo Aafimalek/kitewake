@@ -101,11 +101,13 @@ def keys(*specs):
                 continue
             name = DEFAULT_KEY_ENVS[vendor][0]
             if name not in old and (secret := credential(vendor)):
-                old[name] = os.environ.get(name)
+                old[name] = (os.environ.get(name), secret)
                 os.environ[name] = secret
         yield
     finally:
-        for name, value in old.items():
+        for name, (value, secret) in old.items():
+            if os.environ.get(name) != secret:
+                continue  # an overlapping keys() (a task and a spoken update for it) already put it back
             if value is None:
                 os.environ.pop(name, None)
             else:
@@ -281,6 +283,20 @@ class Desktop:
     def resume(self):
         """The panel's or the pill's Resume, on the session's loop (Job.post)."""
         self.resuming = asyncio.ensure_future(self.session.resume())
+
+    def steer(self, text):
+        """The user's update to the running task (Session.steer), on the session's loop (Job.post). The request is
+        not rebuilt: its mode, app, scope and safety settings stay. The panel hears "steer": taken, and whether the
+        task waits for Resume, or why not."""
+        session = getattr(self, "session", None)  # made once the task connects
+        try:
+            if session is None:
+                raise ValueError("The task is not planning right now, so your update was not sent.")
+            session.steer(text)
+        except ValueError as exc:
+            self.notify("steer", {"text": text, "error": str(exc)})
+            return
+        self.notify("steer", {"text": text, "paused": session.paused})
 
     async def receive(self, stream):
         started = False

@@ -234,6 +234,12 @@ TOOK_OVER = (
     "The user took control of the computer and has now handed it back. Your lines that had not run when "
     "they took over never ran, and the screen may have changed: look at this screenshot before acting."
 )
+# What the planner hears on the first turn after the user updated the task
+# while it worked (Brain.steer). The update itself is under the task.
+UPDATED = (
+    "The user updated the task while you worked. Lines of your last reply that had not run when the update "
+    "came never ran: plan from this screenshot."
+)
 
 
 # macOS chords loginwindow handles even when posted to one app's process
@@ -496,6 +502,15 @@ class Brain:
         self.paused_s = 0.0
         self._paused_since = 0.0
         self._resumed = asyncio.Event()
+        # The user's updates to the task while it runs (steer), newest last.
+        # _updates_shown: how many the last turn's context had; _turn_built:
+        # the turn in flight has its context; _updated wakes _planned;
+        # _closed: the run has its result and takes no more.
+        self.updates: list[str] = []
+        self._updates_shown = 0
+        self._turn_built = False
+        self._updated = asyncio.Event()
+        self._closed = False
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
         self._answering = False
@@ -634,6 +649,73 @@ class Brain:
         self._done_summary = None  # a done written, or being judged, before the user changed the screen
         self.feedback.append(TOOK_OVER)
         self._log("resumed", paused_s=round(self.paused_s, 3))
+
+    def steer(self, text: str) -> bool:
+        """The user updates the task while it runs (server/session.py). From
+        the next turn on the planner gets the update under the task, where
+        only the user's words go (prompt.task_lines), for the rest of the
+        run, and the safety gate and the done checks judge by it too
+        (_instruction). Lines of the reply in flight that were not sent never
+        run (_stopping), a model request with no line yet is cancelled
+        (_planned), and the next turn plans on a fresh frame (_take_update).
+        Paused, it waits for resume and never resumes the run itself. False
+        outside a planner run and once the run has its result."""
+        text = " ".join(text.split())
+        if not text or self.state is RunState.IDLE or self._closed:
+            return False
+        self.updates.append(text)
+        self._updated.set()
+        self._log("steer", updates=len(self.updates), state=self.state.value)
+        return True
+
+    @property
+    def updated(self) -> bool:
+        """The user updated the task since the last turn was planned."""
+        return len(self.updates) > self._updates_shown
+
+    @property
+    def _replan(self) -> bool:
+        """The turn just planned is not followed through: the user took over, or updated the task since."""
+        return self.taken_over or self.updated
+
+    def _instruction(self) -> str:
+        """The task with the user's updates under it, for the safety gate and
+        the done checks. Only the user's words: the gate's keyword check reads
+        this text, and the planner's header ("from the user...") is not theirs."""
+        return "\n".join([f"Task: {self.task}", *(f"User update {i}: {u}" for i, u in enumerate(self.updates, 1))])
+
+    async def _take_update(self) -> None:
+        """Before the turn that plans with the user's update: a mouse button
+        the cut turn left down is let go where it went down, and the planner
+        hears that the rest of its last reply never ran. Held keys stay, as
+        between any two turns: the context says which."""
+        await self._let_go_before_exit("the user updated the task")
+        self.print("the user updated the task: planning again")
+        if UPDATED not in self.feedback:
+            self.feedback.append(UPDATED)
+
+    async def _planned(self, turn: asyncio.Task) -> tuple[int, bool]:
+        """The turn's (#commands, stopped). An update from the user while no
+        line of the reply has reached the dispatcher cancels the model
+        request: none of it would run, and its first line can be seconds away
+        (time to first token). Once a line has, the turn runs out: a line the
+        client is running is never abandoned, and the rest are skipped."""
+        while not turn.done() and self._turn_commands == 0:
+            if self._turn_built and self.updated:
+                turn.cancel()
+                await asyncio.gather(turn, return_exceptions=True)
+                return 0, True
+            self._updated.clear()
+            woken = asyncio.ensure_future(self._updated.wait())
+            try:
+                await asyncio.wait((turn, woken), return_when=asyncio.FIRST_COMPLETED)
+            except BaseException:
+                turn.cancel()
+                await asyncio.gather(turn, return_exceptions=True)
+                raise
+            finally:
+                woken.cancel()
+        return await turn
 
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
@@ -1147,9 +1229,10 @@ class Brain:
         )
 
     def _stopping(self) -> bool:
-        """The kill switch or an interrupt is set, outside the move back and
-        release that let go of a held mouse button (those run after a stop)."""
-        return (self.killswitch.stopped or self.interrupted.is_set()) and not self._releasing
+        """The kill switch or an interrupt is set, or the user updated the task
+        since this turn was planned, outside the move back and release that let
+        go of a held mouse button (those run after a stop)."""
+        return (self.killswitch.stopped or self.interrupted.is_set() or self.updated) and not self._releasing
 
     def _skip_stopped(self, cmd: Command, timing: ActionTiming, held: set[str] | None = None) -> None:
         """The run stopped while this line waited for the gate (the decider,
@@ -1449,7 +1532,7 @@ class Brain:
             self._done_summary = cmd.args["text"] or "done"
 
         if assessment is None:
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = f"{self._instruction()}\nRecent: {'; '.join(self.confirmed[-4:])}"
             plan = self._plan(cmd)
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context, **plan))
         mouse = cmd.verb in ("hold", "release") and cmd.args.get("key") == "mouse"
@@ -1515,7 +1598,7 @@ class Brain:
             # and the user if it asks), then send it without the flag.
             self.print(f"  {cmd.raw}: AX focus failed, checking it the normal way")
             self._log("fast_path_fallback", line=cmd.raw)
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = f"{self._instruction()}\nRecent: {'; '.join(self.confirmed[-4:])}"
             again = await self.gate.assess(cmd, frame, context, allow_fast=False, **(plan or {}))
             verdict = await self._finalize(cmd, again)
             timing.extra["verdict"] = verdict.action
@@ -1819,6 +1902,7 @@ class Brain:
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
+            updates=list(self.updates),
             frame=frame,
             turn=turn,
             max_turns=self.cfg.max_turns,
@@ -1838,6 +1922,7 @@ class Brain:
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
         )
         context = build_context(**parts)
+        self._updates_shown, self._turn_built = len(parts["updates"]), True
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
         logged = build_context(
             **{**parts, "hints": [h for h in self.hints if h not in self.private_hints], "app_notes": None}
@@ -1954,7 +2039,7 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                context = f"{self._instruction()}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 plan = self._plan(p)
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context, **plan))
                 assessments.append(assessment)
@@ -1966,7 +2051,7 @@ class Brain:
         try:
             async for raw_chunk in stream:
                 now = self.clock.now()
-                if self.killswitch.stopped or self.interrupted.is_set():
+                if self.killswitch.stopped or self.interrupted.is_set() or self.updated:
                     stopped = True
                     break
                 # Each part of the reply once, in order: a repeated or
@@ -2147,7 +2232,7 @@ class Brain:
                 return  # the user took over while the checks above ran: the frame is theirs now
             plan = "; ".join(self.confirmed[-6:]) or self.task
             answers = await self._decide(
-                [dq.needs_replan()], text=f"Task: {self.task}\nPlan so far: {plan}", images=[f]
+                [dq.needs_replan()], text=f"{self._instruction()}\nPlan so far: {plan}", images=[f]
             )
             if answers and (answers[0].probability or 0) >= 0.6:
                 self.print(f"needs_replan p={answers[0].probability:.2f}: stopping this turn")
@@ -2341,7 +2426,7 @@ class Brain:
             return 0.0
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: everything the task asks for is complete."
+            text=f"{self._instruction()}\nExpected effect: everything the task asks for is complete."
             + await self._app_state(frame),
             images=[frame],
         )
@@ -2367,7 +2452,8 @@ class Brain:
             return None
         answers = await self._decide(
             [dq.step_done()],
-            text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
+            # The model's summary on one line: it cannot add a "User update" line under the user's.
+            text=f"{self._instruction()}\nExpected effect: {' '.join(summary.split())}" + await self._app_state(frame),
             images=[frame],
         )
         if not answers or answers[0].probability is None:
@@ -2382,7 +2468,7 @@ class Brain:
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
         with self.acting():
-            self.state = RunState.RUNNING
+            self.state, self._closed = RunState.RUNNING, False
             try:
                 return await self._run(task)
             except BaseException:
@@ -2443,6 +2529,8 @@ class Brain:
                     await asyncio.sleep(0.1)
                 self.interrupted.clear()
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
+            if turn and self.updated:
+                await self._take_update()
             if (why := await self._wait_frames()) is not None:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")
@@ -2463,6 +2551,7 @@ class Brain:
                 # judges it; the planner's commands wait for the answer.
                 self._hold = asyncio.Event()
                 early = asyncio.create_task(self._early_done())
+            judged = len(self.updates)  # the updates an early done verdict is on, at most
             self._turn_mutated = False
             self._inspected = self._showed = self._refused_turn = False
             self._turn_strokes = self._stroke_points = 0
@@ -2475,6 +2564,7 @@ class Brain:
             # _turn hands these to the model and clears them; a turn planned
             # again after a model blip gets them back.
             feedback_before, images_before = list(self.feedback), list(self.extra_images)
+            self._turn_built = False
             turn_task = asyncio.create_task(self._turn(turn))
             if early is not None:
                 try:
@@ -2483,10 +2573,17 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold and not self.taken_over:
+                # A verdict is on the task as it was when step_done was asked: an
+                # update since (shown to this turn or not) gets a turn.
+                complete = p is not None and p >= self.cfg.early_done_threshold
+                if complete and not self.taken_over and len(self.updates) == judged:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
+                    if len(self.updates) != judged:  # came while the turn wound down: it never ran, the update gets one
+                        self.feedback, self.extra_images = feedback_before, images_before + self.extra_images
+                        turn -= 1
+                        continue
                     self._log("early_done", turn=turn, p=p)
                     result.status, result.verified_p = "done", p
                     result.summary = f"verified complete by step_done (p={p:.2f}) without another planner turn"
@@ -2495,7 +2592,7 @@ class Brain:
                 self._hold.set()
                 self._hold = None
             try:
-                n, stopped = await turn_task
+                n, stopped = await self._planned(turn_task)
             except Exception as exc:
                 unreadable = self._model_failed and unreadable_reply(exc)
                 if unreadable and not reread and self._turn_commands == 0 and not self.killswitch.stopped:
@@ -2550,13 +2647,17 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
-            if self.taken_over:
+            if self._replan:
                 # What was left of this turn never ran, and a done or a question
-                # in it was written for a screen the user has since changed.
+                # in it was written for a screen the user has since changed, or
+                # for the task before the user updated it.
+                self._done_summary = None
                 if self._turn_commands == 0:
-                    # Nothing of it ran: planned again after the resume, with its feedback.
+                    # Nothing of it ran: planned again with its feedback.
                     self.feedback, self.extra_images = feedback_before, images_before + self.extra_images
                     turn -= 1
+                elif not self.taken_over:
+                    await self._settle()  # updated after some lines ran: let the screen show them first
                 continue
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
@@ -2577,8 +2678,11 @@ class Brain:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
                 unchanged = (self.cfg.verify_done or acted) and await self._settle()
-                if self.taken_over:
-                    continue  # taken over while the screen settled: the user's screen is not judged
+                if self._replan:
+                    # Taken over while the screen settled (the user's screen is
+                    # not judged), or updated: the updated task gets a turn.
+                    self._done_summary = None
+                    continue
                 if unchanged:
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
@@ -2598,8 +2702,11 @@ class Brain:
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
-                if self.taken_over:
-                    continue  # taken over while it was judged: the verdict may be on what the user did
+                if self._replan:
+                    # Taken over while it was judged (the verdict may be on what
+                    # the user did), or updated: the verdict is on the old task.
+                    self._done_summary = None
+                    continue
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:
                     # The action may have succeeded. A missing verdict is no reason to repeat it.
@@ -2635,8 +2742,9 @@ class Brain:
                 break
             # Let the screen react before the next observation.
             await self._settle()
-            if not self.taken_over and self._after_repeat(changes0, result):
+            if not self._replan and self._after_repeat(changes0, result):
                 break
+        self._closed = True  # the result stands: a later update would never be planned
         result.turns = turn
         # Clocks still waiting for a screen change are not worth waiting for.
         for w in self._watchers:
