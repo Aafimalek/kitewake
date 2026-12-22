@@ -2091,6 +2091,12 @@ class Brain:
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
+                elif failed := getattr(getattr(self.provider, "timing", None), "failed", None):
+                    # The lines that arrived ran, so this turn is not planned
+                    # again: the next one plans on a new screenshot.
+                    self.print(f"model call failed after part of the reply: {str(failed)[:200]}")
+                    self._log("reply_failed", turn=turn, error=str(failed)[:500])
+                    self.feedback.append("Your last reply broke off; only the lines listed as confirmed ran.")
                 elif not guard.text.strip() and not self._stopping():
                     # A stream of role or usage events can end normally. Sending
                     # the screen again with command feedback would waste a turn.
