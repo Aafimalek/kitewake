@@ -237,6 +237,31 @@ def test_got_your_update_outlasts_the_next_turns_thinking(panel):
     assert pill(panel) == "Thinking · 4 s"
 
 
+@pytest.mark.parametrize("step", [1, 2])
+def test_stop_stays_put_when_a_short_note_over_thinking_ends(kite, step):
+    kite.begin(State.THINKING, stoppable=True)
+    kite.set_label("Thinking", step=step)
+    stop = kite.pill.stop.mapToGlobal(QPoint(0, 0))
+    kite.notice("Got your update")
+    assert kite.pill.text.text() == "Got your update" and kite.pill.stop.mapToGlobal(QPoint(0, 0)) == stop
+    wake(kite, 5)
+    assert kite.pill.text.text().endswith("5 s") and kite.pill.stop.mapToGlobal(QPoint(0, 0)) == stop
+
+
+@pytest.mark.parametrize(
+    ("says", "paused", "words"),
+    [("Waiting for you", False, "Waiting for you"), ("Paused", True, "Paused: you have control")],
+)
+def test_an_update_leaves_the_pill_of_a_task_that_waits_for_the_user_alone(panel, says, paused, words):
+    panel.ask.setText("open notepad")
+    panel.submit()
+    label(panel, says, paused)
+    resume = panel.companion.pill.resume.mapToGlobal(QPoint(0, 0))
+    panel.event_received("steer", {"text": "use the other one", "paused": paused})
+    assert pill(panel) == words and panel.companion.pill.resume.mapToGlobal(QPoint(0, 0)) == resume
+    assert panel.activity[-1].startswith("Your update: use the other one")
+
+
 def test_the_pill_names_the_step_the_activity_will_show_next(panel):
     panel.ask.setText("open notepad")
     panel.submit()

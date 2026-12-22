@@ -22,7 +22,7 @@ from history import show_history
 from hotkeys import Hotkeys
 from shortcuts import Shortcut
 from identity import VERSION
-from companion import COUNT_AFTER, Companion, State, injected, region_point
+from companion import COUNT_AFTER, GOT_UPDATE, Companion, State, injected, region_point
 from ink import Ink, anchor
 from job import Job
 from library import Library
@@ -858,15 +858,17 @@ class Panel(QWidget):
     def show_steer(self, job, data):
         """The task's answer to an update. The activity, and so History, keeps it; the pill only says it arrived,
         never its words, which are on screen. Not taken: why, and its words wait in the ask box."""
-        resumes, self.resume_with = self.resume_with == data["text"], None
+        resumes = self.resume_with == data["text"]
+        if resumes:  # any other answer is a spoken update's: the typed one still resumes the task when it is taken
+            self.resume_with = None
         if "error" in data:
             self.append(data["error"])
             if not self.ask.text():
                 self.ask.setText(data["text"])
             return
-        waits = data["paused"] and not resumes
+        waits = data["paused"] and not resumes and self.resume_with is None
         self.append("Your update: " + data["text"] + ("  ·  it applies when you resume" if waits else ""))
-        self.companion.notice("Got your update")
+        self.companion.notice(GOT_UPDATE)
         if resumes:
             self.resume_task()
 

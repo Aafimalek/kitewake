@@ -75,6 +75,7 @@ DAMPING = 2 * 0.6 * (2 * math.pi / 0.2)
 RETURN_FLIGHT = 40  # px: a kite this far from the pointer after a hold flies back instead of springing
 COUNT_AFTER = 2  # seconds of Thinking before the pill counts them: a quick answer never shows a number
 NOTE_FOR = 4.0  # seconds a note (notice) stays on the pill
+GOT_UPDATE = "Got your update"  # the note for an update to the running task
 
 
 def flight_seconds(distance, factor=1.0):
@@ -353,23 +354,25 @@ class Pill(QWidget):
             " QPushButton#run {padding:2px 9px; border-radius:9px; font-size:12px}"
         )
 
-    def show_state(self, state, text, stoppable, resumable=False, name=None, counts=False):
+    def show_state(self, state, text, stoppable, resumable=False, name=None, counting=""):
         self.dot.setStyleSheet(f"color:{state.dot}")
-        self.say(text, name or text, counts)
+        self.say(text, name or text, counting)
         self.resume.setVisible(resumable)
         self.stop.setVisible(stoppable)
+        self.layout().setContentsMargins(10, 4, 4 if stoppable or resumable else 12, 4)  # words need more room
         self.adjustSize()
 
-    def say(self, text, name, counts=False):
-        """name: what a screen reader hears, when the text counts seconds it should not read out each time. counts:
-        the text keeps room for its seconds from the start, so Stop never moves from under the pointer."""
+    def say(self, text, name, counting=""):
+        """name: what a screen reader hears, when the text counts seconds it should not read out each time.
+        counting: the words that seconds follow while the task thinks. The text keeps room for both from the start,
+        under a note too, so Stop never moves from under the pointer."""
         if name != self.text.accessibleName():  # an unchanged name is not announced again
             self.text.setAccessibleName(name)
         room = 0
-        if counts:
+        if counting:
             self.text.ensurePolished()  # with the style sheet's font
             advance = self.text.fontMetrics().horizontalAdvance
-            room = max(advance(f"{name} · {str(digit) * 3} s") for digit in range(10)) + 1
+            room = max(advance(GOT_UPDATE), *(advance(f"{counting} · {str(digit) * 3} s") for digit in range(10))) + 1
         if text != self.text.text() or room != self.text.minimumWidth():
             self.text.setMinimumWidth(room)
             self.text.setText(text)
@@ -464,24 +467,28 @@ class Companion:
             self.halt()
         yours = self.task and state == State.TAKEN_OVER
         stoppable = self.task and (self.stoppable or yours)
-        self.pill.show_state(state, self.words(), stoppable, yours, self.words(counted=False), self.thinking)
+        self.pill.show_state(state, self.words(), stoppable, yours, self.words(counted=False), self.counting)
         self.kite.set_paused(yours)
         self.refresh()
 
     def notice(self, text):
         """Say `text` on the pill for a few seconds over what the task does, which it says again after. A state
-        that needs the user, or the task's end, takes the pill back at once. In any other state it stays until the
-        next one."""
+        that needs the user, or the task's end, takes the pill back at once, and never gives it to a note."""
         if self.task and self.state in (State.THINKING, State.WORKING):
             self.note, self.note_until = text, self.clock() + NOTE_FOR
             self.set_state(self.state, self.text, self.step)
-        else:
-            self.set_state(self.state, text)
 
     @property
     def thinking(self):
         """A task waits for its model: the pill counts the seconds."""
         return self.task and self.state == State.THINKING and self.text == State.THINKING.value
+
+    @property
+    def counting(self):
+        """While a task thinks, the words its seconds follow, whatever note is over them. Empty otherwise."""
+        if not self.thinking:
+            return ""
+        return " · ".join([self.text] + ([f"step {self.step}"] if self.step > 1 else []))
 
     def words(self, now=None, counted=True):
         """What the pill says. While a task thinks, which step it plans and, after a moment, for how long: never
@@ -490,9 +497,8 @@ class Companion:
             return self.note
         if not self.thinking:
             return self.text
-        parts = [self.text] + ([f"step {self.step}"] if self.step > 1 else [])
         seconds = int((self.clock() if now is None else now) - self.since)
-        return " · ".join(parts + ([f"{seconds} s"] if counted and seconds >= COUNT_AFTER else []))
+        return self.counting + (f" · {seconds} s" if counted and seconds >= COUNT_AFTER else "")
 
     @property
     def still(self):
@@ -619,7 +625,7 @@ class Companion:
         if self.state == State.IDLE:
             self.pill.hide()
         else:
-            self.pill.say(self.words(now), self.words(now, counted=False), self.thinking)
+            self.pill.say(self.words(now), self.words(now, counted=False), self.counting)
             self.pill.move(self.pill_place())
             self.pill.show()
         if moving or talking:

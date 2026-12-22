@@ -174,8 +174,6 @@ class Request:
             raise ValueError("Unknown mode.")
         if self.speed not in ("careful", "normal") or self.pointer not in ("sensitive", "standard", "assistive"):
             raise ValueError("Choose a speed and pointer tolerance in Safety.")
-        if self.chatgpt_speed not in ("balanced", "fast", "fastest"):
-            raise ValueError("Choose a ChatGPT speed in Settings > Models.")
         if self.talk and Shortcut.parse(self.talk) is None:
             raise ValueError("Choose the talk shortcut again in Personalize.")
         if self.mode == "background" and not self.target:
@@ -430,6 +428,8 @@ class Desktop:
                 await aclose_all()
 
     async def connect(self):
+        from freefall.providers.chatgpt import SPEEDS
+
         r = self.req
         cfg = Config(
             provider=r.model,
@@ -438,7 +438,7 @@ class Desktop:
             grounder="",
             stt_language=r.language,
             codex_bin="windows-store",
-            codex_speed=r.chatgpt_speed,
+            codex_speed=r.chatgpt_speed if r.chatgpt_speed in SPEEDS else "balanced",  # a stored value may be damaged
         )
         intent = r.instant_intent()
         quiet = intent is not None or r.insert

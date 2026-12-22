@@ -4,7 +4,7 @@ Kitewake is a Windows tray app for desktop tasks. Type or dictate a request, cho
 
 Kitewake is an independent fork of [Freefall](https://github.com/walidboulanouar/freefall). Thanks to [walidboulanouar](https://github.com/walidboulanouar) and the Freefall contributors for the original project. The [Freefall 0.3.0 source](https://github.com/walidboulanouar/freefall/tree/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a) provides the planner, safety checks, and native Windows client. Kitewake adds the desktop interface, offline Windows dictation, and a separate installer. See the [credits](CREDITS.md) and [MIT license](LICENSE).
 
-**Preview 0.9.0 · Windows x64.** Tested on Windows 11. Targets Windows 10 22H2 and Windows 11 on Intel and AMD laptops and desktops. Windows on ARM, 32-bit Windows, remote sessions and Windows Server are unverified. Use an interactive, non-elevated desktop with a working graphics driver.
+**Preview 0.9.1 · Windows x64.** Tested on Windows 11. Targets Windows 10 22H2 and Windows 11 on Intel and AMD laptops and desktops. Windows on ARM, 32-bit Windows, remote sessions and Windows Server are unverified. Use an interactive, non-elevated desktop with a working graphics driver.
 
 <img src="desktop/preview.png" width="420" alt="Kitewake showing the offline demo and Built on Freefall button">
 
@@ -16,8 +16,8 @@ Download the `Kitewake-Windows-x64` artifact from the **Windows desktop** workfl
 
 Choose one package. Both include Python, Qt, the native worker, and the speech helper.
 
-- **Installer**. Open `Kitewake-0.9.0-x64.msi` and launch **Kitewake** from Start. Windows installs it under `%LOCALAPPDATA%\Kitewake` for your account.
-- **Portable**. Extract all of `Kitewake-0.9.0-x64.zip` and run `Kitewake\Kitewake.exe`. Keep `_internal` beside the executable.
+- **Installer**. Open `Kitewake-0.9.1-x64.msi` and launch **Kitewake** from Start. Windows installs it under `%LOCALAPPDATA%\Kitewake` for your account.
+- **Portable**. Extract all of `Kitewake-0.9.1-x64.zip` and run `Kitewake\Kitewake.exe`. Keep `_internal` beside the executable.
 
 If you installed this fork's **Freefall Desktop** MSI, quit the old app before you run the Kitewake installer. The MSI upgrades that installation and preserves your settings, saved keys, and library. The upstream Freefall command-line client has a separate installer and remains unchanged.
 
@@ -33,7 +33,7 @@ If you installed this fork's **Freefall Desktop** MSI, quit the old app before y
 - To try private capture, open a blank Notepad document and choose **Notepad** from the target list. Ask “What app is shown?” An empty target shares the selected display. The primary display is selected initially. By default, Kitewake asks before capture and names the recipients.
 - For dictation on your PC, open **Voice** during setup or in **Settings**. Under **Hold to talk**, choose `parakeet:v3`, `whisper:small`, `whisper:turbo` or `canary:180m-flash`. Select **Download** and wait for the model to finish, then save your choice. Kitewake verifies each file from Hugging Face. It stores the files in `~/.freefall/models` unless you set `FREEFALL_MODELS_DIR`. If you haven't picked a recognizer, Kitewake prefers a downloaded model, starting with Parakeet.
 - Hold the mic while you speak. Release it, review the transcript and press Enter. Downloaded models and the **Windows offline** fallback keep audio on this PC. The transcript goes to your planner when you submit it. Cloud dictation sends audio to the service you choose. The separate `whisper-local` option needs a server on port 8178. If you unplug a microphone, Kitewake uses the system default. **Voice** also lets you choose a Windows voice and reading speed and **Play a test reply**.
-- To change a task while it runs, type in the command box and press Enter or **Send**, or hold the mic or the talk shortcut and speak. The planner follows your update from its next step. Steps it had planned but not yet sent are dropped. The mode, app, display and safety settings stay as they were. In Drive and Dry-run, holding the talk shortcut does not pause the task when **Submit dictation as soon as I release the shortcut** is on, so a spoken update applies while the task keeps running. While you hold a shortcut that includes Ctrl, Alt, Shift or Win, Kitewake sends no clicks or keys. With that setting off, or when you type, you use the panel, so the task pauses first. While it is paused, the button reads **Send and resume**: it sends your update and resumes the task in one step. The activity and History keep your update. The companion only says **Got your update**.
+- To change a task while it runs, type in the command box and press Enter or **Send**, or hold the mic or the talk shortcut and speak. The planner follows your update from its next step. Steps it had planned but not yet sent are dropped. The mode, app, display and safety settings stay as they were. In Drive and Dry-run, holding the talk shortcut does not pause the task when **Submit dictation as soon as I release the shortcut** is on, so a spoken update applies while the task keeps running. While you hold a shortcut that includes Ctrl, Alt, Shift or Win, Kitewake sends no clicks or keys. With that setting off, or when you type, you use the panel, so the task pauses first. While it is paused, the button reads **Send and resume**: it sends your update and resumes the task in one step. The activity and History keep your update. While the task works, the companion only says **Got your update**.
 - While a task runs, the activity lists each step and how long it took. While the model plans the next step, the last row counts the seconds of the wait.
 - **Start Live** streams microphone audio and the selected screen scope to Gemini Live or OpenAI Realtime until stopped. It needs the corresponding key, audio input and output, and a supported model. Delegated tasks can also use the planner and decision model.
 
@@ -106,7 +106,7 @@ Use PowerShell 7, 64-bit CPython 3.13, Rust MSVC, Visual Studio C++ Build Tools 
 py -3.13 -m venv .venv
 .venv\Scripts\python -m pip install -r desktop\requirements.txt -e ".[voice,dev,local-stt]"
 .\desktop\build.ps1
-.\dist\0.9.0\Kitewake\Kitewake.exe
+.\dist\0.9.1\Kitewake\Kitewake.exe
 ```
 
 Use `.\desktop\build.ps1 -PortableOnly` to skip WiX. The script runs the frozen demo before packaging. See [Contributing](CONTRIBUTING.md) for the faster development loop, test matrix and review rules. [MIT license](LICENSE) © Freefall contributors. The build ships dependency notices and dynamically linked Qt libraries.

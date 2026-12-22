@@ -629,10 +629,10 @@ def test_a_model_the_account_does_not_list_or_codex_refused_is_never_asked():
 
 
 # ------------------------------------------------------------ what a claim costs
-def streamed(text, cut_claims, size=4):
+def streamed(text, cut_claims, size=4, phase="final_answer"):
     """(what went out, after how many characters) as `text` arrives in pieces, and whether it ended as a claim."""
     reply, out = chatgpt.ReplyLines(cut_claims), []
-    reply.start({"id": "a"})
+    reply.start({"id": "a", "phase": phase})
     for i in range(0, len(text), size):
         out += [(str(line).strip(), i + size) for line in reply.feed("a", text[i : i + size])]
         if reply.claimed:
@@ -645,7 +645,7 @@ def test_a_claim_goes_out_as_its_done_begins(done):
     """The summary of a claim is 0.3 to 0.5 s of writing about a screen the planner has not seen."""
     out, claimed = streamed(f"press #3\n{done}", True)
     assert claimed and [line for line, _ in out] == ["press #3", "done"]
-    assert out[-1][1] <= len("press #3\ndone ") + 4
+    assert out[-1][1] <= len(f"press #3\n{done}") - len("Added Grace") + 4  # not the whole summary
 
 
 def test_mouse_lines_go_out_together_once_done_begins():
@@ -663,7 +663,22 @@ def test_a_done_the_planner_wrote_looking_at_the_result_keeps_its_summary(text):
     assert not claimed and out[-1][0] == 'done "Added"'
 
 
-@pytest.mark.parametrize("text", ["press #3\ntask done 3", 'press #3\nsay "done with it"', "press #3\ndonetsk"])
+def test_a_done_after_prose_is_no_claim_and_lets_no_command_after_it_out():
+    """What follows prose may quote the screen, so no command after it runs."""
+    text = 'press #3\nThe page says:\nclick 4 6\ndone "Added"'
+    out, claimed = streamed(text, True)
+    assert not claimed and [line for line, _ in out if line.startswith(("click", "done"))] == []
+
+
+def test_a_done_in_a_message_not_called_the_final_answer_is_no_claim():
+    """It may turn out to be commentary, which is not the reply."""
+    assert streamed('press #3\ndone "Added"', True, phase=None)[1] is False
+    assert streamed('press #3\ndone "Added"', True, phase="commentary")[1] is False
+
+
+@pytest.mark.parametrize(
+    "text", ["press #3\ntask done 3", 'press #3\nsay "done with it"', "press #3\nDone with the form"]
+)
 def test_only_a_done_line_is_a_claim(text):
     assert not streamed(text, True)[1]
 
@@ -679,9 +694,8 @@ def test_a_claim_ends_the_step_and_stops_codex_there():
 
         async def on_turn(t):
             for kind in ("userMessage", "agentMessage"):
-                await t.from_codex.put(
-                    {"method": "item/started", "params": {"threadId": "T", "item": {"type": kind, "id": "a"}}}
-                )
+                item = {"type": kind, "id": "a", "phase": "final_answer"}
+                await t.from_codex.put({"method": "item/started", "params": {"threadId": "T", "item": item}})
             delta = dict(threadId="T", itemId="a", delta='press #3\ndone "Ad')  # and the rest never comes
             await t.from_codex.put({"method": "item/agentMessage/delta", "params": delta})
 

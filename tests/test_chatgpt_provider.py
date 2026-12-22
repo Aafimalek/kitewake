@@ -423,6 +423,7 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
 def reply_text(*deltas):
     """What a reply streamed in these pieces runs, once it has arrived whole."""
     reply = chatgpt.ReplyLines()
+    reply.start({"id": "a", "phase": "final_answer"})
     return [line for d in deltas for line in reply.feed("a", d)] + reply.end()
 
 
@@ -430,7 +431,7 @@ def test_reply_lines_are_cleaned_and_capped():
     assert reply_text("press ctrl+t\n \n\n  wait 10  \r\na") == ["press ctrl+t\n", "wait 10\n", "a\n"]
     assert reply_text(" \n") == [] and reply_text() == []
     assert len(reply_text("wait 1\n" * 100)) == chatgpt.MAX_LINES_PER_REPLY
-    assert reply_text("x" * 5000) == ["x" * chatgpt.MAX_LINE_CHARS + "\n"]
+    assert reply_text('type "' + "x" * 5000) == ['type "' + "x" * (chatgpt.MAX_LINE_CHARS - 6) + "\n"]
 
 
 @pytest.mark.parametrize("size", [1, 2, 3, 7, 1000])
@@ -598,6 +599,7 @@ def test_lines_at_a_screenshot_position_wait_for_the_whole_reply():
     """A click that goes out alone changes the screen before the next one is
     written, and the stale-target check refuses that one: a step lost."""
     reply = chatgpt.ReplyLines()
+    reply.start({"id": "a", "phase": "final_answer"})
     written = "press #2\nclick 10 20\nclick 30 40\npress tab\n"
     assert reply.feed("a", written) == ["press #2\n"]
     assert reply.end() == ["click 10 20\n", "click 30 40\n", "press tab\n"]
@@ -644,15 +646,132 @@ def test_the_line_being_written_when_a_turn_breaks_off_never_runs(status):
         await send_all(t, *message("press tab\nclick 640 3")[:-1], note("turn/completed", turn=ended))
 
     async def consume(p):
-        got = []
-        try:
-            async for chunk in p.stream(MSGS):
-                got.append(chunk)
-        except ProviderError as exc:
-            assert status == "failed" and "stream reset" in str(exc)
-        return got
+        return await collect_chunks(p), p.timing.failed
 
-    assert run_memory(turn, consume)[0] == ["press tab\n"]
+    (chunks, failed), _ = run_memory(turn, consume)
+    assert chunks == ["press tab\n"]
+    assert (failed is None) == (status == "interrupted")  # the brain says so and plans the next turn
+
+
+FAILURES = {
+    "error": lambda: note("error", error={"message": "connection lost"}, willRetry=False),
+    "turn": lambda: note("turn/completed", turn={"id": "U", "status": "failed", "error": {"message": "lost"}}),
+    "process": lambda: None,
+}
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_failure_before_any_line_ran_is_an_error(how):
+    async def turn(t):
+        await send_all(t, *message("press ta")[:-1], FAILURES[how]())
+
+    async def consume(p):
+        with pytest.raises(ProviderError):
+            await collect_chunks(p)
+
+    run_memory(turn, consume)
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_failure_after_a_line_ran_ends_the_step_and_not_the_task(how):
+    async def turn(t):
+        await send_all(t, *message("press tab\npress ret")[:-1], FAILURES[how]())
+
+    async def consume(p):
+        return await collect_chunks(p), p.timing.failed
+
+    (chunks, failed), t = run_memory(turn, consume)
+    assert chunks == ["press tab\n"] and failed
+    assert len(sent_params(t.sent, "turn/start")) == 1
+
+
+def test_a_tool_after_a_line_ran_still_stops_the_task():
+    async def turn(t):
+        tool = {"type": "commandExecution", "id": "x", "command": "ls"}
+        await send_all(t, *message("press tab\npress ret")[:-1], note("item/started", item=tool))
+
+    async def consume(p):
+        with pytest.raises(ProviderError, match="does not allow"):
+            await collect_chunks(p)
+
+    run_memory(turn, consume)
+
+
+@pytest.mark.parametrize(
+    "text, runs",
+    [
+        ("The page says:\npress return", ["The page says:\n"]),
+        ('press tab\nThe page says:\npress return\ndone "ok"', ["press tab\n", "The page says:\n"]),
+        ("click 5 5\nDone.\nclick 6 6", ["click 5 5\n", "Done.\n"]),
+        ("# Plan\npress return", ["# Plan\n"]),
+        ("```\npress tab\n```", ["```\n", "press tab\n", "```\n"]),  # a fence is not prose
+        ("press tab\nclick me\npress return", ["press tab\n", "click me\n"]),
+    ],
+)
+def test_no_command_after_prose_runs(text, runs):
+    """Prose can quote the screen, and a quoted line can read as a command. Codex had a tool for commands, and
+    text beside it never ran."""
+    from freefall.commands import LineParser, Rejected
+
+    async def turn(t):
+        await send_all(t, *message(text), usage())
+
+    chunks, _ = run_memory(turn, collect_chunks)
+    assert chunks == runs
+    parsed = LineParser().feed("".join(chunks))
+    assert not any(p.raw == "press return" for p in parsed) and not any(isinstance(p, Rejected) for p in parsed)
+
+
+def test_prose_holds_back_the_lines_after_it_at_once():
+    async def turn(t):
+        await send_all(t, *message("The page says:\npress return\npress tab\n")[:-1])  # still writing
+
+    async def consume(p):
+        gen = p.stream(MSGS)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.2):
+                await gen.__anext__()
+
+    run_memory(turn, consume)
+
+
+@pytest.mark.parametrize("lost", ["retry", "retry-with-commentary"])
+def test_a_connection_lost_after_the_message_was_finished_loses_nothing(lost):
+    async def turn(t):
+        chat = message("Looking.", item="c", phase="commentary") if lost != "retry" else []
+        await send_all(t, *chat, *message('press tab\nclick 5 5\ndone "ok"'))
+        await send_all(t, note("error", error={"message": "stream reset"}, willRetry=True))
+
+    chunks, t = run_memory(turn, collect_chunks)
+    assert chunks == ["press tab\n", "click 5 5\n", 'done "ok"\n']
+    assert any(m.get("method") == "turn/interrupt" for m in t.sent)  # Codex does not ask the model again
+
+
+def test_a_reply_the_model_could_not_finish_never_runs_its_last_line():
+    """Codex can report a message as completed although the model was stopped inside it."""
+
+    async def turn(t):
+        cut = {"message": "Incomplete response returned, reason: max_output_tokens"}
+        await send_all(t, *message("press tab\nclick 640 3"), note("error", error=cut, willRetry=True))
+        await send_all(t, note("turn/completed", turn=COMPLETED))
+
+    assert run_memory(turn, collect_chunks)[0] == ["press tab\n"]
+
+
+def test_a_message_called_commentary_only_when_it_is_finished_never_runs():
+    async def turn(t):
+        started, *pieces, finished = message("press return\nLooking.\n", item="c", phase=None)
+        finished["params"]["item"]["phase"] = "commentary"
+        await send_all(t, started, *pieces, finished, *message("press tab"), usage())
+
+    assert run_memory(turn, collect_chunks)[0] == ["press tab\n"]
+
+
+def test_a_message_without_a_phase_runs_when_it_is_finished():
+    async def turn(t):
+        await send_all(t, *message("press tab\npress return", phase=None), usage())
+
+    assert run_memory(turn, collect_chunks)[0] == ["press tab\n", "press return\n"]
 
 
 def test_commentary_never_runs_next_to_the_reply():
@@ -668,7 +787,7 @@ def test_a_reply_written_only_as_commentary_waits_for_the_turn_to_end():
         chat = message('press tab\ndone "ok"', phase="commentary")
         await send_all(t, *chat, usage(), note("turn/completed", turn=COMPLETED))
 
-    assert run_memory(turn, collect_chunks)[0] == ['press tab\ndone "ok"\n']
+    assert run_memory(turn, collect_chunks)[0] == ["press tab\n", 'done "ok"\n']
 
 
 def test_two_messages_in_one_reply_run_in_order():
@@ -706,8 +825,8 @@ async def numbered_codex(t: MemoryTransport, refuse=(), unanswered=(), stalled=(
             await t.from_codex.put({"id": rid, "result": {"turn": {"id": "U", "status": "inProgress"}}})
             await t.from_codex.put({"method": "item/started", "params": {**on, "item": {"type": "userMessage"}}})
             await asyncio.sleep(0.05)  # the model writes its reply
-            line = {**on, "itemId": "a", "delta": "click 10 10"}
-            await t.from_codex.put({"method": "item/agentMessage/delta", "params": line})
+            for event in message("click 10 10"):
+                await t.from_codex.put({**event, "params": {**event["params"], **on}})
             await t.from_codex.put({"method": "thread/tokenUsage/updated", "params": {**on, "tokenUsage": USAGE}})
         elif m == "turn/interrupt":
             await t.from_codex.put({"id": rid, "result": {}})
@@ -818,10 +937,9 @@ class SpeedCodex(MemoryTransport):
             result = {"thread": {"id": f"T{len(self.asked)}"}}
         elif m == "turn/start":
             result = {"turn": {"id": "U"}}
-            line = {**on, "itemId": "a", "delta": "click 10 10"}
             out = [
                 {"method": "item/started", "params": {**on, "item": {"type": "userMessage"}}},
-                {"method": "item/agentMessage/delta", "params": line},
+                *({**e, "params": {**e["params"], **on}} for e in message("click 10 10")),
                 {"method": "thread/tokenUsage/updated", "params": {**on, "tokenUsage": USAGE}},
             ]
             if refuse == "warning":
@@ -830,7 +948,7 @@ class SpeedCodex(MemoryTransport):
                 failed = {"status": "failed", "error": {"message": self.error}}
                 out = [{"method": "turn/completed", "params": {**on, "turn": failed}}]
             if refuse == "late":
-                out.insert(0, {"method": "item/agentMessage/delta", "params": {**line, "delta": self.written}})
+                out[:0] = [{**e, "params": {**e["params"], **on}} for e in message(self.written)[:-1]]
         elif m == "turn/interrupt":
             result = {}
         else:
@@ -901,12 +1019,19 @@ def test_a_changed_speed_never_runs_on_the_thread_started_ahead_for_the_old_one(
 
 
 @pytest.mark.parametrize("speed", ["fast", "fastest"])
-@pytest.mark.parametrize("rows", [[model_row("large")], [], None])
+@pytest.mark.parametrize("rows", [[model_row("large")], []])
 def test_an_account_without_the_fast_model_stays_balanced_and_is_told_once(speed, rows):
     out, notices, t = run_speed([speed], steps=2, rows=rows)
     assert out == [CLICK, CLICK]
     assert set(t.asked) == {(None, None)}
     assert len(notices) == 1 and "does not list gpt-6-luna" in notices[0] and "Balanced" in notices[0]
+
+
+@pytest.mark.parametrize("speed", ["fast", "fastest"])
+def test_a_model_list_that_cannot_be_read_is_not_called_a_missing_model(speed):
+    out, notices, t = run_speed([speed], steps=2, rows=None)
+    assert out == [CLICK, CLICK] and set(t.asked) == {(None, None)}
+    assert notices == ["Kitewake could not read the model list from Codex, so this task runs at Balanced speed."]
 
 
 def test_a_model_without_the_priority_tier_runs_without_it():
@@ -926,21 +1051,8 @@ def test_a_refused_priority_tier_shows_codex_words_and_the_task_goes_on_without_
 
 def test_a_tier_refused_after_a_line_went_out_never_plans_the_step_again():
     """The line has run by then. A second turn would plan on a screenshot from before it."""
-    got = []
-
-    async def go():
-        t = SpeedCodex(refuse="late", written="press tab\npress ret")
-        p = chatgpt.ChatGPTProvider(speed="fastest", argv=["codex", "app-server"], transport_factory=lambda *_: t)
-        try:
-            with pytest.raises(ProviderError, match="Service tier"):
-                async for line in p.stream(MSGS):
-                    got.append(line)
-        finally:
-            await chatgpt.close_all()
-        return t
-
-    t = asyncio.run(go())
-    assert got == ["press tab\n"]
+    out, _, t = run_speed(["fastest"], refuse="late", written="press tab\npress ret")
+    assert out == [["press tab\n"]]
     assert len(sent_params(t.sent, "turn/start")) == 1
 
 
@@ -951,6 +1063,13 @@ def test_a_tier_refused_before_any_line_went_out_plans_the_step_once_more_withou
     assert out == [CLICK] and len(notices) == 1
     turns = [p["threadId"] for p in sent_params(t.sent, "turn/start")]
     assert [t.threads[i].get("serviceTier") for i in turns] == ["priority", None]
+
+
+def test_a_codex_that_does_not_know_the_priority_tier_still_runs_the_task():
+    error = "Invalid request: unknown variant `priority`, expected `fast` or `flex`"
+    out, notices, t = run_speed(["fastest"], refuse="thread/start", error=error)
+    assert out == [CLICK] and t.asked[1] == ("gpt-6-luna", None)
+    assert len(notices) == 1 and error in notices[0]
 
 
 def test_codex_leaving_the_tier_out_is_shown_and_the_step_runs_once():
@@ -964,9 +1083,10 @@ def test_another_failure_at_the_priority_tier_is_not_retried():
         run_speed(["fastest"], refuse="turn", error="You have hit your usage limit.")
 
 
-def test_a_fast_model_the_plan_refuses_points_to_speed_not_to_a_model_the_user_never_picked():
+@pytest.mark.parametrize("where", ["thread/start", "turn/start", "turn"])
+def test_a_fast_model_the_plan_refuses_points_to_speed_not_to_a_model_the_user_never_picked(where):
     with pytest.raises(ProviderError, match="Set Speed to Balanced") as caught:
-        run_speed(["fastest"], refuse="turn", error=PLAN_MODEL_ERROR)
+        run_speed(["fastest"], refuse=where, error=PLAN_MODEL_ERROR)
     assert 'Set the model to "default"' not in str(caught.value)
 
 
@@ -1117,6 +1237,31 @@ PLAN_MODEL_ERROR = json.dumps(
     },
     separators=(",", ":"),
 )
+
+
+@pytest.mark.parametrize("retried", [False, True])
+@pytest.mark.parametrize("fence", [False, True])
+def test_a_long_json_answer_for_a_decider_arrives_whole(retried, fence):
+    """structured:chatgpt: reads the reply as JSON: no cap on lines or their length, and a retry adds nothing."""
+    from freefall.decide import Question
+    from freefall.decide.structured import StructuredDecider
+
+    questions = [Question(name=f"q{i}", kind="predicate", instructions="?") for i in range(12)]
+    rows = [{"name": q.name, "type": "predicate", "probability": 0.5, "why": "press return " * 200} for q in questions]
+    text = json.dumps({"answers": rows}, indent=1)
+    assert text.count("\n") > chatgpt.MAX_LINES_PER_REPLY
+    text = f"```json\n{text}\n```" if fence else text
+
+    async def turn(t):
+        if retried:
+            await send_all(t, *message(text, size=400)[:20], note("error", error={"message": "reset"}, willRetry=True))
+        await send_all(t, *message(text, item="b", size=400), usage())
+
+    async def consume(p):
+        return await StructuredDecider(p).decide(questions)
+
+    answers, _ = run_memory(turn, consume)
+    assert [a.probability for a in answers] == [0.5] * 12
 
 
 @pytest.mark.parametrize(

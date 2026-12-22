@@ -423,6 +423,15 @@ def test_the_whole_pill_stays_on_the_kites_screen(kite, monkeypatch, at, screen)
     assert not box.intersects(pill.geometry())  # nor its label
 
 
+def test_words_with_no_button_after_them_keep_clear_of_the_pills_round_end(kite):
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=False)
+    kite.set_state(State.WORKING, "Clicking Save and close")
+    assert kite.pill.width() - kite.pill.text.geometry().right() > 10
+    kite.begin(State.WORKING, stoppable=True)
+    assert kite.pill.width() - kite.pill.stop.geometry().right() <= 5  # a button fits the end itself
+
+
 def test_stop_ignores_a_press_the_worker_posted(kite, monkeypatch):
     monkeypatch.setattr("companion.injected", lambda: True)
     kite.configure(True, False, "Normal")
@@ -564,6 +573,28 @@ def test_a_paint_that_keeps_failing_logs_once_and_never_its_message():
     assert done.returncode == 0, done.stderr[-2000:]
     count, line = done.stdout.splitlines()
     assert count == "1" and line.startswith("Painting Ink failed: ValueError at ") and "model wrote" not in line
+
+
+def test_a_drawing_that_cannot_be_painted_is_not_painted_again_until_one_ends(ink, monkeypatch, paint_errors):
+    clock, painted = Clock(), []
+    monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
+
+    def broken(*args):
+        painted.append(clock.t)
+        raise ValueError
+
+    monkeypatch.setattr(ink, "paint", broken)
+    ink.draw(REGION, "box", dict(x=20, y=20, w=40, h=40), ttl=5)
+    ink.grab()
+    assert painted and 4990 <= ink.clock.interval() <= 5010  # until it ends, not 30 times a second
+    clock.t += 5.1
+    ink.tick()
+    assert not ink.marks and not ink.isVisible() and not ink.clock.isActive()
+    ink.draw(REGION, "box", dict(x=20, y=20, w=40, h=40, keep=True))
+    ink.grab()
+    assert not ink.clock.isActive()  # one that stays never wakes it
+    assert len(paint_errors) == 1
+    paint_errors.clear()  # the failure this test caused
 
 
 def test_stationary_ink_waits_for_the_earliest_fade(ink, monkeypatch):
