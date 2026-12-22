@@ -4,13 +4,13 @@ Kitewake 0.9.0 starts acting on ChatGPT's answer sooner, adds a speed choice, an
 
 ## Faster ChatGPT steps
 
-Kitewake now reads ChatGPT's commands while the model writes them, and starts the first one at once. On one Windows laptop, the first command arrived after a median of 2.8 seconds instead of 3.3 seconds, and the whole answer after 3.0 seconds instead of 3.3 seconds. From the first command that aims at a position on the screenshot, Kitewake waits for the whole answer, so each click still matches what the model saw. [See the measurements](https://github.com/Aafimalek/kitewake/blob/desktop-v0.9.0/desktop/performance/streamed-commands.md).
+Kitewake now reads ChatGPT's commands while the model writes them, so typing, keys and named controls can start before the answer ends. On one Windows laptop, the first command arrived after a median of 2.8 seconds instead of 3.3 seconds, and the whole answer after 3.0 seconds instead of 3.3 seconds. From the first command that aims at a position on the screenshot, Kitewake waits for the whole answer, so each click still matches what the model saw. Tasks made only of such clicks gain about 0.3 seconds per step. [See the measurements](https://github.com/Aafimalek/kitewake/blob/desktop-v0.9.0/desktop/performance/streamed-commands.md).
 
 ## Choose your ChatGPT speed
 
 In **Settings > Models**, choose a **Speed** for the ChatGPT planner. Kitewake keeps **Balanced** until you change it.
 
-- **Balanced** works as before.
+- **Balanced** uses the same model as before.
 - **Fast** uses `gpt-6-luna`. In tests on one-click steps, it answered about 1.5 seconds sooner per step. It may need more tries on hard tasks.
 - **Fastest** also asks for priority service, which uses more of your ChatGPT plan.
 
