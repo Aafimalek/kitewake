@@ -275,6 +275,12 @@ def install(
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
+    # What a download left behind when its process was ended: up to 650 MB each. Windows does not let go of a file
+    # that another download still writes; elsewhere the file's age has to tell.
+    for part in folder.glob("*.part"):
+        with contextlib.suppress(OSError):
+            if os.name == "nt" or time.time() - part.stat().st_mtime > 3600:
+                part.unlink()
     total = sum(size for _, size, _ in model.files.values())
     done = 0
     client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))

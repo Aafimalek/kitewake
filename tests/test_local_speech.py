@@ -148,6 +148,16 @@ def test_overlapping_speech_installs_keep_each_download_intact(files):
     assert not list(folder.glob("*.part"))
 
 
+def test_what_a_killed_download_left_is_removed_by_the_next_one(files):
+    folder = local_speech.model_dir(SPEC)
+    folder.mkdir(parents=True)
+    left = folder / "a.onnx.k3x9.part"
+    left.write_bytes(b"a" * 4000)
+    os.utime(left, (0, 0))
+    local_speech.install(SPEC, http=web(files))
+    assert sorted(p.name for p in folder.iterdir()) == ["a.onnx", "vocab.txt"]
+
+
 def test_a_wrong_or_failed_download_never_looks_installed(files):
     with pytest.raises(local_speech.LocalSpeechError, match="not the expected"):
         local_speech.install(SPEC, http=web({**files, "a.onnx": b"x" * 5000}))
