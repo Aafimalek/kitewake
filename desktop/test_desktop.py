@@ -185,6 +185,22 @@ def test_the_log_says_why_a_task_failed(monkeypatch, code, logged):
     assert lines == [logged]
 
 
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [(RuntimeError("Permission declined."), "Permission declined."), (OSError("disk full"), "OSError: disk full")],
+)
+def test_the_user_reads_kitewakes_own_errors_without_a_class_name(monkeypatch, error, shown):
+    from job import Job
+
+    job, seen, logged = Job(Request("scroll down", "ollama:fixture", mode="drive")), [], []
+    job.event.connect(lambda kind, data: seen.append((kind, data["message"])))
+    monkeypatch.setattr(job.engine, "run", AsyncMock(side_effect=error))
+    monkeypatch.setattr("job.log.error", lambda text, *args: logged.append(text % args))
+    job.run()
+    assert seen == [("error", shown)]
+    assert logged == [f"drive task failed: {type(error).__name__}: {error}"]
+
+
 def test_the_spoken_click_uses_the_release_point_on_the_selected_display(monkeypatch):
     from types import SimpleNamespace
 

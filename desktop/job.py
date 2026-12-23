@@ -106,8 +106,13 @@ class Job(QThread):
             return  # Stop cancelled the task: the result stays "Stopped"
         except Exception as exc:
             self.result = "Failed"
-            self.event.emit("error", {"message": error_text(exc)})
-            log.error("%s failed: %s", self.kind, error_text(exc))  # error_text is already redacted and cut
+            text = error_text(exc)  # already redacted and cut
+            # What Kitewake raises itself is written for the user. The class is for the log.
+            words = (
+                text.removeprefix(f"{type(exc).__name__}: ") if isinstance(exc, (RuntimeError, ValueError)) else text
+            )
+            self.event.emit("error", {"message": words})
+            log.error("%s failed: %s", self.kind, text)
         finally:
             reason = self.engine.reason if self.result == "Failed" else ""
             log.info("%s %s%s", self.kind, self.result, f" ({reason})" if reason else "")
