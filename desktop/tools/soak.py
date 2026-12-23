@@ -15,6 +15,7 @@ import argparse
 import base64
 import ctypes
 import gc
+import logging
 import os
 import struct
 import sys
@@ -324,6 +325,7 @@ def main():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         os.environ["LOCALAPPDATA"] = scratch
         app = QApplication([])
+        logging.getLogger("kitewake").addHandler(logging.NullHandler())  # else each failure goes to the console
         soak = Soak(app, Path(scratch))
         for name in options.only.split(","):
             run = getattr(soak, name)
