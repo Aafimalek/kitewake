@@ -1672,6 +1672,7 @@ class Brain:
             self.feedback.append(
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
+            timing.extra["explained"] = True  # nothing asked the user or reached the client: the planner may go on
         else:
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
@@ -1685,6 +1686,7 @@ class Brain:
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
             timing.dispatched_t = self.clock.now()
+            timing.extra["denied"] = verdict.reason
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
