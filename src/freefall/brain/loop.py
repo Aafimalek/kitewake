@@ -633,6 +633,7 @@ class Brain:
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
         self._turn_verbs: set[str] = set()
+        self._broken_off = False  # this turn: lines the model wrote, or meant to write, did not reach the dispatcher
         self._turn_acts: list[Command] = []  # this turn's lines that act on the app, in order
         self.draw_budget = draw.DrawBudget()
         # Repeated-step guard: the action lines of this turn and of the last
@@ -2142,6 +2143,7 @@ class Brain:
         # `press return` submits what the field already held). They are
         # skipped like lines after `done`; the turn goes on.
         rejected = False
+        lost = False  # the end of the reply never arrived
         skipped: list[str] = []
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
@@ -2219,12 +2221,14 @@ class Brain:
             else:
                 if guard.missing:
                     # A gap that was never filled: the lines after it never run.
+                    lost = True
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
                     self._log("stream_gap", turn=turn, waiting=guard.missing)
                     self.feedback.append("Part of your reply was lost in transit; the lines after it did not run.")
                 elif failed := getattr(getattr(self.provider, "timing", None), "failed", None):
                     # The lines that arrived ran, so this turn is not planned
                     # again: the next one plans on a new screenshot.
+                    lost = True
                     self.print(f"model call failed after part of the reply: {str(failed)[:200]}")
                     self._log("reply_failed", turn=turn, error=str(failed)[:500])
                     self.feedback.append("Your last reply broke off; only the lines listed as confirmed ran.")
@@ -2299,6 +2303,7 @@ class Brain:
             self.feedback.append("Your last reply had no valid command lines. Reply with commands only.")
             if parser.prose:
                 self.print(f"model prose (ignored): {parser.prose[-1][:160]!r}")
+        self._broken_off = stopped or rejected or bool(cut) or lost
         # App-response watchers keep running into the next turn: they only
         # fill in clocks, and the loop waits for the screen to react itself.
         # The dispatcher may have stopped after the provider's last chunk.
@@ -2306,8 +2311,10 @@ class Brain:
 
     def _asked(self) -> bool:
         """This turn said something and did nothing else: no action, no wait,
-        no pointing or inspecting, no done."""
-        return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+        no pointing or inspecting, no done. Not a reply that was cut, refused
+        or stopped after its say line: what it meant to do next is unknown."""
+        broken_off = self._broken_off or self.interrupted.is_set()
+        return not broken_off and "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
