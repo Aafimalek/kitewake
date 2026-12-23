@@ -117,6 +117,9 @@ def run_task(monkeypatch, script, check, second_s, still=False, before=None, aft
     fake = Streamed(script, second_s) if isinstance(second_s, list) else Planner(script, second_s)
     planner = planner_for(monkeypatch, fake)
     monkeypatch.setattr(done_check, "for_planner", lambda *_: check)
+    # Every frame here changes the whole screen, so on a machine that needs 1.5 s for a turn its last click was
+    # refused as stale (one red CI run). No test here is about that.
+    monkeypatch.setattr("freefall.server.dispatch.stale", lambda *_: False)
     seen = SimpleNamespace(planner=planner, lines=[], result=None)
     original = loop.Brain._run
 
