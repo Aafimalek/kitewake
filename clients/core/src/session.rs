@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends, NO_PRESS_ACTION};
+use crate::backend::{APP_BUSY, AxAction, Backends, NO_PRESS_ACTION};
 use crate::frames::{ChangeGate, Changed, FrameHistory, SentFrame};
 use crate::lines::{self, Button, Line};
 use crate::media::{self, MediaKind};
@@ -164,6 +164,11 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
 const KEEP_TABLES: usize = 8;
 
+/// How long the bound app may leave the session without a frame.
+const BUSY_LIMIT_S: f64 = 60.0;
+const BUSY_TOO_LONG: &str =
+    "The app has not responded for a minute, so the task ended. Wait until it works again, or restart it.";
+
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
 const KEYBOARD_REFUSAL_HINT: &str = "Background keyboard/text input refused. Check that the target window is still open and the intended field is selected.";
@@ -207,6 +212,8 @@ pub struct Client<T: Transport> {
     frames: FrameHistory,
     gate: ChangeGate,
     guard: FrameGuard,
+    /// Since when (session clock) the bound app has not responded.
+    busy_since: Option<f64>,
     last_pointer: Option<Point>,
     tables: VecDeque<(String, Vec<AxElement>)>,
     last_table: Option<(Vec<AxElement>, [u32; 2])>,
@@ -252,6 +259,7 @@ impl<T: Transport> Client<T> {
             frames: FrameHistory::default(),
             gate: ChangeGate::default(),
             guard,
+            busy_since: None,
             last_pointer: None,
             tables: VecDeque::new(),
             last_table: None,
@@ -383,9 +391,35 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    /// The last `capture_once` sent nothing because the bound app does not
+    /// respond. It may again: keep capturing.
+    pub fn app_busy(&self) -> bool {
+        self.busy_since.is_some()
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
-    /// element table (Private mode). Returns whether a frame was sent.
+    /// element table (Private mode). Returns whether a frame was sent. An
+    /// app that does not respond is no error until BUSY_LIMIT_S have passed.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        match self.capture_frame() {
+            Err(e) if e == APP_BUSY => {
+                let now = self.now();
+                if self.busy_since.is_none() {
+                    self.log.push("no frame: the app does not respond".into());
+                }
+                if now - *self.busy_since.get_or_insert(now) >= BUSY_LIMIT_S {
+                    return Err(BUSY_TOO_LONG.into());
+                }
+                Ok(false)
+            }
+            other => {
+                self.busy_since = None;
+                other
+            }
+        }
+    }
+
+    fn capture_frame(&mut self) -> Result<bool, String> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
@@ -563,10 +597,11 @@ impl<T: Transport> Client<T> {
             BrainEvent::AxQuery(q) => {
                 // Only the bound target's elements; without one, nothing (no other app is read).
                 let (elements, frame) = match (self.binding(), self.frames.latest().map(|f| f.map)) {
-                    (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
-                    }
+                    (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
+                        Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
+                        Err(e) if e == APP_BUSY => (Vec::new(), Some(m.frame)),
+                        Err(e) => return Err(e),
+                    },
                     _ => (Vec::new(), None),
                 };
                 let app = match &self.cfg.scope {
@@ -851,7 +886,10 @@ impl<T: Transport> Client<T> {
         // Re-read: the element must still be there with the same role, name
         // and frame, or have moved with nothing else that could be it.
         let m = self.frames.latest().map(|f| f.map).ok_or("no_frame_mapping")?;
-        let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        let tree = self.b.ax.tree(target, m.region, m.frame).map_err(|e| {
+            // Nothing was pressed: the brain waits for the next frame.
+            if e == APP_BUSY { "stale_target".into() } else { e }
+        })?;
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let current = match now.iter().find(|e| identity(e) == identity(&el) && same_frame(e, &el)) {
             Some(e) => e.clone(),

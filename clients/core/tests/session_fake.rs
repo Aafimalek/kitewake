@@ -327,6 +327,40 @@ fn a_moved_element_is_found_again_only_when_nothing_else_could_be_it() {
 }
 
 #[test]
+fn an_app_that_does_not_respond_pauses_the_frames_and_ends_the_task_after_a_minute() {
+    let (mut c, mut brain, h, _) = element_session(vec![button("Send", [110, 210, 80, 40], true)]);
+    let clock = std::rc::Rc::new(std::cell::Cell::new(100.0));
+    let at = clock.clone();
+    c.set_clock(Box::new(move || at.get()));
+    *h.ax_busy.borrow_mut() = true;
+    assert_eq!(c.capture_once(), Ok(false));
+    assert!(c.app_busy());
+    while !brain.idle() {}
+    // Nothing is pressed, and neither a press nor a query ends the session.
+    let r = command(&mut brain, &mut c, json!([press(1)]));
+    assert_eq!(r[0]["error"], "stale_target");
+    assert!(h.acted.borrow().is_empty());
+    brain.say("ax.query", json!({"query_id": "q1"}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("ax.result")["elements"], json!([]));
+
+    // It works again: frames go on, and the minute starts over.
+    clock.set(159.0);
+    assert_eq!(c.capture_once(), Ok(false));
+    *h.ax_busy.borrow_mut() = false;
+    assert_eq!(c.capture_once(), Ok(true));
+    assert!(!c.app_busy());
+    *h.ax_busy.borrow_mut() = true;
+    clock.set(170.0);
+    assert_eq!(c.capture_once(), Ok(false));
+    clock.set(229.0);
+    assert_eq!(c.capture_once(), Ok(false));
+    clock.set(230.0);
+    let error = c.capture_once().unwrap_err();
+    assert!(error.starts_with("The app has not responded"), "{error}");
+}
+
+#[test]
 fn a_moved_button_is_never_found_again_in_another_dialog() {
     let dialog = |text: &str, ok: [i64; 4]| AxNode {
         role: "window".into(),

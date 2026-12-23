@@ -22,27 +22,27 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction};
+use freefall_client_core::backend::{APP_BUSY, Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
-    IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Element, TreeScope_Subtree,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId,
-    UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId,
-    UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest, IUIAutomationElement,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Element,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
+    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW,
 };
-use windows::core::BSTR;
+use windows::core::{BSTR, Interface};
 
 use super::probe;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
@@ -66,6 +66,13 @@ const _: () = {
 /// Bounds of one read, so a huge app cannot stall the session.
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
+
+/// How long one call waits for an app that stopped answering in the middle
+/// of a read (20 s by default, and a read makes several).
+const CALL_TIMEOUT_MS: u32 = 5000;
+/// A read that took longer is asked about again: after a timeout UI
+/// Automation returns what it has, without the rest (a password field).
+const SLOW_READ: Duration = Duration::from_secs(1);
 
 /// Bounds that could not be read. Not the same as empty bounds, UI
 /// Automation's answer for an element that shows nothing: a password field
@@ -107,8 +114,10 @@ impl WinAx {
     pub fn new(background: bool) -> Result<WinAx, String> {
         // SAFETY: COM is initialized (MTA) by win::init.
         unsafe {
-            let uia: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation"))?;
+            let uia: IUIAutomation2 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation8"))?;
+            uia.SetTransactionTimeout(CALL_TIMEOUT_MS).map_err(err("timeout"))?;
+            let uia: IUIAutomation = uia.cast().map_err(err("IUIAutomation"))?;
             let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
             for id in property::CACHED {
                 cache.AddProperty(UIA_PROPERTY_ID(id)).map_err(err("cache property"))?;
@@ -164,7 +173,15 @@ impl WinAx {
         }
     }
 
-    fn read(&mut self, e: &IUIAutomationElement, under_password: bool, depth: usize) -> Result<UiaElement, String> {
+    /// `window`: the one the read started from, asked before every call that
+    /// waits for the app.
+    fn read(
+        &mut self,
+        e: &IUIAutomationElement,
+        window: HWND,
+        under_password: bool,
+        depth: usize,
+    ) -> Result<UiaElement, String> {
         // SAFETY: elements of the bound target from this thread's UIA client.
         unsafe {
             let mut out = Self::cached(e);
@@ -172,9 +189,13 @@ impl WinAx {
             self.store.push(e.clone());
             if uia::reads_value(out.control_type, out.is_password, under_password)
                 && let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                && let Ok(v) = p.CurrentValue()
             {
-                out.value = Some(uia::clip_value(&bstr_string(v)));
+                if probe::not_responding(window) {
+                    return Err(APP_BUSY.into());
+                }
+                if let Ok(v) = p.CurrentValue() {
+                    out.value = Some(uia::clip_value(&bstr_string(v)));
+                }
             }
             if depth < MAX_DEPTH
                 && self.store.len() < MAX_NODES
@@ -186,7 +207,7 @@ impl WinAx {
                         break;
                     }
                     if let Ok(c) = children.GetElement(i) {
-                        let child = self.read(&c, under_password || out.is_password, depth + 1)?;
+                        let child = self.read(&c, window, under_password || out.is_password, depth + 1)?;
                         out.children.push(child);
                     }
                 }
@@ -247,6 +268,7 @@ impl Accessibility for WinAx {
             if target.is_some_and(|t| t.pid != pid || t.start_time != start)
                 || probe::pid_of(gui.hwndFocus) != pid
                 || front != GetForegroundWindow()
+                || probe::not_responding(gui.hwndFocus)
             {
                 return None;
             }
@@ -305,12 +327,21 @@ impl Accessibility for WinAx {
             if pid != target.pid {
                 continue; // changed owner between the list and the read
             }
+            let window = probe::hwnd(root);
+            let started = Instant::now();
+            if probe::not_responding(window) {
+                return Err(APP_BUSY.into());
+            }
             // SAFETY: a window of the target, checked just above.
-            let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
+            let root = match unsafe { self.uia.ElementFromHandleBuildCache(window, &self.cache) } {
                 Ok(r) => r,
+                Err(_) if probe::not_responding(window) => return Err(APP_BUSY.into()),
                 Err(_) => continue, // closed between the list and the read
             };
-            let mut e = self.read(&root, false, 0)?;
+            let mut e = self.read(&root, window, false, 0)?;
+            if started.elapsed() > SLOW_READ && probe::not_responding(window) {
+                return Err(APP_BUSY.into());
+            }
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }

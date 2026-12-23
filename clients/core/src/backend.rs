@@ -50,6 +50,11 @@ pub enum AxAction {
 /// checked like any click. No other refusal ever turns into a click.
 pub const NO_PRESS_ACTION: &str = "bad_command: element has no press action";
 
+/// `Capture::grab`'s and `Accessibility::tree`'s error while the bound app
+/// does not answer window messages: it is busy or hung, so its password
+/// fields cannot be found and no frame goes out. The session tries again.
+pub const APP_BUSY: &str = "app_not_responding";
+
 pub trait Accessibility {
     /// Name of the focused edit field inside the shared region. Never its value.
     fn focused_field(&self, _target: Option<TargetBinding>, _region: [f64; 4]) -> Option<String> {
