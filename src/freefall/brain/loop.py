@@ -289,6 +289,7 @@ class Submit:
         return self.at is None or math.dist(self.at, other.at) <= SAME_PLACE_PX
 
 
+NEXT_FRAME_S = 0.5  # the Windows client sends a frame every 350 ms
 SAME_PLACE_PX = 12  # the planner writes the same button a few pixels off
 SENDS = re.compile(r"\b(?:return|enter)\b", re.I)  # a key line that submits what was typed
 
@@ -602,6 +603,7 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
+        self._table_at_mutation: dict[int, dict] | None = None  # the app's elements right before it
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
@@ -1705,6 +1707,8 @@ class Brain:
         refocus_error = refocus_error or await self._still_in_front(cmd)
         changes0 = getattr(self.ring, "changes", None)  # counted, not timed: see _settle
         seq0 = getattr(self.ring, "seq", None)
+        table0 = getattr(self.elements, "latest", None)
+        elements0 = table0.elements if table0 else None
         if refocus_error:
             res = ExecResult(cmd, error=refocus_error)
         else:
@@ -1763,7 +1767,7 @@ class Brain:
             if res.error is None:
                 self._note_ran(cmd, submits)
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
-                self._seq_at_mutation = seq0
+                self._seq_at_mutation, self._table_at_mutation = seq0, elements0
                 self._last_posted_client_t = res.posted_client_t
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
@@ -2502,6 +2506,8 @@ class Brain:
             changed = await self.ring.wait_change_after(
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
             )
+            if changed is not None and self._last_mutating_cmd is not None:
+                await self._past_highlight(self._last_mutating_cmd, changed)
             moved = self._moved_since_mutation(self._last_posted_client_t)
             if changed is None and not moved and self._last_mutating_cmd is not None:
                 cmd = self._last_mutating_cmd
@@ -2520,6 +2526,21 @@ class Brain:
                     )
             self._last_mutating_cmd = None
         return no_change
+
+    async def _past_highlight(self, cmd: Command, f: Frame) -> None:
+        """A click whose first frame shows only the highlight of what was
+        clicked (few pixels, the app's elements as before it) has its effect
+        still to come: wait for one more frame. A menu opens about 0.1 s after
+        its name lights up, and gpt-6.1-terra, shown the frame in between,
+        pressed the name again and closed it. A ticked box, a new row or an
+        opened menu changes the elements and is never waited for."""
+        before = self._table_at_mutation
+        if cmd.verb not in ("click", "el_press") or before is None or not self._small_change(f):
+            return
+        now = await self.elements.wait_for(f.seq, f.width, f.height, timeout=0.2)
+        if now is None or now.frame_seq < f.seq or now.elements != before:
+            return
+        await self.ring.wait_for(lambda later: later.seq > f.seq, NEXT_FRAME_S)
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:
         """The ring counted a changed frame since the last click or Return.

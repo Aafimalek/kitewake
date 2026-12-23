@@ -175,6 +175,13 @@ BACKGROUND_HINT = (
     "typing or pressing keys there."
 )
 
+# The Windows client posts keys to the window, and a posted key carries no modifier.
+WINDOWS_BACKGROUND_HINT = (
+    "Mode: background. You act inside one app's window while the user keeps their own pointer and keyboard. Keys "
+    "with alt, ctrl, shift or win do nothing here, alone or in a shortcut. Open menus and use buttons with press #N "
+    "or a click."
+)
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """
