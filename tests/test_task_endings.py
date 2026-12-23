@@ -242,6 +242,13 @@ def test_a_hold_the_client_refused_does_not_make_later_lines_chords(monkeypatch,
     assert confirms("hold ctrl") == confirms("wait 10")
 
 
+# ------------------------------------------------------------------ a done whose actions were skipped
+def test_a_done_after_actions_that_were_only_skipped_does_not_count(monkeypatch):
+    """The third copy of actions that changed nothing never runs, so its done is about nothing."""
+    seen = to_the_end(monkeypatch, ["click 4 6\n", "click 4 6\n", 'click 4 6\ndone "saved"\n'])
+    assert seen.lines.count("click 4 6") == 2 and seen.result.status == "stuck"
+
+
 # ------------------------------------------------------------------ where the pointer is after skipped lines
 def test_a_move_that_never_ran_is_not_where_a_button_goes_down(monkeypatch):
     """The gate judged the press by the element at 100 90 while the pointer was somewhere else."""

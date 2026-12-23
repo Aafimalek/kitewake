@@ -3033,6 +3033,9 @@ class Brain:
                 elif not self.taken_over:
                     await self._settle()  # updated after some lines ran: let the screen show them first
                 continue
+            if self._repeat_blocked and not self._turn_ran and self._done_summary is not None:
+                # Written for actions the repeat guard skipped, so it is about lines that never ran.
+                self._take_back_done()
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
