@@ -1,5 +1,6 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
@@ -16,6 +17,7 @@ from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
+from ..redact import redact
 from ..act.keys import normalize_key
 from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
 from ..tasks.routines import Recording
@@ -373,7 +375,8 @@ class WireSink(Executor):
 # them, so another turn is safe. A safety denial, a failed post or anything
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play, except an `open` name that matched
-# no app or several (OPEN_MISSES): the client launched nothing.
+# no app or several (OPEN_MISSES): the client launched nothing, and except what
+# the Windows client checks before it posts (REFUSED_BEFORE_POST).
 RECOVERY_HINTS = {
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
@@ -395,6 +398,43 @@ NEEDS_DRIVE_HINT = (
     "press #N or click it. If only a shortcut can do it, say so with say and ask the user to switch to Drive mode."
 )
 OPEN_MISSES = {"open_not_found", "open_ambiguous"}
+# The user held a modifier key: in Drive the Windows client then sends nothing, so nothing turns into a shortcut.
+KEYS_HELD = "bad_command: release Shift, Ctrl, Alt and Win before Freefall types"
+# The user pressed a key or a button while a Drive line was typed, and the client stopped typing.
+TYPED_OVER = "interrupted: user input while typing"
+# Holding the talk shortcut, to say an update to the task, causes both, and is no takeover (TalkChord in
+# clients/core/src/safety.rs). The NACK of a real one comes right after the refusal. The next turn waits this long.
+HANDS_OFF_S = 2.0
+# Refusals in the Windows client's own words, by their start. It checks each before it posts anything, in Drive as in
+# Background; only KEYS_HELD and TYPED_OVER can stop a type line part way, and their hints say so.
+REFUSED_BEFORE_POST = {
+    "element_disabled": RECOVERY_HINTS["element_disabled"],
+    "bad_command: the field is read-only": "that field cannot be edited. Look for a button or a field that can.",
+    "bad_command: element takes no text": "that element takes no text. Write into the field itself, or click it and "
+    'write type "..." without a number.',
+    "bad_command: could not read the current field value": "that field cannot be filled by its number. Click it, "
+    'then write type "..." without a number.',
+    "bad_command: the field holds ": "that field holds too much text to add to it by its number. Click where the "
+    'text goes, then write type "..." without a number.',
+    "bad_command: this client cannot open apps": "nothing can be opened in this session. The app in the screenshot "
+    "is already open: work in it.",
+    "key '": "this keyboard layout has no single key for that. Write the character with type, or use the menu or a "
+    "button.",
+    "unsupported Windows key": "Windows has no such key. Use another key, the menu or a button.",
+    "scroll distance exceeds": "that is too far for one scroll line. Scroll less at a time.",
+    KEYS_HELD: "the user was holding Shift, Ctrl, Alt or Win. A type line may have typed its first characters: look "
+    "at the screenshot before you type again.",
+    TYPED_OVER: "the user pressed a key or a button, so it stopped part way. Look at the screenshot for what is "
+    "already typed, and type only the rest.",
+}
+# A Background line with no window of the app at its point, or none to take its keys. The client looks for the window
+# before it posts any of these lines; a drag or a held button may have been posted in part.
+OFF_TARGET = "off_target_window"
+OFF_TARGET_VERBS = {"click", "double", "scroll", "type", "press"}
+OFF_TARGET_HINT = (
+    "another window covers that spot, or the app has no open window. Elements work while they are covered: use "
+    "press #N or type #N. If there is none for it, ask the user with say to uncover the app."
+)
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -406,12 +446,18 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
-def recoverable(error, mode):
-    """The planner hint for a client refusal it may recover from, else None."""
+def recoverable(error, mode, verb=None):
+    """The planner hint for a client refusal of a `verb` line it may recover from, else None."""
     if not isinstance(error, str):
         return None
     if mode == "background" and error == NEEDS_DRIVE:
         return NEEDS_DRIVE_HINT
+    if mode == "background" and error == OFF_TARGET and verb in OFF_TARGET_VERBS:
+        return OFF_TARGET_HINT
+    if mode in ("background", "drive"):
+        for start, hint in REFUSED_BEFORE_POST.items():
+            if error.startswith(start):
+                return hint
     code, _, detail = error.partition(":")
     code = code.strip()
     if mode not in ("background", "dry-run") and not (mode == "drive" and code in OPEN_MISSES):
@@ -421,6 +467,41 @@ def recoverable(error, mode):
         names = "".join(c for c in " ".join(detail.split()) if c.isprintable())[:160]
         return f"several apps match that name ({names}). Write open with the full name of the one you need."
     return RECOVERY_HINTS.get(code)
+
+
+# What the user reads when a refusal ends the task, by its start. {app}: the app the task works in.
+STOP_REASONS = {
+    KEYS_HELD: "Shift, Ctrl, Alt or Win was held down, so nothing could be sent. Let go of it, then ask again",
+    TYPED_OVER: "keys or clicks came while it typed. Check the text, then ask again",
+    "interrupted: the input hooks are lost": "it could no longer watch for Esc. Ask again",
+    "off_target_window: another window": "another window came to the front while it typed. Check the text, then ask "
+    "again",
+    OFF_TARGET: "{app} is covered by another window or not in front. Bring it to the front, then ask again",
+    "off_target_app": "it may only use {app} here. Choose the other app or the whole screen, then ask again",
+    "no_target_app": "no app is chosen for this task. Choose one, then ask again",
+    "input:": "Windows blocked the input. Apps that run as administrator and the lock screen take none",
+    "post:": "Windows blocked the input. {app} may be running as administrator",
+    "insert_unverified": "the app did not show the typed text. Check the field, then ask again",
+    "uia: the target app exited": "{app} was closed. Open it, then ask again",
+    "bad_command: secure text fields": "it does not fill in password fields. Type the password, then ask again",
+    NEEDS_DRIVE: "this needs a keyboard shortcut, which does not work in Background mode. Use Drive mode",
+    "background_focus": "this needs the app in front, which Background mode never does. Use Drive mode",
+    "element_disabled": "the button or field it needed stayed disabled",
+    "open_not_found": "no app or folder with that name was found",
+    "open_ambiguous": "several apps match that name. Ask again with the full name",
+    "open_failed": "Windows could not open it",
+    "open_timeout": "Windows took too long to open it. Check whether it opened, then ask again",
+    "copy refused": "the copy was not allowed",
+    "no acknowledgement": "a step got no answer, so it may or may not have run. Check the app, then ask again",
+}
+
+
+def stop_reason(error, app=None):
+    """What STOP_REASONS says about a refusal, or None."""
+    if not isinstance(error, str):
+        return None
+    why = next((why for start, why in STOP_REASONS.items() if error.startswith(start)), None)
+    return why.replace("{app}", app or "the app") if why else None
 
 
 def client_to_session(at, frame):
@@ -550,6 +631,7 @@ class SessionBrain(Brain):
         # and a denied or stopped line never reaches the client).
         preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and s.mode != "guide" else None
         cmd_id = s.cmd_id
+        held = set(self.gate.held)
         if preview:
             await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
         else:
@@ -586,14 +668,20 @@ class SessionBrain(Brain):
             self.interrupt("command rejected")
             if error in ("stale_target", "no_frame_mapping"):
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
-                    self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+                    self.killswitch.trigger("no new picture of the screen came. Check that the app is still open")
+            elif (hint := recoverable(error, s.mode, cmd.verb)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
+                if cmd.verb == "hold" and held != self.gate.held:
+                    # The gate counted a key that never went down, and would take each later line for a chord.
+                    self.gate.held.clear()
+                    self.gate.held.update(held)
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                if error in (KEYS_HELD, TYPED_OVER):
+                    await asyncio.sleep(HANDS_OFF_S)
             else:
-                self.killswitch.trigger("command failed or denied")
+                self.killswitch.trigger(self._why_stopped(error, timing))
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -604,6 +692,17 @@ class SessionBrain(Brain):
                     x, y = ("x1", "y1") if cmd.verb == "drag" else ("x", "y")
                     hit = self._hit(cmd.args[x], cmd.args[y])
                 self.recording.acknowledge(cmd, hit)
+
+    def _why_stopped(self, error, timing) -> str:
+        """Why a refused line ends the task, for the user. Never the line: it can hold text the model typed."""
+        if why := stop_reason(error, self.executor.s.target_app):
+            return why
+        if error:
+            return f"a step was refused ({' '.join(redact(str(error)).split())[:160]})"
+        denied = timing.extra.get("denied", "")
+        if denied.endswith("(not confirmed)"):
+            return "a step was not allowed"
+        return f"the safety check blocked a step ({denied})"
 
     def refuses_long_type(self, cmd, timing, assessment) -> bool:
         """A Windows Drive `type` line over WINDOWS_DRIVE_TYPE_CHARS is refused
@@ -632,7 +731,7 @@ class SessionBrain(Brain):
             self._recoveries += 1
             self.feedback.append(why)
         else:
-            self.killswitch.trigger("command failed or denied")
+            self.killswitch.trigger("the model kept writing more text than Windows types in one step")
         return True
 
     async def report(self, timing):
