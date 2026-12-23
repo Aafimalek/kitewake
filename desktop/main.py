@@ -536,7 +536,7 @@ class Panel(QWidget):
         """What a launch shows: the first-run window until it is done, else the panel. show=False: the tray only."""
         first_run = self.onboarding_due()  # before pick_first_model, which saves a planner
         self.pick_first_model()
-        # The daily check. It asks nothing while Personalize keeps it off, so the timer can always run.
+        # The daily check. It asks nothing when Personalize turned it off, so the timer can always run.
         self.daily = QTimer(self)
         self.daily.timeout.connect(lambda: self.check_updates(daily=True))
         self.daily.start(3600_000)
@@ -553,10 +553,9 @@ class Panel(QWidget):
             self.configure()
 
     def check_updates(self, daily=False):
-        """Check for updates… in the tray menu, and the opt-in daily check.
+        """Check for updates… in the tray menu, and the daily check.
 
-        Kitewake asks GitHub nothing before one of these two: the daily check is off until Personalize turns
-        it on, and then asks at most once a day.
+        The daily check asks GitHub at most once a day, and nothing once Personalize turned it off.
         """
         now = time.time()
         if self.checking or (daily and not updates.due(self.prefs["updates"], self.prefs["update_checked"], now)):

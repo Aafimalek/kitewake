@@ -31,6 +31,10 @@ Kitewake 0.9.6 is about stability: less memory, no stuck keys, and tasks that su
 - A line that arrives half-written never runs.
 - A damaged speech model is offered for download again.
 
+## News of updates
+
+Kitewake now checks GitHub once a day for a newer version and tells you about it. It never downloads or installs one. The request contains nothing about you, your PC or your tasks. **If you saved Settings in an earlier version, the check stays off**: turn it on in **Settings > Personalize**. You can turn it off there at any time.
+
 ## For reports
 
 The log now has the reason of a failed task. It still has no request, no typed text and nothing from your screen.

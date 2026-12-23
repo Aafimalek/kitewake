@@ -31,7 +31,9 @@ class PrefCheck(QCheckBox):
         self.setChecked(prefs[key])
 
     def save(self):
-        self.prefs[self.key] = self.isChecked()
+        # Only a changed one: a default stored with it reads as the user's choice for ever, also when it gets a new one.
+        if self.isChecked() != self.prefs[self.key]:
+            self.prefs[self.key] = self.isChecked()
 
 
 class Tab(QWidget):
