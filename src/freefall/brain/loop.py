@@ -589,6 +589,7 @@ class Brain:
         self._turn_built = False
         self._updated = asyncio.Event()
         self._closed = False
+        self._turn_limit = self.cfg.max_turns
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
         self._answering = False
@@ -2045,7 +2046,7 @@ class Brain:
             updates=list(self.updates),
             frame=frame,
             turn=turn,
-            max_turns=self.cfg.max_turns,
+            max_turns=self._turn_limit,
             held=self.executor.held.describe(),
             confirmed=self.confirmed,
             feedback=self.feedback,
@@ -2856,7 +2857,10 @@ class Brain:
         reread = False  # this turn was already planned again after an unreadable reply (#1060)
         blip_retried = False  # this turn was already planned again after a model blip
         claim: Claim | None = None  # the last turn's done, not seen on screen yet
-        while turn < self.cfg.max_turns:
+        self._turn_limit = self.cfg.max_turns
+        # The user took over or updated the task on the last turn: one more, or their Resume or update leads nowhere.
+        while turn < self._turn_limit or self._replan:
+            self._turn_limit = max(self._turn_limit, turn + 1)
             if self.killswitch.stopped:
                 result.status = "stopped"
                 result.summary = self.killswitch.reason or "stopped"
@@ -2916,6 +2920,7 @@ class Brain:
             # After an update the same may be sent again: "add it once more" is the user's to ask.
             self._sent = [] if self.updated else self._sent + self._turn_sent
             self._turn_ran, self._turn_texts, self._turn_sent = False, [], []
+            self._seen = ""
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0
@@ -3072,13 +3077,13 @@ class Brain:
                     )
                     if self._after_repeat(changes0, result):
                         break
-                    if turn < self.cfg.max_turns:
+                    if turn < self._turn_limit:
                         self._done_summary = None
                         continue
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
                     break
-                if self._claimed_done and self.cfg.verify_done and turn < self.cfg.max_turns:
+                if self._claimed_done and self.cfg.verify_done and turn < self._turn_limit:
                     # Written before its lines ran: the next turn starts on the
                     # result now, and the check may end the task meanwhile.
                     claim = self._claim(summary)
@@ -3091,7 +3096,7 @@ class Brain:
                     # while it wrote): one more look, on the one there is now.
                     self.print("done not counted: the screen changed after the frame it was judged on")
                     self._log("done_check", ok=False, reason="the screen changed after the frame")
-                    if turn < self.cfg.max_turns:
+                    if turn < self._turn_limit:
                         self._take_back_done()
                         continue
                     result.status, result.summary = "unverified", summary
@@ -3119,7 +3124,7 @@ class Brain:
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):
                         break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
+                    if not self.cfg.dry_run and turn < self._turn_limit:
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
                             f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."

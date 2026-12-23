@@ -25,6 +25,7 @@ from freefall.config import Config
 from freefall.providers import chatgpt
 from freefall.providers.base import Message, ProviderError
 from freefall.providers.fake import FakeProvider
+from freefall.server.dispatch import SessionBrain
 
 ACT_AND_DONE = 'click 4 6\ndone "saved"\n'
 SLOW = 5.0  # a second planner reply that never beats the check
@@ -489,15 +490,39 @@ def test_a_takeover_during_the_check_voids_the_claim(monkeypatch):
 
 @pytest.mark.parametrize("how", ["pause", "update"])
 def test_the_user_ends_the_check_of_the_last_turn_at_once(monkeypatch, how):
-    """No planner turn runs beside it there, so nothing else would have ended it before its timeout."""
+    """No planner turn runs beside it there, so nothing else would have ended it before its timeout. The user then
+    gets one turn more."""
 
     async def user_acts(look):
         assert check.brain.pause() if how == "pause" else check.brain.steer("and close it")
-        await asyncio.sleep(60)
+        try:
+            await asyncio.sleep(60)
+        finally:
+            if how == "pause":
+                asyncio.get_running_loop().call_later(0.05, check.brain.resume)
 
+    for wait in ("_wait_resume", "_take_update"):  # this client sends no newer frame
+        monkeypatch.setattr(SessionBrain, wait, getattr(loop.Brain, wait))
     check = Check(during=user_acts)
-    seen = run_task(monkeypatch, [ACT_AND_DONE], check, SLOW, max_turns=1)  # ends within run_task's 4 s
-    assert check.cancelled and seen.result.status != "done"
+    script = [ACT_AND_DONE, 'done "looked"\n']
+    seen = run_task(monkeypatch, script, check, 0.0, max_turns=1, resume_grace_s=0.0)  # ends within run_task's 4 s
+    assert check.cancelled and (seen.result.summary, seen.result.turns) == ("looked", 2)
+
+
+def test_what_a_check_saw_is_not_told_for_a_later_done(monkeypatch):
+    """The user updates the task after the last turn's check said yes: that yes was about the old task."""
+    real, said = loop.Brain._decide, []
+
+    async def decide(self, questions, **kw):
+        if questions[0].name == "step_done" and not said:
+            said.append(self.steer("and close it"))
+        return await real(self, questions, **kw)
+
+    monkeypatch.setattr(loop.Brain, "_decide", decide)
+    monkeypatch.setattr(SessionBrain, "_take_update", loop.Brain._take_update)  # this client sends no newer frame
+    script = ["click 4 6\ndone\n", "done\n"]
+    seen = run_task(monkeypatch, script, Check("Contact added"), 0.0, max_turns=1, early_done_threshold=None)
+    assert said == [True] and (seen.result.summary, seen.result.turns) == ("done", 2)
 
 
 def test_a_pause_during_the_check_cancels_both_looks_until_resume(monkeypatch):

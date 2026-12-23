@@ -11,7 +11,7 @@ import pytest
 
 from test_background_recovery import refuse
 from test_pause_resume import planner_for
-from test_server import ack, client, send, until
+from test_server import ack, client, frame, send, until
 
 from freefall.clock import SessionClock
 from freefall.providers.base import ProviderError
@@ -136,3 +136,36 @@ def test_a_full_disk_ends_the_log_and_not_the_task(monkeypatch, tmp_path, capsys
 
     asyncio.run(run())
     assert capsys.readouterr().err.count("No space left") == 1  # said once, not per event
+
+
+@pytest.mark.parametrize("change", ["takeover", "update"])
+def test_the_user_stepping_in_on_the_last_turn_still_gets_a_turn(monkeypatch, change):
+    """The panel said Paused, or that it got the update, and the task ended with no turn left to act on it."""
+    planner = planner_for(monkeypatch, FakeProvider(script=["click 4 6\n", 'done "ok"\n']))
+    monkeypatch.setattr("freefall.server.session.RESUME_GRACE_S", 0.0)
+
+    async def run():
+        async with client(capabilities=["pause"]) as (ws, s):
+            s.cfg.max_turns = 1
+            await send(ws, "input.text.append", text="click the square")
+            cmd = (await until(ws, "computer.commands"))["cmds"][0]
+            if change == "takeover":
+                await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[cmd["cmd_id"]])
+                await refuse(ws, cmd, "bad_command: interrupted by the user")
+                await until(ws, "computer.label.updated", label="Paused")
+                await asyncio.sleep(0.1)
+                assert s.paused and await s.resume()
+                await until(ws, "computer.label.updated", label="Thinking")
+            else:
+                s.steer("and the circle")
+                await ack(ws, cmd)
+                async with asyncio.timeout(3):
+                    while s.fresh_after is None:  # it plans the update on a frame from after it
+                        await asyncio.sleep(0.01)
+            await asyncio.sleep(0.02)  # the session clock ticks every 15.6 ms on Windows
+            await ws.send(frame(18))
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+            assert "Turn 2 of 2" in planner.calls[1]["messages"][-1].content and len(planner.calls) == 2
+
+    asyncio.run(run())
