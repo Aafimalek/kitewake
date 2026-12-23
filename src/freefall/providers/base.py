@@ -85,7 +85,8 @@ class ServiceStopped(ProviderError):
 # the same turn once more usually works (fix for "a single network error ends
 # the task"). Anything else (a refused key, a bad request, a missing model) is
 # not retried.
-BLIP_STATUS = frozenset({429, 500, 502, 503, 504})
+OVERLOADED = 529  # Anthropic's own status for a busy service
+BLIP_STATUS = frozenset({429, 500, 502, 503, 504, OVERLOADED})
 BLIP_WAIT_S = 1.0
 BLIP_MAX_WAIT_S = 5.0
 _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
