@@ -17,9 +17,9 @@ from freefall.providers import _http, get_provider
 from freefall.providers.base import ProviderError, blip_delay, next_step, parse_retry_after
 import test_providers
 from test_brain import _clicks, _live
-from test_providers import cfg_with, collect, sse
 from test_unreadable_reply_retry import Planner, turn_of
 
+cfg_with, collect, sse = test_providers.cfg_with, test_providers.collect, test_providers.sse
 mock = test_providers.mock  # the fixture that answers HTTP requests in memory
 REQ = httpx.Request("POST", "https://api.example.com/v1/chat")
 

@@ -13,7 +13,7 @@ microphone or a keyboard hook, sends input, reads the registry or the library, o
 
 import argparse
 import base64
-import ctypes
+import ctypes.wintypes
 import gc
 import logging
 import os
@@ -21,9 +21,9 @@ import struct
 import sys
 import tempfile
 import time
-from ctypes import wintypes
 from pathlib import Path
 
+wintypes = ctypes.wintypes
 DESKTOP = Path(__file__).resolve().parents[1]
 ASK = {"confirm_id": "k1", "cmd_id": "c_1", "summary": "press enter (button Send)"}
 REGION = (0, 0, 800, 600, 800, 600)
@@ -197,10 +197,10 @@ class Soak:
         assert self.panel.history[0].result == "Done", self.panel.log.toPlainText()
 
     def failed(self):
-        from engine import Request
-        from job import Job
+        import engine
+        import job
 
-        self.panel.start(Job(Request("scroll down", "ollama:none", "background", "notepad")), "Permission")
+        self.panel.start(job.Job(engine.Request("scroll down", "ollama:none", "background", "notepad")), "Permission")
         self.idle()
 
     def dictation(self):
