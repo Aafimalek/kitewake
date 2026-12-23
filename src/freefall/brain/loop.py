@@ -713,6 +713,7 @@ class Brain:
         self.interrupt("user took over")
         self.state, self._paused_since = RunState.PAUSED, self.clock.now()
         self._resumed.clear()  # also takes back a resume the run has not acted on yet
+        self._updated.set()  # wakes _planned
         return True
 
     def resume(self) -> bool:
@@ -802,13 +803,13 @@ class Brain:
             self.feedback.append(UPDATED)
 
     async def _planned(self, turn: asyncio.Task) -> tuple[int, bool]:
-        """The turn's (#commands, stopped). An update from the user while no
-        line of the reply has reached the dispatcher cancels the model
-        request: none of it would run, and its first line can be seconds away
+        """The turn's (#commands, stopped). An update from the user, or a
+        takeover, while no line of the reply has reached the dispatcher
+        cancels the model request: none of it would run, and its first line can be seconds away
         (time to first token). Once a line has, the turn runs out: a line the
         client is running is never abandoned, and the rest are skipped."""
         while not turn.done() and self._turn_commands == 0:
-            if self._turn_built and self.updated:
+            if self.taken_over or (self._turn_built and self.updated):
                 turn.cancel()
                 await asyncio.gather(turn, return_exceptions=True)
                 return 0, True
