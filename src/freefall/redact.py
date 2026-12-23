@@ -337,8 +337,10 @@ def error_text(exc: BaseException, limit: int = 300) -> str:
         request = None
     url = getattr(request, "url", None)
     host = getattr(url, "host", None) if url is not None else None
-    # A ProviderError's message is written to be shown as is.
-    text = detail if name == "ProviderError" and detail else f"{name}: {detail}" if detail else name
+    # The message of a ProviderError, and of every kind of it (TurnFailed), is written to be shown as is. By name:
+    # this module imports nothing of Freefall.
+    shown = any(kind.__name__ == "ProviderError" for kind in type(exc).__mro__)
+    text = detail if shown and detail else f"{name}: {detail}" if detail else name
     if host and host not in detail:
         text += f" ({host})"
     text = _URL.sub(_url_origin, redact(text))

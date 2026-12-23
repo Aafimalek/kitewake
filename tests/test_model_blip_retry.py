@@ -196,3 +196,11 @@ def test_the_turn_planned_again_still_gets_the_feedback_of_the_turn_before():
     assert said in failed, "turn 2 is told what went wrong in turn 1"
     assert said in retried, "and so is the same turn planned again"
     assert turn_of(provider.calls[1]) == turn_of(provider.calls[2])
+
+
+def test_the_user_reads_no_class_name_of_a_kind_of_provider_error():
+    from freefall.providers.chatgpt import TurnFailed
+    from freefall.redact import error_text
+
+    assert error_text(TurnFailed("Codex error: You've hit your usage limit.")).startswith("Codex error: ")
+    assert error_text(OSError("disk full")) == "OSError: disk full"
