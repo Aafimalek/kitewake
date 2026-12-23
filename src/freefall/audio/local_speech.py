@@ -15,6 +15,7 @@ the model files are downloaded, each checked against its SHA-256.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import importlib.metadata
 import os
@@ -237,6 +238,28 @@ def installed(spec: str) -> bool:
     )
 
 
+def remove_damaged(spec: str) -> bool:
+    """Delete the model files whose hash is wrong. True when there were any.
+
+    installed() reads only the sizes, and a power cut soon after a download can
+    leave a file of the right size without its content. While such a file is
+    there, Settings calls the model ready and offers no download."""
+    bad = []
+    for name, (_, _, sha) in MODELS[spec].files.items():
+        path = model_dir(spec) / name
+        try:
+            with path.open("rb") as f:
+                good = hashlib.file_digest(f, "sha256").hexdigest() == sha
+        except OSError:
+            continue  # missing or unreadable now: not known to be damaged
+        if not good:
+            bad.append(path)
+    for path in bad:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    return bool(bad)
+
+
 def install(
     spec: str,
     progress: Callable[[float], None] = lambda _: None,
@@ -379,7 +402,15 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
             if why := problem(spec):
                 raise LocalSpeechError(why)
             _model = None  # free the other one first
-            _model = Model(spec)
+            try:
+                _model = Model(spec)
+            except Exception as exc:
+                if not remove_damaged(spec):
+                    raise
+                raise LocalSpeechError(
+                    f"The speech model {spec} was damaged. Download it again in Settings > Voice, "
+                    f"or run: freefall speech-model install {spec}"
+                ) from exc
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
 
 
