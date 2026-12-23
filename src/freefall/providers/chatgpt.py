@@ -56,7 +56,7 @@ from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
 from ..commands import CHANGES_NOTHING, POINTER, Command, LineParser
-from .base import ConnectionLost, Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import ConnectionLost, Delta, Frame, Message, ProviderError, ServiceStopped, StreamTiming, ToolSpec
 
 MAX_LINES_PER_REPLY = 24
 MAX_LINE_CHARS = 2000
@@ -537,7 +537,7 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
 
 
 # ---------------------------------------------------------------------- transport
-class CodexStopped(ProviderError):
+class CodexStopped(ServiceStopped):
     """The Codex CLI ended while an answer was due."""
 
 
@@ -1120,12 +1120,14 @@ class ChatGPTProvider:
         transport_factory: Callable[[list[str], str | None], Transport] | None = None,
         turn_timeout_s: float = 90.0,
         silence_s: float = SILENCE_S,
+        find: Callable[[], str | None] | None = None,
     ):
         if speed not in SPEEDS:
             raise ProviderError(f"unknown codex_speed {speed!r}; use one of {', '.join(SPEEDS)}")
         self.model = "" if model in ("", "default") else model
         self.name = f"chatgpt:{self.model or 'default'}"
         self.codex_bin = codex_bin
+        self._find = find  # looks for Codex again when codex_bin is gone
         self.workdir = workdir
         self.effort = effort
         self.speed = speed
@@ -1142,7 +1144,13 @@ class ChatGPTProvider:
         self.silence_s = silence_s if effort in QUICK_EFFORTS else turn_timeout_s
         self.timing = StreamTiming()
 
+    def _moved(self) -> bool:
+        """The Store updated Codex during this task: its folder is named after the version."""
+        return bool(self._find and self.codex_bin) and not os.path.isfile(self.codex_bin)
+
     def _launch(self) -> list[str]:
+        if self._moved():
+            self.codex_bin, self._argv = self._find(), None
         if self._argv is None:
             if not self.codex_bin:
                 raise ProviderError(ownership_issue() or INSTALL_HINT)
@@ -1153,7 +1161,8 @@ class ChatGPTProvider:
     async def _client(self, *, shared: bool = True) -> CodexClient:
         # The first turn can arrive while warm() is checking the local installation.
         async with self._launch_lock:
-            argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
+            known = self._argv is not None and not self._moved()
+            argv = self._argv if known else await asyncio.to_thread(self._launch)
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
         connect = shared_client if shared else _start_client
@@ -1383,10 +1392,9 @@ class ChatGPTProvider:
                 async with asyncio.timeout_at(until):
                     msg = await queue.get()
                 if msg is None:
-                    raise TurnFailed(
-                        "the Codex CLI stopped mid-turn"
-                        + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else "")
-                    )
+                    stopped = "the Codex CLI stopped mid-turn"
+                    stopped += f": {client.t.stderr_tail()}" if client.t.stderr_tail() else ""
+                    raise TurnFailed(stopped) from CodexStopped(stopped)
                 method = msg.get("method")
                 params = msg.get("params") or {}
                 item = params.get("item") or {}
@@ -1502,4 +1510,5 @@ def create(model: str, config: Any) -> ChatGPTProvider:
         workdir=str(data_dir / "chatgpt-workdir"),
         effort=getattr(config, "codex_effort", "low"),
         speed=getattr(config, "codex_speed", "balanced"),
+        find=lambda: find_codex(config),
     )

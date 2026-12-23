@@ -77,6 +77,10 @@ class ConnectionLost(ProviderError):
     """The model service cannot be reached. For an adapter that does not talk HTTP itself (chatgpt.py)."""
 
 
+class ServiceStopped(ProviderError):
+    """The program that makes the call for us ended before it answered. The next call starts a new one."""
+
+
 # A model blip: the server was busy or failed, or the connection did. Planning
 # the same turn once more usually works (fix for "a single network error ends
 # the task"). Anything else (a refused key, a bad request, a missing model) is
@@ -132,7 +136,7 @@ def blip_delay(exc: BaseException) -> float | None:
         if _status(e) in BLIP_STATUS:
             wait = getattr(e, "retry_after", None)
             return min(BLIP_MAX_WAIT_S, wait) if wait is not None else BLIP_WAIT_S
-        if _network(e):
+        if _network(e) or isinstance(e, ServiceStopped):
             return BLIP_WAIT_S
     return None
 

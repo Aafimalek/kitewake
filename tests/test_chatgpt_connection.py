@@ -13,6 +13,7 @@ import sys
 
 import pytest
 
+from freefall.config import Config
 from freefall.providers import chatgpt
 from freefall.providers.base import ProviderError, blip_delay, next_step
 from test_chatgpt_provider import MSGS, MemoryTransport, message, note, usage
@@ -183,6 +184,38 @@ def test_a_task_that_starts_offline_says_so():
     exc, *_ = run(consume=failure, account=offline)
     assert "could not reach its service" in str(exc) and "routing" not in str(exc)
     assert blip_delay(exc) == 1.0 and next_step(exc).startswith("Check your connection")
+
+
+@pytest.mark.parametrize("events", [[ASKED, None], [None]], ids=["during the reply", "before it"])
+def test_a_codex_that_stops_before_any_line_ran_is_asked_once_more_on_a_new_one(events):
+    async def twice(p):
+        exc = await failure(p)
+        assert blip_delay(exc) == 1.0 and next_step(exc) is None  # not the network: no advice about it
+        return await lines(p)
+
+    out, _, _, sent = run(events, [ASKED, *message("press tab"), usage()], consume=twice)
+    assert out == ["press tab\n"]
+    assert sum(m.get("method") == "initialize" for m in sent) == 2
+
+
+def test_a_codex_the_store_updates_during_a_task_is_found_at_its_new_path(monkeypatch, tmp_path):
+    old, new = tmp_path / "codex_1.exe", tmp_path / "codex_2.exe"
+    old.touch()
+    monkeypatch.setattr(chatgpt, "find_codex", lambda config: str(next(p for p in (new, old) if p.exists())))
+    monkeypatch.setattr(chatgpt, "launch_argv", lambda codex, catalog=None: [codex, "app-server"])
+    p = chatgpt.create("", Config(data_dir=str(tmp_path)))
+    started = []
+
+    async def client(argv, cwd, factory):
+        started.append(argv[0])
+
+    monkeypatch.setattr(chatgpt, "shared_client", client)
+    asyncio.run(p._client())
+    old.unlink()
+    new.touch()
+    asyncio.run(p._client())
+    asyncio.run(p._client())
+    assert started == [str(old), str(new), str(new)]
 
 
 def dying(tmp_path):
