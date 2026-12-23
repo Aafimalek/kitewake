@@ -1523,3 +1523,36 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+@pytest.mark.parametrize(
+    ("message", "again"),
+    [
+        ("stream disconnected before completion: error sending request for url", True),
+        ("Our servers are currently overloaded. Please try again later.", True),
+        ("unexpected status 503 Service Unavailable", True),
+        ("You've hit your usage limit. Upgrade to Pro or try again in 3 hours.", False),
+        ("The 'gpt-6-luna' model is not supported with a ChatGPT account.", False),
+        ("image too large", False),
+    ],
+)
+@pytest.mark.parametrize("how", ["error", "turn"])
+def test_a_failure_that_passes_by_itself_is_worth_one_more_try(message, again, how):
+    """One lost connection ended the whole task: Codex names it in words only, and nothing read them."""
+    from freefall.providers.base import blip_delay
+
+    async def on_turn(t):
+        err = {"message": message}
+        failed = {"id": "U", "status": "failed", "error": err}
+        await t.from_codex.put(
+            note("error", error=err, willRetry=False) if how == "error" else note("turn/completed", turn=failed)
+        )
+
+    async def consume(p):
+        with pytest.raises(chatgpt.TurnFailed) as caught:
+            async for _ in p.stream(MSGS, images=[FRAME]):
+                pass
+        return caught.value
+
+    error, _ = run_memory(on_turn, consume)
+    assert (blip_delay(error) is not None) == again and message[:20] in str(error)

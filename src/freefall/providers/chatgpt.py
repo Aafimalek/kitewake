@@ -927,6 +927,30 @@ class TurnFailed(ProviderError):
     """Codex or its connection failed during a turn (not a step Freefall refused)."""
 
 
+# Codex's words for a failure that passes by itself. It has tried several times by then, but on one connection.
+CUT_OFF = re.compile(
+    r"stream (?:disconnected|closed|error|reset)|error sending request|connection (?:lost|reset|closed|failed|refused)"
+    r"|(?:request|operation) timed out",
+    re.I,
+)
+BUSY = re.compile(
+    r"overloaded|high demand|at capacity|try again (?:later|in a)|internal server error|\b50[0234]\b", re.I
+)
+
+
+def turn_failed(prefix: str, err: Any, model: str, *, by_speed: bool) -> TurnFailed:
+    """The turn's error, marked for one more try (base.blip_delay) when it passes by itself. A plan's limit does not."""
+    failed = TurnFailed(codex_error(prefix, err, model, by_speed=by_speed))
+    raw = str(err.get("message") if isinstance(err, dict) else "")
+    if re.search(r"usage limit|quota|billing", raw, re.I):
+        return failed
+    if CUT_OFF.search(raw):
+        failed.__cause__ = ConnectionLost(str(failed))
+    elif BUSY.search(raw):
+        failed.__cause__ = ServiceStopped(str(failed))
+    return failed
+
+
 def as_json(text: str) -> str:
     """A reply that is one JSON object or list (a structured decider asked for it), on one line; else ""."""
     text = text.strip()
@@ -1439,7 +1463,7 @@ class ChatGPTProvider:
                     self._notice(f"Codex: {str(params['message'])[:300]}")  # it runs the turn without the tier
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
-                    raise TurnFailed(codex_error("Codex error", err, model, by_speed=by_speed))
+                    raise turn_failed("Codex error", err, model, by_speed=by_speed)
                 elif method == "error":
                     if reply.complete and not CUT_REPLY.search(str((params.get("error") or {}).get("message") or "")):
                         # The connection was lost after the model finished its message: nothing is missing.
@@ -1455,7 +1479,7 @@ class ChatGPTProvider:
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
-                        raise TurnFailed(codex_error("Codex turn failed", err, model, by_speed=by_speed))
+                        raise turn_failed("Codex turn failed", err, model, by_speed=by_speed)
                     if t.get("status") == "completed":
                         lines = reply.end()
                 for line in lines:
