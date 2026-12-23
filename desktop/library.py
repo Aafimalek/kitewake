@@ -50,10 +50,11 @@ class Library:
         catalog(data)
         payload = win32crypt.CryptProtectData(json.dumps(data).encode(), "Kitewake", None, None, None, 1)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as f:
-            tmp = Path(f.name)
-            f.write(payload)
-        try:
+        file = tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False)
+        tmp = Path(file.name)
+        try:  # the write too: a full disk must not keep a part of every save
+            with file:
+                file.write(payload)
             tmp.replace(self.path)
         finally:
             tmp.unlink(missing_ok=True)

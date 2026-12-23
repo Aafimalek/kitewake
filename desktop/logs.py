@@ -40,11 +40,15 @@ class Redacted(logging.Formatter):
 
 
 def start(directory=None):
-    """Open the rotating log and return its path. Called once from main(); calling it again reopens it."""
+    """Open the rotating log and return its path. Called once from main(); calling it again reopens it. None when
+    Windows refuses it, such as while another program holds the file: Kitewake then runs without a log."""
     stop()
     directory = Path(directory) if directory else folder()
-    directory.mkdir(parents=True, exist_ok=True)
-    handler = RotatingFileHandler(directory / NAME, maxBytes=CAP, backupCount=KEPT, encoding="utf8")
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(directory / NAME, maxBytes=CAP, backupCount=KEPT, encoding="utf8")
+    except OSError:
+        return None
     handler.setFormatter(Redacted("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S"))
     log.addHandler(handler)
     log.setLevel(logging.INFO)
