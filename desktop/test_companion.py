@@ -1292,6 +1292,41 @@ def test_keep_lower_card_position_if_both_sides_are_blocked(ink):
     assert ink.boxes[id(ink.marks[0])].top() == 127
 
 
+def test_guide_circles_the_named_element_in_a_scaled_frame(app, task_panel, full_motion):
+    import asyncio
+    import json
+
+    from engine import Desktop, Request
+
+    from freefall import draw
+    from freefall.commands import parse_line
+
+    full_motion[0] = True  # inspect the settled outline
+    desk = Desktop(Request("Show Continue", mode="guide", drawing=True), task_panel.event_received)
+    replies = {}
+    desk.session = SimpleNamespace(resolve=replies.__setitem__)
+    task_panel.job = SimpleNamespace(cancelled=threading.Event(), engine=desk, post=lambda fn, *a: fn(*a))
+    screen = app.primaryScreen().geometry()
+    desk.region = (screen.x(), screen.y(), 480, 300, 240, 150)
+    elements = {2: dict(x=30, y=25, w=60, h=26), 7: dict(x=130, y=80, w=60, h=26)}
+    cmd = parse_line("circle #7", width=240, height=150, elements=elements)
+    drawing = dict(shape=draw.base_verb(cmd.verb), params=cmd.args)
+    message = dict(type="computer.commands", data=dict(cmds=[dict(cmd_id="c_1", line=cmd.raw, drawing=drawing)]))
+    ink = task_panel.ink
+    try:
+        asyncio.run(desk.send(json.dumps(message)))
+        assert replies["c_1"]["ok"] and ink.isVisible()
+        image = ink.grab().toImage()
+        # Physical overlay pixels at twice the frame resolution, independent of Qt's logical scale.
+        assert abs(image.width() - 480) <= 1 and abs(image.height() - 300) <= 1
+        for x, y in [(260, 186), (380, 186), (320, 160), (320, 212)]:
+            assert image.pixelColor(x, y).alpha() > 128
+        for x, y in [(320, 186), (60, 76), (180, 76)]:  # button centre and the other button's edges
+            assert image.pixelColor(x, y).alpha() == 0
+    finally:
+        ink.clear()
+
+
 def test_the_kite_visits_guide_drawings_and_points_with_their_labels(app, task_panel):
     task_panel.prefs["model"] = "anthropic:claude-sonnet-4-6"  # not the Demo, whose places are on its sample screen
     task_panel.load()
