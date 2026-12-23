@@ -367,7 +367,8 @@ pub fn require_on_target(
 /// Windows accepted. `held` follows each event whose records all went out.
 /// When Windows cuts a batch short (UIPI, a secure desktop), it lets go of
 /// everything the agent holds, including a key left down in the middle of
-/// an event (a Unicode character), and returns an error. Typed text goes one
+/// an event (a Unicode character), and returns an error (what Windows does
+/// not let go of stays in `held`: `release_held`). Typed text goes one
 /// character per call (`pace_typing`, public #939). Each pause between typed
 /// characters goes through `pause`, which sleeps and then checks that typing
 /// may go on (`TypingWatch`); when it says no, everything held is let go and
@@ -393,11 +394,7 @@ pub fn drive(
             if !gaps[i] {
                 sleep(ms);
             } else if let Err(e) = pause(ms, held) {
-                let release = release_records(held, screen, layout);
-                held.clear();
-                if !release.is_empty() {
-                    send(&release);
-                }
+                release_held(held, Vec::new(), screen, layout, send);
                 return Err(e);
             }
             i += 1;
@@ -425,17 +422,39 @@ pub fn drive(
             }
         }
         if sent < batch.len() {
-            let mut release = dangling;
-            release.extend(release_records(held, screen, layout));
-            held.clear();
-            if !release.is_empty() {
-                send(&release);
-            }
-            return Err("input: SendInput was blocked part way (UIPI or a secure desktop); held keys released".into());
+            let after = if release_held(held, dangling, screen, layout, send) {
+                "held keys released".into()
+            } else {
+                format!("still held: {}", held.names().join(", "))
+            };
+            return Err(format!(
+                "input: SendInput was blocked part way (UIPI or a secure desktop); {after}"
+            ));
         }
         i = end;
     }
     Ok(())
+}
+
+/// Lets go of `held`, after `dangling` (keys a cut-short event left down).
+/// While a secure desktop is in front (UAC, the lock screen) Windows accepts
+/// no input, so the release is refused like the batch before it: `held` is
+/// then kept, and the next release tries again. Forgetting it left Ctrl or a
+/// mouse button down for the user once their desktop was back.
+fn release_held(
+    held: &mut Held,
+    dangling: Vec<Record>,
+    screen: VirtualScreen,
+    layout: &dyn Fn(char) -> Option<i16>,
+    send: &mut dyn FnMut(&[Record]) -> usize,
+) -> bool {
+    let mut release = dangling;
+    release.extend(release_records(held, screen, layout));
+    let released = release.is_empty() || send(&release) >= release.len();
+    if released {
+        held.clear();
+    }
+    released
 }
 
 /// The keyboard layout the keys still held went down with. They go up with
@@ -1327,6 +1346,46 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, "interrupted: user input while typing");
         assert_eq!(sent.get(), 5);
+    }
+
+    #[test]
+    fn a_release_the_secure_desktop_blocks_is_not_forgotten() {
+        // UAC or the lock screen comes up while the agent holds Ctrl: Windows
+        // refuses the click, and the release right after it too.
+        let mut held = Held::default();
+        held.apply(&PlannedEvent::KeyDown { key: "control".into() });
+        let error = drive(
+            &[PlannedEvent::MouseDown { button: Button::Left }],
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |_| 0,
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(
+            held.names(),
+            ["control"],
+            "still down, so the next release lets go of it"
+        );
+        assert!(error.ends_with("still held: control"), "{error}");
+        // The same when a typed line stops between characters.
+        let mut calls = 0;
+        drive(
+            &[PlannedEvent::Unicode { text: "ab".into() }],
+            SCREEN,
+            &no_layout,
+            &mut held,
+            &mut |b| {
+                calls += 1;
+                if calls == 1 { b.len() } else { 0 }
+            },
+            &mut |_| {},
+            &mut |_, _| Err("interrupted".into()),
+        )
+        .unwrap_err();
+        assert_eq!(held.names(), ["control"]);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Input, Opened};
 use freefall_client_core::plan::{Held, PlannedEvent};
@@ -313,18 +313,22 @@ impl Input for WinInput {
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::release_records)
+        self.release_with(keys::release_records, &mut send)
     }
 
     fn let_go(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::let_go_records)
+        self.release_with(keys::let_go_records, &mut send)
     }
 }
 
 type Records = fn(&Held, keys::VirtualScreen, &dyn Fn(char) -> Option<i16>) -> Vec<keys::Record>;
 
 impl WinInput {
-    fn release_with(&mut self, records_for: Records) -> Result<Vec<String>, String> {
+    fn release_with(
+        &mut self,
+        records_for: Records,
+        send: &mut dyn FnMut(&[Record]) -> usize,
+    ) -> Result<Vec<String>, String> {
         if self.held.is_empty() {
             return Ok(Vec::new());
         }
@@ -332,11 +336,54 @@ impl WinInput {
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.for_release(front_layout);
         let records = records_for(&self.held, screen, &layout_fn(layout));
-        // Forget them either way: retrying a blocked release would only repeat.
-        self.held.clear();
         if send(&records) < records.len() {
+            // Still down (a secure desktop is in front): kept, with their
+            // layout, for the next release.
+            self.held_layout.after_batch(&self.held, layout);
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
+        self.held.clear();
         Ok(names)
+    }
+}
+
+/// How long the end of a task waits for the user's desktop to come back when
+/// a secure one (UAC, the lock screen) blocked its release. Less than the
+/// 20 s the desktop app gives the worker to end (`desktop/engine.py`).
+const LAST_RELEASE_WAIT: Duration = Duration::from_secs(15);
+const LAST_RELEASE_STEP: Duration = Duration::from_millis(100);
+
+/// The last chance to let go: once the worker is gone nothing else knows
+/// what it holds. The session has already tried, so nothing is held here
+/// unless Windows blocked that.
+impl Drop for WinInput {
+    fn drop(&mut self) {
+        let deadline = Instant::now() + LAST_RELEASE_WAIT;
+        while self.let_go().is_err() && Instant::now() < deadline {
+            std::thread::sleep(LAST_RELEASE_STEP);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_release_is_tried_again_by_the_next_one() {
+        // Never dropped: its Drop would send a real key up if this fails.
+        let mut input = std::mem::ManuallyDrop::new(WinInput::default());
+        input.held.apply(&PlannedEvent::KeyDown { key: "control".into() });
+        let blocked = input.release_with(keys::let_go_records, &mut |_| 0);
+        assert_eq!(blocked.unwrap_err(), "input: Windows blocked releasing control");
+        assert_eq!(input.held(), ["control"]);
+        let mut sent = Vec::new();
+        let released = input.release_with(keys::let_go_records, &mut |r| {
+            sent.extend_from_slice(r);
+            r.len()
+        });
+        assert_eq!(released.unwrap(), ["control"]);
+        assert_eq!(sent.len(), 1, "Ctrl goes up");
+        assert!(input.held().is_empty());
     }
 }
