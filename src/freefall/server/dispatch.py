@@ -387,6 +387,13 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+# The Windows client's whole answer to a key line with a modifier in Background mode (background.rs): it posts keys to
+# the window, and a posted key carries no modifier.
+NEEDS_DRIVE = "bad_command: shortcuts with modifiers need drive mode on Windows"
+NEEDS_DRIVE_HINT = (
+    "in Background mode keys with alt, ctrl, shift or win do nothing. Use the menu, the button or the element itself: "
+    "press #N or click it. If only a shortcut can do it, say so with say and ask the user to switch to Drive mode."
+)
 OPEN_MISSES = {"open_not_found", "open_ambiguous"}
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
@@ -403,6 +410,8 @@ def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
     if not isinstance(error, str):
         return None
+    if mode == "background" and error == NEEDS_DRIVE:
+        return NEEDS_DRIVE_HINT
     code, _, detail = error.partition(":")
     code = code.strip()
     if mode not in ("background", "dry-run") and not (mode == "drive" and code in OPEN_MISSES):
