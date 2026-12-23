@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
+use freefall_client_core::privacy::{ProcessProbe, TargetBinding, WindowInfo};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_SUCCESS, ERROR_TIMEOUT, FILETIME, GetLastError, HANDLE, HWND, LPARAM, RECT, SetLastError,
     WAIT_TIMEOUT, WPARAM,
@@ -218,6 +218,13 @@ fn raw_window(h: HWND) -> RawWindow {
             bounds: [r.left, r.top, r.right, r.bottom],
         }
     }
+}
+
+/// The window still shows and belongs to `target` (a Store app frame: the
+/// app, not the frame host).
+pub fn shows(h: HWND, target: TargetBinding) -> bool {
+    let w = raw_window(h);
+    w.on_screen() && winlist::owner(&w).0 == target.pid && start_time(target.pid) == Some(target.start_time)
 }
 
 /// Visible top-level windows with their app instance, topmost first.

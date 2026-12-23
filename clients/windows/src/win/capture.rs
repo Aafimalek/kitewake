@@ -1,8 +1,8 @@
 //! Windows.Graphics.Capture. Full screen (the default): one capture item for
 //! the chosen monitor. Private mode (opt-in): one item per top-level window of
 //! the bound app instance, composited on black; no window means no frame,
-//! and a failed window capture means no frame (never a fallback to the
-//! monitor). D3D11 staging readback, then JPEG through WIC.
+//! and a failed capture of a window that still shows means no frame (never a
+//! fallback to the monitor). D3D11 staging readback, then JPEG through WIC.
 //!
 //! Capture sessions stay open between frames, so Windows keeps its yellow
 //! capture border around what is being shared for the whole run: the
@@ -457,48 +457,31 @@ impl Capture for WinCapture {
             return self.encode(img, plan.region, None);
         };
         // Private mode: only the bound instance's own windows, each from its
-        // own capture item. Anything missing fails closed.
+        // own capture item. One that shows and cannot be read fails closed.
         let target = self.target.ok_or("capture: Private mode without a bound target")?;
         let windows = probe::windows();
         let order = winlist::paint_order(&windows, target);
-        let mut wanted: Vec<(isize, [f64; 4], [f64; 4])> = Vec::new();
+        let mut wanted: Vec<(isize, [[f64; 4]; 2])> = Vec::new(); // where it is, the part to show
         for (hwnd, rect) in order {
-            // The app the window belongs to (a Store app frame: the app, not the frame host).
-            let (pid, _) = probe::owner_of(probe::hwnd(hwnd));
-            if pid != target.pid || probe::start_time(pid) != Some(target.start_time) {
-                return Err("capture: a window changed owner".into());
-            }
             for k in keep {
                 if let Some(part) = intersect(rect, *k) {
-                    wanted.push((hwnd, rect, part));
+                    wanted.push((hwnd, [rect, part]));
                 }
             }
         }
-        if wanted.is_empty() {
-            return Err("capture: no window of the target app on screen".into());
-        }
         // Close streams of windows that are gone; the monitor streams stay.
-        let live: Vec<isize> = wanted.iter().map(|(h, _, _)| *h).collect();
+        let live: Vec<isize> = wanted.iter().map(|(h, _)| *h).collect();
         self.streams.retain(|k, _| *k < 0 || live.contains(k));
-        let mut images: Vec<(Bgra, [f64; 4], [f64; 4])> = Vec::new();
-        for (hwnd, rect, part) in wanted {
-            let img = self.window_image(hwnd)?.clone();
-            // Checked again after the read: a Store frame can be handed to
-            // another app between the check above and the capture. Its pixels
-            // are dropped, never composited.
-            let (pid, _) = probe::owner_of(probe::hwnd(hwnd));
-            if pid != target.pid || probe::start_time(pid) != Some(target.start_time) {
-                self.streams.remove(&hwnd);
-                continue;
-            }
-            images.push((img, rect, part));
-        }
+        let ours = |hwnd| probe::shows(probe::hwnd(hwnd), target);
+        let images = winlist::read_each(&wanted, &ours, |hwnd| self.window_image(hwnd).cloned())?;
+        // A stream may hold pixels of the app a Store frame was handed to.
+        self.streams.retain(|k, _| *k < 0 || ours(*k));
         if images.is_empty() {
             return Err("capture: no window of the target app on screen".into());
         }
         let layers: Vec<Layer> = images
             .iter()
-            .map(|(image, rect, part)| Layer {
+            .map(|(image, [rect, part])| Layer {
                 image,
                 origin: [rect[0], rect[1]],
                 keep: *part,
