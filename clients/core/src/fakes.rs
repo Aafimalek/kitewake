@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, NO_PRESS_ACTION, Opened};
+use crate::backend::{APP_BUSY, Accessibility, AxAction, Backends, Capture, Frame, Input, NO_PRESS_ACTION, Opened};
 use crate::frames::LumaGrid;
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
@@ -89,6 +89,8 @@ pub struct FakeAccessibility {
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
     /// Titles of elements with no action to press them with.
     pub no_press: Rc<RefCell<Vec<String>>>,
+    /// The app does not respond: every read fails with APP_BUSY.
+    pub busy: Rc<RefCell<bool>>,
 }
 
 impl Accessibility for FakeAccessibility {
@@ -97,6 +99,9 @@ impl Accessibility for FakeAccessibility {
     }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
+        if *self.busy.borrow() {
+            return Err(APP_BUSY.into());
+        }
         Ok(self.tree.borrow().clone())
     }
     fn act(&mut self, _target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
@@ -217,6 +222,7 @@ pub struct FakeHandles {
     pub grabs: Rc<RefCell<u32>>,
     pub luma: Rc<RefCell<Option<LumaGrid>>>,
     pub no_press: Rc<RefCell<Vec<String>>>,
+    pub ax_busy: Rc<RefCell<bool>>,
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
@@ -253,6 +259,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         grabs: capture.grabs.clone(),
         luma: capture.luma.clone(),
         no_press: ax.no_press.clone(),
+        ax_busy: ax.busy.clone(),
         tree: ax.tree.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),

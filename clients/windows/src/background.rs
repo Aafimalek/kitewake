@@ -158,6 +158,49 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
     Ok(out)
 }
 
+/// Posts `msgs` in order. `post` finds the window for a message, or takes
+/// the one given, posts it there and returns that window. When a message is
+/// refused while a button is down (another window came over a drag's path),
+/// the window that got the press gets the button back up, where it went
+/// down: with only a press the app stays in the drag, and follows the user's
+/// own pointer until they click it. (`Held::let_go_events` does the same in
+/// drive mode.)
+pub fn deliver(msgs: &[Msg], mut post: impl FnMut(&Msg, Option<isize>) -> Result<isize, String>) -> Result<(), String> {
+    let mut pressed: Vec<(u32, usize, isize, (f64, f64))> = Vec::new();
+    for m in msgs {
+        let window = match post(m, None) {
+            Ok(window) => window,
+            Err(e) => {
+                let mut wparam = pressed.iter().fold(0, |all, (_, mk, ..)| all | mk);
+                for (up, mk, window, (x, y)) in pressed.into_iter().rev() {
+                    // Best effort: the refusal is what the caller reports.
+                    let back = Msg::Mouse {
+                        msg: crate::hooks::WM_MOUSEMOVE,
+                        x,
+                        y,
+                        wparam,
+                    };
+                    let _ = post(&back, Some(window));
+                    wparam &= !mk;
+                    let _ = post(&Msg::Mouse { msg: up, x, y, wparam }, Some(window));
+                }
+                return Err(e);
+            }
+        };
+        if let Msg::Mouse { msg, x, y, .. } = *m {
+            for button in [Button::Left, Button::Right, Button::Middle] {
+                let (down, up, mk) = button_msgs(button);
+                if msg == down {
+                    pressed.push((up, mk, window, (x, y)));
+                } else if msg == up {
+                    pressed.retain(|(u, ..)| *u != up);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// lParam of a WM_KEYDOWN or WM_KEYUP: repeat count 1, the scan code, and
 /// for key up the previous-state and transition bits.
 pub fn key_lparam(msg: u32, scan: u32, extended: bool) -> isize {
@@ -200,6 +243,56 @@ mod tests {
                 mouse(WM_LBUTTONUP, 7., 8., 0),
             ]
         );
+    }
+
+    #[test]
+    fn a_drag_cut_short_lets_the_button_go_where_it_went_down() {
+        let events = [
+            PlannedEvent::MouseMove { x: 1., y: 2. },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 5., y: 6. },
+            PlannedEvent::MouseMove { x: 7., y: 8. },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let msgs = messages(&events).unwrap();
+        // Window 40 is the target's; from x = 7 on another app covers it.
+        let mut posted = Vec::new();
+        let mut post = |m: &Msg, window: Option<isize>| {
+            let Msg::Mouse { msg, x, wparam, .. } = *m else {
+                panic!("{m:?}")
+            };
+            if window.is_none() && x >= 7. {
+                return Err("off_target_window".to_string());
+            }
+            posted.push((msg, x, wparam));
+            Ok(window.unwrap_or(40))
+        };
+        assert_eq!(deliver(&msgs, &mut post).unwrap_err(), "off_target_window");
+        assert_eq!(
+            posted,
+            [
+                (WM_LBUTTONDOWN, 1., MK_LBUTTON),
+                (crate::hooks::WM_MOUSEMOVE, 5., MK_LBUTTON),
+                (crate::hooks::WM_MOUSEMOVE, 1., MK_LBUTTON),
+                (WM_LBUTTONUP, 1., 0),
+            ]
+        );
+        // A drag that ends, and a refusal with no button down, add nothing.
+        for (events, refuse) in [(&events[..], ""), (&events[..2], "press")] {
+            let mut count = 0;
+            let mut post = |_: &Msg, _: Option<isize>| {
+                if refuse == "press" {
+                    return Err("off_target_window".to_string());
+                }
+                count += 1;
+                Ok(40)
+            };
+            assert_eq!(
+                deliver(&messages(events).unwrap(), &mut post).is_ok(),
+                refuse.is_empty()
+            );
+            assert_eq!(count, if refuse.is_empty() { 4 } else { 0 });
+        }
     }
 
     #[test]

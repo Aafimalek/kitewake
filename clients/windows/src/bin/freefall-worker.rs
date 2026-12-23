@@ -285,7 +285,8 @@ fn run() -> Result<(), String> {
             break;
         }
         if frames.due(Instant::now()) {
-            if !client.capture_once()? {
+            // An app that does not respond may again; the session gives it a minute.
+            if !client.capture_once()? && !client.app_busy() {
                 return Err("Capture stopped. Check that the selected app is still visible.".into());
             }
             frames.captured(Instant::now());

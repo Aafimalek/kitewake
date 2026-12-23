@@ -6,7 +6,7 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::backend::{Input, Opened};
 use freefall_client_core::plan::{Held, PlannedEvent};
@@ -97,63 +97,76 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let mut focus: Option<HWND> = None;
-    for m in msgs {
-        match m {
-            Msg::Mouse { msg, x, y, wparam } => {
-                let screen = POINT {
-                    x: x.floor() as i32,
-                    y: y.floor() as i32,
-                };
-                // SAFETY: plain queries; the result is checked before use.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
-                    return Err("off_target_window".into());
-                }
-                let mut client = screen;
-                // SAFETY: valid window and out pointer.
-                unsafe {
-                    let _ = ScreenToClient(h, &mut client);
-                }
-                post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
-            }
-            Msg::Wheel { msg, x, y, delta } => {
-                let screen = POINT {
-                    x: x.floor() as i32,
-                    y: y.floor() as i32,
-                };
-                // SAFETY: as above.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
-                    return Err("off_target_window".into());
-                }
-                post(
-                    h,
-                    msg,
-                    ((delta as u16) as usize) << 16,
-                    background::point_lparam(screen.x, screen.y),
-                )?;
-            }
-            Msg::Key { msg, vk } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
-                // SAFETY: a pure mapping call.
-                let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
-                let extended = keys::EXTENDED_VKS.contains(&vk);
-                post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
-            }
-            Msg::Char { unit } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
-                post(h, background::WM_CHAR, unit as usize, 1)?;
-            }
-            Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
-        }
-    }
+    background::deliver(&msgs, |m, window| post_one(m, window, target, &mut focus))?;
     Ok("pid-events")
+}
+
+/// Posts one message to `window`, else to the target's window it belongs to
+/// (none for a pause), and returns that window.
+fn post_one(m: &Msg, window: Option<isize>, target: TargetBinding, focus: &mut Option<HWND>) -> Result<isize, String> {
+    let under = |screen: POINT| {
+        // SAFETY: plain queries; the window is checked before use.
+        let h = window.map_or_else(|| unsafe { WindowFromPoint(screen) }, probe::hwnd);
+        if owned_by(h, target) {
+            Ok(h)
+        } else {
+            Err("off_target_window".to_string())
+        }
+    };
+    let h = match *m {
+        Msg::Mouse { msg, x, y, wparam } => {
+            let screen = POINT {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+            };
+            let h = under(screen)?;
+            let mut client = screen;
+            // SAFETY: valid window and out pointer.
+            unsafe {
+                let _ = ScreenToClient(h, &mut client);
+            }
+            post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
+            h
+        }
+        Msg::Wheel { msg, x, y, delta } => {
+            let screen = POINT {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+            };
+            let h = under(screen)?;
+            post(
+                h,
+                msg,
+                ((delta as u16) as usize) << 16,
+                background::point_lparam(screen.x, screen.y),
+            )?;
+            h
+        }
+        Msg::Key { msg, vk } => {
+            let h = match *focus {
+                Some(h) => h,
+                None => *focus.insert(focus_window(target)?),
+            };
+            // SAFETY: a pure mapping call.
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
+            let extended = keys::EXTENDED_VKS.contains(&vk);
+            post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
+            h
+        }
+        Msg::Char { unit } => {
+            let h = match *focus {
+                Some(h) => h,
+                None => *focus.insert(focus_window(target)?),
+            };
+            post(h, background::WM_CHAR, unit as usize, 1)?;
+            h
+        }
+        Msg::Sleep { ms } => {
+            std::thread::sleep(Duration::from_millis(ms));
+            HWND::default()
+        }
+    };
+    Ok(h.0 as isize)
 }
 
 fn input(r: &Record) -> Option<INPUT> {
@@ -313,18 +326,22 @@ impl Input for WinInput {
     }
 
     fn release_all(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::release_records)
+        self.release_with(keys::release_records, &mut send)
     }
 
     fn let_go(&mut self) -> Result<Vec<String>, String> {
-        self.release_with(keys::let_go_records)
+        self.release_with(keys::let_go_records, &mut send)
     }
 }
 
 type Records = fn(&Held, keys::VirtualScreen, &dyn Fn(char) -> Option<i16>) -> Vec<keys::Record>;
 
 impl WinInput {
-    fn release_with(&mut self, records_for: Records) -> Result<Vec<String>, String> {
+    fn release_with(
+        &mut self,
+        records_for: Records,
+        send: &mut dyn FnMut(&[Record]) -> usize,
+    ) -> Result<Vec<String>, String> {
         if self.held.is_empty() {
             return Ok(Vec::new());
         }
@@ -332,11 +349,54 @@ impl WinInput {
         let (screen, front_layout) = screen_and_layout();
         let layout = self.held_layout.for_release(front_layout);
         let records = records_for(&self.held, screen, &layout_fn(layout));
-        // Forget them either way: retrying a blocked release would only repeat.
-        self.held.clear();
         if send(&records) < records.len() {
+            // Still down (a secure desktop is in front): kept, with their
+            // layout, for the next release.
+            self.held_layout.after_batch(&self.held, layout);
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
+        self.held.clear();
         Ok(names)
+    }
+}
+
+/// How long the end of a task waits for the user's desktop to come back when
+/// a secure one (UAC, the lock screen) blocked its release. Less than the
+/// 20 s the desktop app gives the worker to end (`desktop/engine.py`).
+const LAST_RELEASE_WAIT: Duration = Duration::from_secs(15);
+const LAST_RELEASE_STEP: Duration = Duration::from_millis(100);
+
+/// The last chance to let go: once the worker is gone nothing else knows
+/// what it holds. The session has already tried, so nothing is held here
+/// unless Windows blocked that.
+impl Drop for WinInput {
+    fn drop(&mut self) {
+        let deadline = Instant::now() + LAST_RELEASE_WAIT;
+        while self.let_go().is_err() && Instant::now() < deadline {
+            std::thread::sleep(LAST_RELEASE_STEP);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_release_is_tried_again_by_the_next_one() {
+        // Never dropped: its Drop would send a real key up if this fails.
+        let mut input = std::mem::ManuallyDrop::new(WinInput::default());
+        input.held.apply(&PlannedEvent::KeyDown { key: "control".into() });
+        let blocked = input.release_with(keys::let_go_records, &mut |_| 0);
+        assert_eq!(blocked.unwrap_err(), "input: Windows blocked releasing control");
+        assert_eq!(input.held(), ["control"]);
+        let mut sent = Vec::new();
+        let released = input.release_with(keys::let_go_records, &mut |r| {
+            sent.extend_from_slice(r);
+            r.len()
+        });
+        assert_eq!(released.unwrap(), ["control"]);
+        assert_eq!(sent.len(), 1, "Ctrl goes up");
+        assert!(input.held().is_empty());
     }
 }

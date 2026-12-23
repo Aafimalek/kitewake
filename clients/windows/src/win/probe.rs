@@ -4,8 +4,11 @@
 
 use std::ffi::c_void;
 
-use freefall_client_core::privacy::{ProcessProbe, WindowInfo};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
+use freefall_client_core::privacy::{ProcessProbe, TargetBinding, WindowInfo};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, ERROR_TIMEOUT, FILETIME, GetLastError, HANDLE, HWND, LPARAM, RECT, SetLastError,
+    WAIT_TIMEOUT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -13,7 +16,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, SMTO_ABORTIFHUNG, SMTO_BLOCK,
+    SendMessageTimeoutW, WM_NULL, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -90,6 +94,24 @@ pub fn pid_of(h: HWND) -> u32 {
     // SAFETY: valid out pointer; an invalid hwnd yields pid 0.
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     pid
+}
+
+/// How long a window may take to answer before its app counts as busy.
+const ANSWER_MS: u32 = 500;
+
+/// The window exists but its thread does not answer messages. UI Automation
+/// waits 2 to 20 s for each call to such an app, which left the session deaf
+/// to a stop and to Esc twice for minutes, so ask first.
+pub fn not_responding(h: HWND) -> bool {
+    // SAFETY: WM_NULL carries nothing and does nothing; a stale handle fails.
+    unsafe {
+        SetLastError(ERROR_SUCCESS);
+        let flags = SMTO_ABORTIFHUNG | SMTO_BLOCK;
+        let answered = SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), flags, ANSWER_MS, None).0 != 0;
+        // Any other failure (closed, or a window of an administrator's app)
+        // says nothing about the app.
+        !answered && (GetLastError() == ERROR_TIMEOUT || IsHungAppWindow(h).as_bool())
+    }
 }
 
 unsafe extern "system" fn collect(h: HWND, lparam: LPARAM) -> BOOL {
@@ -198,6 +220,13 @@ fn raw_window(h: HWND) -> RawWindow {
     }
 }
 
+/// The window still shows and belongs to `target` (a Store app frame: the
+/// app, not the frame host).
+pub fn shows(h: HWND, target: TargetBinding) -> bool {
+    let w = raw_window(h);
+    w.on_screen() && winlist::owner(&w).0 == target.pid && start_time(target.pid) == Some(target.start_time)
+}
+
 /// Visible top-level windows with their app instance, topmost first.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
@@ -233,6 +262,53 @@ mod tests {
         // the exited process must answer None anyway. (From public #75.)
         assert_eq!(start_time(pid), None);
         assert_eq!(start_time(0), None);
+    }
+
+    #[test]
+    fn only_a_window_whose_thread_answers_nothing_is_not_responding() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+        };
+        use windows::core::w;
+
+        // Message-only windows: never on screen.
+        let window = || {
+            let (class, none) = (w!("STATIC"), WINDOW_STYLE(0));
+            // SAFETY: a system class and constant strings.
+            unsafe {
+                let parent = Some(HWND_MESSAGE);
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    class,
+                    w!(""),
+                    none,
+                    0,
+                    0,
+                    0,
+                    0,
+                    parent,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap()
+        };
+        let mine = window();
+        assert!(!not_responding(mine));
+        // SAFETY: this thread's own window.
+        unsafe { DestroyWindow(mine) }.unwrap();
+        assert!(!not_responding(mine), "a closed window is gone, not busy");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let hung = std::thread::spawn(move || {
+            tx.send(window().0 as isize).unwrap();
+            let _ = wait.recv(); // no message loop
+        });
+        assert!(not_responding(hwnd(rx.recv().unwrap())));
+        drop(done);
+        hung.join().unwrap();
     }
 
     #[test]
