@@ -474,6 +474,8 @@ def launch_argv(codex: str, run: Callable[..., Any] = _run, catalog: Path | None
     this Codex cannot be locked down (fail closed). catalog: where to keep the
     model list without tools (write_catalog)."""
     features = available_features(codex, run)
+    if not features:  # it did not run: "update Codex" would be the wrong advice
+        raise ProviderError("the Codex CLI did not start or did not answer in time. Try again in a minute.")
     missing = [f for f in REQUIRED_DISABLED if f not in features]
     if missing:
         raise ProviderError(

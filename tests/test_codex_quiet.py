@@ -152,6 +152,11 @@ def test_a_signed_out_codex_is_not_started_again(monkeypatch):
     assert len(tried) == 1 and "not signed in" in error
 
 
+def test_a_codex_that_does_not_run_is_not_called_too_old():
+    with pytest.raises(ProviderError, match="did not start.*Try again"):
+        chatgpt.launch_argv("codex", lambda argv, timeout=15: None)
+
+
 def test_codex_output_is_read_as_utf8(monkeypatch):
     """Windows' own code page cannot read every byte Codex prints; one in an MCP server's settings stopped the launch."""
     seen = {}
