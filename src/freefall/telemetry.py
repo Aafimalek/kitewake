@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import uuid
 from codecs import BOM_UTF8
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -39,13 +41,19 @@ class Telemetry:
         if not self._fh:
             return
         rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
-        self._fh.write(json.dumps(rec, default=str) + "\n")
-        self._fh.flush()
+        try:
+            self._fh.write(json.dumps(rec, default=str) + "\n")
+            self._fh.flush()
+        except OSError as exc:
+            # A full disk or a lost network drive ends the log, never the task that writes to it.
+            print(f"run log stopped: {exc.strerror or exc}", file=sys.stderr, flush=True)
+            self.close()
 
     def close(self) -> None:
-        if self._fh:
-            self._fh.close()
-            self._fh = None
+        fh, self._fh = self._fh, None
+        if fh:
+            with suppress(OSError):  # what it still buffers cannot be written either
+                fh.close()
 
 
 class RunRecordError(ValueError):

@@ -4,6 +4,7 @@ No network, no model, no OS input: real WebSocket frames against a scripted plan
 """
 
 import asyncio
+import errno
 import json
 
 import pytest
@@ -12,9 +13,11 @@ from test_background_recovery import refuse
 from test_pause_resume import planner_for
 from test_server import ack, client, send, until
 
+from freefall.clock import SessionClock
 from freefall.providers.base import ProviderError
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import KEYS_HELD
+from freefall.telemetry import Telemetry
 
 STATES = ["thinking", "a line in flight", "a confirmation", "a retry", "a held screen", "a takeover", "hands off"]
 
@@ -108,3 +111,28 @@ def test_a_takeover_as_the_time_limit_ends_the_task_stops_it(monkeypatch):
             assert not s.paused and s.current is None
 
     asyncio.run(run())
+
+
+def test_a_full_disk_ends_the_log_and_not_the_task(monkeypatch, tmp_path, capsys):
+    planner_for(monkeypatch, FakeProvider(script='done "ok"\n'))
+
+    class Full:
+        def write(self, _):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        def close(self):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    async def run():
+        async with client() as (ws, s):
+            s.telemetry = Telemetry(tmp_path, SessionClock())
+            s.telemetry.close()
+            s.telemetry._fh = Full()
+            await send(ws, "input.text.append", text="look at the page")
+            await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await until(ws, "task.updated", state="done")
+            assert not s.stopped
+            s.telemetry.close()
+
+    asyncio.run(run())
+    assert capsys.readouterr().err.count("No space left") == 1  # said once, not per event
