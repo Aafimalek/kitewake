@@ -183,6 +183,9 @@ class StreamTiming:
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False
+    # The server said that this is the whole reply. A stream can also just end
+    # (a proxy or an upstream that gave up), and its last line may be cut then.
+    ended: bool = False
     # Why the model call failed after lines of the reply had gone out. The
     # stream then ends without an error, and the loop plans the next turn.
     failed: str | None = None

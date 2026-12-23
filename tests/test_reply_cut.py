@@ -3,7 +3,9 @@ line (public #1483): `click 640 300` cut to `click 640 3` is a valid command
 the model never meant. The finished lines before the cut still run."""
 
 import asyncio
+import json
 
+import httpx
 import pytest
 
 from freefall.providers import get_provider
@@ -101,6 +103,27 @@ def test_adapters_say_when_the_reply_stopped_at_the_limit(mock, monkeypatch, spe
     p = get_provider(spec, cfg_with(monkeypatch, **env))
     assert "".join(collect(p)) == "click 1 2\nclick 6"
     assert p.timing.truncated is at_limit
+
+
+@pytest.mark.parametrize(
+    "spec, env, event",
+    [
+        ("ollama:some-model", {}, {"choices": [{"delta": {"content": "click 1 2\nclick 6"}}]}),
+        ("vercel:some/model", {"AI_GATEWAY_API_KEY": "k"}, {"choices": [{"delta": {"content": "click 1 2\nclick 6"}}]}),
+        (
+            "gemini:gemini-3.1-flash-lite",
+            {"GEMINI_API_KEY": "g"},
+            {"candidates": [{"content": {"parts": [{"text": "click 1 2\nclick 6"}]}}]},
+        ),
+    ],
+)
+def test_a_stream_that_just_ends_counts_as_cut(mock, monkeypatch, spec, env, event):
+    """A proxy or upstream that gives up closes the stream cleanly, with no finish reason and no [DONE]."""
+    body = f"data: {json.dumps(event)}\n\n".encode()
+    mock(lambda r: httpx.Response(200, content=body, headers={"content-type": "text/event-stream"}))
+    p = get_provider(spec, cfg_with(monkeypatch, **env))
+    assert "".join(collect(p)) == "click 1 2\nclick 6"
+    assert p.timing.truncated
 
 
 def _fill(value, stop):
