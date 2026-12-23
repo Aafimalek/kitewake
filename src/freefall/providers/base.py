@@ -73,11 +73,20 @@ class ProviderError(RuntimeError):
         self.retry_after = retry_after
 
 
+class ConnectionLost(ProviderError):
+    """The model service cannot be reached. For an adapter that does not talk HTTP itself (chatgpt.py)."""
+
+
+class ServiceStopped(ProviderError):
+    """The program that makes the call for us ended before it answered. The next call starts a new one."""
+
+
 # A model blip: the server was busy or failed, or the connection did. Planning
 # the same turn once more usually works (fix for "a single network error ends
 # the task"). Anything else (a refused key, a bad request, a missing model) is
 # not retried.
-BLIP_STATUS = frozenset({429, 500, 502, 503, 504})
+OVERLOADED = 529  # Anthropic's own status for a busy service
+BLIP_STATUS = frozenset({429, 500, 502, 503, 504, OVERLOADED})
 BLIP_WAIT_S = 1.0
 BLIP_MAX_WAIT_S = 5.0
 _HTTP_STATUS = re.compile(r"\bHTTP (\d{3})\b")
@@ -116,7 +125,9 @@ def _network(e: BaseException) -> bool:
     # gate with the standard library only.
     import httpx
 
-    return isinstance(e, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError))
+    return isinstance(
+        e, (ConnectionLost, httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError)
+    )
 
 
 def blip_delay(exc: BaseException) -> float | None:
@@ -126,7 +137,7 @@ def blip_delay(exc: BaseException) -> float | None:
         if _status(e) in BLIP_STATUS:
             wait = getattr(e, "retry_after", None)
             return min(BLIP_MAX_WAIT_S, wait) if wait is not None else BLIP_WAIT_S
-        if _network(e):
+        if _network(e) or isinstance(e, ServiceStopped):
             return BLIP_WAIT_S
     return None
 
@@ -173,6 +184,9 @@ class StreamTiming:
     # The reply stopped at the output token limit (max_tokens): its last
     # line may be cut in the middle, so the loop does not run it.
     truncated: bool = False
+    # The server said that this is the whole reply. A stream can also just end
+    # (a proxy or an upstream that gave up), and its last line may be cut then.
+    ended: bool = False
     # Why the model call failed after lines of the reply had gone out. The
     # stream then ends without an error, and the loop plans the next turn.
     failed: str | None = None

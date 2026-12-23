@@ -13,11 +13,14 @@ import httpx
 import pytest
 
 from freefall.decide.fake import FakeDecider
-from freefall.providers import _http
+from freefall.providers import _http, get_provider
 from freefall.providers.base import ProviderError, blip_delay, next_step, parse_retry_after
+import test_providers
 from test_brain import _clicks, _live
+from test_providers import cfg_with, collect, sse
 from test_unreadable_reply_retry import Planner, turn_of
 
+mock = test_providers.mock  # the fixture that answers HTTP requests in memory
 REQ = httpx.Request("POST", "https://api.example.com/v1/chat")
 
 
@@ -143,6 +146,17 @@ def test_next_steps_by_cause():
     assert next_step(wrapped).startswith("Check your connection") and blip_delay(wrapped) == 1.0
     assert next_step(ProviderError("HTTP 400 from x", status=400)) is None
     assert next_step(ValueError("x")) is None
+
+
+@pytest.mark.parametrize("in_stream", [False, True])
+def test_a_busy_anthropic_is_a_blip(mock, monkeypatch, in_stream):
+    """HTTP 529, or the same error as an event once the stream is open."""
+    error = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+    mock(lambda r: sse([error]) if in_stream else httpx.Response(529, json=error))
+    with pytest.raises(ProviderError) as caught:
+        collect(get_provider("anthropic:claude-haiku-5-5", cfg_with(monkeypatch, ANTHROPIC_API_KEY="k")))
+    assert blip_delay(caught.value) == 1.0
+    assert next_step(caught.value) == "Try again in a minute or pick another model."
 
 
 def test_http_errors_carry_the_status_and_retry_after():
