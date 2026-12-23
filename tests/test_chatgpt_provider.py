@@ -812,6 +812,8 @@ async def numbered_codex(t: MemoryTransport, refuse=(), unanswered=(), stalled=(
             await t.from_codex.put({"id": rid, "result": {"account": {"type": "chatgpt"}}})
         elif m == "mcpServerStatus/list":
             await t.from_codex.put({"id": rid, "result": {"data": [], "nextCursor": None}})
+        elif m == "model/list":
+            await t.from_codex.put({"id": rid, "result": {"data": []}})
         elif m == "thread/start":
             threads += 1
             if f"T{threads}" not in unanswered:
@@ -868,6 +870,39 @@ def test_the_next_step_runs_on_a_thread_started_during_this_one():
     assert [p["threadId"] for p in sent_params(sent, "turn/start")] == ["T1", "T2"]
     first, spare = sent_params(sent, "thread/start")[:2]
     assert spare == first  # the same locked-down thread: ephemeral, read-only, no tool, the same instructions
+
+
+def test_a_warm_up_sets_up_the_threads_of_the_last_task():
+    """The app closes Codex after 90 idle seconds, so without this the first step of most tasks waited for its thread."""
+
+    async def go():
+        transports, peers = [], []
+
+        def factory(argv, cwd):
+            transports.append(MemoryTransport())
+            peers.append(asyncio.create_task(numbered_codex(transports[-1])))
+            return transports[-1]
+
+        def provider():
+            return chatgpt.ChatGPTProvider("", argv=["codex", "app-server"], transport_factory=factory)
+
+        try:
+            await provider().warm()  # nothing ran yet: there is nothing to set up
+            assert sent_params(transports[0].sent, "thread/start") == []
+            await provider().stream(MSGS, images=[FRAME]).__anext__()
+            await chatgpt.close_all()
+            await provider().warm()
+            await asyncio.sleep(0.05)
+            ahead = sent_params(transports[1].sent, "thread/start")
+            assert ahead == sent_params(transports[0].sent, "thread/start")[:1]
+            assert [c async for c in provider().stream(MSGS, images=[FRAME])] == ["click 10 10\n"]
+            assert [p["threadId"] for p in sent_params(transports[1].sent, "turn/start")] == ["T1"]
+        finally:
+            for peer in peers:
+                peer.cancel()
+            await chatgpt.close_all()
+
+    asyncio.run(go())
 
 
 def test_a_thread_started_with_other_instructions_is_not_used():

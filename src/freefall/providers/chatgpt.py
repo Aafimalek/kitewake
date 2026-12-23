@@ -752,6 +752,20 @@ class CodexClient:
             self._reader.cancel()
 
 
+# What the last threads were started with, by their parameters, oldest first. They outlive an app-server.
+_RECENT: dict[str, dict] = {}
+
+
+def prestart_recent(client: CodexClient, models: set[str]) -> None:
+    """Before a task: set up the threads the last one used, those for a model
+    Codex still offers (`models`) or for Codex's own choice. Its first step
+    then finds its thread ready, as every later step does. On a new one,
+    gpt-6-luna wrote its first line after 3.4 s in place of 1.1 s."""
+    for params in list(_RECENT.values()):
+        if params.get("model", "") in models | {""}:
+            prestart_thread(client, params)
+
+
 def prestart_thread(client: CodexClient, params: dict) -> None:
     """Start the next step's thread now. Codex sets a new thread up for 0.5 to
     1.6 s after thread/start answers, and the first turn on it waits for that
@@ -760,6 +774,10 @@ def prestart_thread(client: CodexClient, params: dict) -> None:
     only, nothing about the screen, and calls no model. One spare for these
     exact parameters, and at most MAX_SPARES per app-server."""
     key = json.dumps(params, sort_keys=True)
+    _RECENT.pop(key, None)
+    _RECENT[key] = params
+    while len(_RECENT) > MAX_SPARES:
+        del _RECENT[next(iter(_RECENT))]
     if client.closed or key in client.spares:
         return
     while len(client.spares) >= MAX_SPARES:
@@ -1183,14 +1201,14 @@ class ChatGPTProvider:
         return model, PRIORITY
 
     async def warm(self) -> None:
-        """Start the shared app-server now (no thread, no turn, nothing sent
-        about the screen), so the first request does not wait for it. A
-        failure here changes nothing: the first request reports it as before.
-        It also asks Codex which models the account has (offers), a local
-        answer in 7 to 30 ms."""
+        """Start the shared app-server now (no turn, nothing sent about the
+        screen), so the first request does not wait for it, and the threads
+        the last task used (prestart_recent). A failure here changes nothing:
+        the first request reports it as before. It also asks Codex which
+        models the account has (offers), a local answer in 7 to 30 ms."""
         client = await self._client()
         with contextlib.suppress(ProviderError, KeyError, TypeError, AttributeError):
-            await self._listed(client)
+            prestart_recent(client, await self._listed(client))
 
     async def _listed(self, client: CodexClient) -> set[str]:
         if client.models is None:
