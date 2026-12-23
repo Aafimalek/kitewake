@@ -97,63 +97,76 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let mut focus: Option<HWND> = None;
-    for m in msgs {
-        match m {
-            Msg::Mouse { msg, x, y, wparam } => {
-                let screen = POINT {
-                    x: x.floor() as i32,
-                    y: y.floor() as i32,
-                };
-                // SAFETY: plain queries; the result is checked before use.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
-                    return Err("off_target_window".into());
-                }
-                let mut client = screen;
-                // SAFETY: valid window and out pointer.
-                unsafe {
-                    let _ = ScreenToClient(h, &mut client);
-                }
-                post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
-            }
-            Msg::Wheel { msg, x, y, delta } => {
-                let screen = POINT {
-                    x: x.floor() as i32,
-                    y: y.floor() as i32,
-                };
-                // SAFETY: as above.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
-                    return Err("off_target_window".into());
-                }
-                post(
-                    h,
-                    msg,
-                    ((delta as u16) as usize) << 16,
-                    background::point_lparam(screen.x, screen.y),
-                )?;
-            }
-            Msg::Key { msg, vk } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
-                // SAFETY: a pure mapping call.
-                let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
-                let extended = keys::EXTENDED_VKS.contains(&vk);
-                post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
-            }
-            Msg::Char { unit } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
-                post(h, background::WM_CHAR, unit as usize, 1)?;
-            }
-            Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
-        }
-    }
+    background::deliver(&msgs, |m, window| post_one(m, window, target, &mut focus))?;
     Ok("pid-events")
+}
+
+/// Posts one message to `window`, else to the target's window it belongs to
+/// (none for a pause), and returns that window.
+fn post_one(m: &Msg, window: Option<isize>, target: TargetBinding, focus: &mut Option<HWND>) -> Result<isize, String> {
+    let under = |screen: POINT| {
+        // SAFETY: plain queries; the window is checked before use.
+        let h = window.map_or_else(|| unsafe { WindowFromPoint(screen) }, probe::hwnd);
+        if owned_by(h, target) {
+            Ok(h)
+        } else {
+            Err("off_target_window".to_string())
+        }
+    };
+    let h = match *m {
+        Msg::Mouse { msg, x, y, wparam } => {
+            let screen = POINT {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+            };
+            let h = under(screen)?;
+            let mut client = screen;
+            // SAFETY: valid window and out pointer.
+            unsafe {
+                let _ = ScreenToClient(h, &mut client);
+            }
+            post(h, msg, wparam, background::point_lparam(client.x, client.y))?;
+            h
+        }
+        Msg::Wheel { msg, x, y, delta } => {
+            let screen = POINT {
+                x: x.floor() as i32,
+                y: y.floor() as i32,
+            };
+            let h = under(screen)?;
+            post(
+                h,
+                msg,
+                ((delta as u16) as usize) << 16,
+                background::point_lparam(screen.x, screen.y),
+            )?;
+            h
+        }
+        Msg::Key { msg, vk } => {
+            let h = match *focus {
+                Some(h) => h,
+                None => *focus.insert(focus_window(target)?),
+            };
+            // SAFETY: a pure mapping call.
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
+            let extended = keys::EXTENDED_VKS.contains(&vk);
+            post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
+            h
+        }
+        Msg::Char { unit } => {
+            let h = match *focus {
+                Some(h) => h,
+                None => *focus.insert(focus_window(target)?),
+            };
+            post(h, background::WM_CHAR, unit as usize, 1)?;
+            h
+        }
+        Msg::Sleep { ms } => {
+            std::thread::sleep(Duration::from_millis(ms));
+            HWND::default()
+        }
+    };
+    Ok(h.0 as isize)
 }
 
 fn input(r: &Record) -> Option<INPUT> {
