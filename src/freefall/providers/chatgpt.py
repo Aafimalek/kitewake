@@ -56,7 +56,7 @@ from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
 from ..commands import CHANGES_NOTHING, POINTER, Command, LineParser
-from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import ConnectionLost, Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 MAX_LINES_PER_REPLY = 24
 MAX_LINE_CHARS = 2000
@@ -129,6 +129,14 @@ INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
 )
+# Codex 0.179 sends no sign of life while it waits for the model. It takes a connection that died without a word
+# for a slow answer for 5 minutes, and without a network it tries again after 5, 10, 20, 40 and 60 s for as long as the
+# turn runs. In 200 recorded turns at low effort the first line came after 2 s, and after 5.7 s at most.
+# More effort thinks longer in silence, so there only the turn's own limit ends the wait.
+SILENCE_S = 30.0
+QUICK_EFFORTS = ("none", "minimal", "low")
+NO_NETWORK = re.compile(r"waiting for network|connection failed", re.I)  # in an error Codex tries again after
+ROUTING_FAILED = re.compile(r"workspace routing discovery (?:failed|timed out)", re.I)  # account/read, offline
 # thread/start answers in 25-185 ms; a thread started ahead that is not answered by then is not waited for.
 SPARE_WAIT_S = 2.0
 MAX_SPARES = 2  # the planner's next step, and the done check (brain/done_check.py)
@@ -673,7 +681,13 @@ class CodexClient:
             timeout=30,
         )
         await self.t.send({"method": "initialized"})
-        acct = await self.request("account/read", {}, timeout=30)
+        try:
+            acct = await self.request("account/read", {}, timeout=30)
+        except ProviderError as exc:
+            if ROUTING_FAILED.search(str(exc)):
+                lost = "Codex could not reach its service to read your account"
+                raise ProviderError(lost) from ConnectionLost(str(exc))
+            raise
         self.account = acct.get("account") if isinstance(acct, dict) else None
 
     async def _read_loop(self) -> None:
@@ -749,11 +763,14 @@ class CodexClient:
     def unsubscribe(self, thread_id: str) -> None:
         self._threads.pop(thread_id, None)
 
-    async def close(self) -> None:
-        self.closed = True
+    def drop_spares(self) -> None:
         for task in self.spares.values():
             task.cancel()
         self.spares.clear()
+
+    async def close(self) -> None:
+        self.closed = True
+        self.drop_spares()
         await self.t.close()
         if self._reader:
             self._reader.cancel()
@@ -1096,6 +1113,7 @@ class ChatGPTProvider:
         argv: list[str] | None = None,
         transport_factory: Callable[[list[str], str | None], Transport] | None = None,
         turn_timeout_s: float = 90.0,
+        silence_s: float = SILENCE_S,
     ):
         if speed not in SPEEDS:
             raise ProviderError(f"unknown codex_speed {speed!r}; use one of {', '.join(SPEEDS)}")
@@ -1115,6 +1133,7 @@ class ChatGPTProvider:
         self._launch_lock = asyncio.Lock()
         self._factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
+        self.silence_s = silence_s if effort in QUICK_EFFORTS else turn_timeout_s
         self.timing = StreamTiming()
 
     def _launch(self) -> list[str]:
@@ -1321,7 +1340,7 @@ class ChatGPTProvider:
         thread_id = spare or await self._start_thread(client, thread_params, speed_model)
         queue = client.subscribe(thread_id)
         turn_id = ""
-        finished = ended = False
+        finished = ended = offline = False
         reply = ReplyLines(self.cut_claims)
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
@@ -1346,11 +1365,16 @@ class ChatGPTProvider:
             # wait_for: on Python 3.11, wait_for drops a cancel that lands as
             # the message arrives, and the brain then waits forever for a
             # turn it cancelled (an early done during the Codex turn).
-            deadline = asyncio.get_running_loop().time() + self.turn_timeout_s
+            now = asyncio.get_running_loop().time
+            deadline = now() + self.turn_timeout_s
+            waiting_since = now()  # for a sign that the model answers
             while True:
-                if deadline - asyncio.get_running_loop().time() <= 0:
+                if not offline:
+                    waiting_since = now()
+                until = min(deadline, waiting_since + self.silence_s)
+                if deadline - now() <= 0:
                     raise TimeoutError
-                async with asyncio.timeout_at(deadline):
+                async with asyncio.timeout_at(until):
                     msg = await queue.get()
                 if msg is None:
                     raise TurnFailed(
@@ -1361,6 +1385,7 @@ class ChatGPTProvider:
                 params = msg.get("params") or {}
                 item = params.get("item") or {}
                 lines: list[Delta] = []
+                offline = False
                 if "id" in msg:  # a request from Codex: an approval or a tool, never allowed
                     await self._deny(client, msg)
                     raise ProviderError(
@@ -1403,6 +1428,10 @@ class ChatGPTProvider:
                         lines, ended = reply.end(), True
                     else:
                         reply.restart()
+                        err = params.get("error") or {}
+                        if NO_NETWORK.search(f"{err.get('message')} {err.get('additionalDetails')}"):
+                            offline = True  # this says that nothing arrives
+                            self._notice("Codex has no connection and keeps trying. Check your internet connection.")
                 elif method == "turn/completed":
                     finished = ended = True
                     t = params.get("turn") or {}
@@ -1417,7 +1446,13 @@ class ChatGPTProvider:
                 if ended:
                     break
         except TimeoutError as exc:
-            raise TurnFailed(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
+            if until == deadline and not offline:
+                raise TurnFailed(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
+            # The threads started ahead may hold a connection that died with this one's.
+            client.drop_spares()
+            why = "had no connection" if offline else "sent nothing"
+            lost = f"Codex {why} for {now() - waiting_since:.0f} s"
+            raise TurnFailed(lost) from ConnectionLost(lost)
         finally:
             client.unsubscribe(thread_id)
             if turn_id and not finished and not client.closed:

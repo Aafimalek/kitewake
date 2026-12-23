@@ -73,6 +73,10 @@ class ProviderError(RuntimeError):
         self.retry_after = retry_after
 
 
+class ConnectionLost(ProviderError):
+    """The model service cannot be reached. For an adapter that does not talk HTTP itself (chatgpt.py)."""
+
+
 # A model blip: the server was busy or failed, or the connection did. Planning
 # the same turn once more usually works (fix for "a single network error ends
 # the task"). Anything else (a refused key, a bad request, a missing model) is
@@ -116,7 +120,9 @@ def _network(e: BaseException) -> bool:
     # gate with the standard library only.
     import httpx
 
-    return isinstance(e, (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError))
+    return isinstance(
+        e, (ConnectionLost, httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError)
+    )
 
 
 def blip_delay(exc: BaseException) -> float | None:
