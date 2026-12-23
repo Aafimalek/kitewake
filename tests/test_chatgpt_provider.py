@@ -410,10 +410,12 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
         if e["argv"][:1] == ["app-server"]
         else "mcp"
         if "mcp" in e["argv"]
+        else "models"
+        if e["argv"] == ["debug", "models"]
         else "other"
         for e in runs
     }
-    assert kinds == {"features", "mcp", "app-server"}
+    assert kinds == {"features", "mcp", "models", "app-server"}
     for e in runs:
         assert not {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "FREEFALL_APP_KEYS"} & set(e["env"]), e["argv"]
         assert all(os.path.isabs(d) for d in e["path"].split(os.pathsep)), e["path"]
