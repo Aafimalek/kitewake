@@ -13,6 +13,7 @@ from engine import MIC_FALLBACK, SPEECH, Config, Desktop, input_devices, keys, s
 from logs import log
 from PySide6.QtCore import QDeadlineTimer, QThread, Signal
 from shiboken6 import isValid
+from widgets import free_later
 
 from freefall.audio import local_speech
 from freefall.audio.sources import resample
@@ -33,6 +34,7 @@ PARAKEET_LANGUAGES = set("bg cs da de el en es et fi fr hr hu it lt lv mt nl pl 
 
 class Job(QThread):
     event = Signal(str, object)
+    deleteLater = free_later
     planner = None
     making_planner = threading.Lock()  # the panel's thread warms it while a job's thread may run a task
     idle_seconds = 90

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from freefall import first_model
 from settings.models import Models
 from settings.voice import Voice
-from widgets import button, kite, note
+from widgets import button, free_later, kite, note
 
 FIRST_LOOK = "scroll down"  # an instant command: the Demo brain runs it on its sample screen, no model and no key
 CONTROL = (
@@ -37,6 +37,7 @@ class Wizard(QWidget):
     """One first run, or Run onboarding again from Settings > Setup. Not modal: the tray stays usable."""
 
     closed = Signal()
+    deleteLater = free_later
 
     def __init__(self, panel, again=False):
         super().__init__(None, Qt.Window)

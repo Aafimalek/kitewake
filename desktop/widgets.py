@@ -12,9 +12,10 @@ from pathlib import Path
 import win32api
 import win32gui
 import win32process
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton
+from shiboken6 import delete, isValid
 
 STYLE = """
 QWidget {font: 10.5pt 'Segoe UI'; color:#191b23; background:#ffffff}
@@ -167,10 +168,17 @@ def button(text, fn, name="flat"):
     return w
 
 
+def free_later(self):
+    """deleteLater for a class that declares a Signal of its own. After Qt's deleteLater, PySide 6.12 never lets go
+    of such an object: each Job kept its session, its last screenshots and its event loop until Kitewake quit."""
+    QTimer.singleShot(0, lambda: delete(self) if isValid(self) else None)
+
+
 class Background(QObject):
     """Runs fn on a Python thread, then then(result) on the GUI thread. Nothing runs once owner is deleted."""
 
     answered = Signal(object)
+    deleteLater = free_later
 
     def __init__(self, fn, then, owner):
         super().__init__(owner)
@@ -184,8 +192,10 @@ class Background(QObject):
             self.answered.emit(result)
 
     def deliver(self, result):
-        self.deleteLater()
-        self.then(result)
+        try:
+            self.then(result)  # may open a dialog and wait in it, so this object is freed only after it
+        finally:
+            self.deleteLater()
 
 
 def apps():
