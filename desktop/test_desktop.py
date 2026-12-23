@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import struct
+import sys
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -217,6 +218,25 @@ def test_no_silent_approval():
         assert events == [("confirm.request", {"confirm_id": "abc"})]
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(("code", "crashed"), [(0xC0000005, True), (0, False)])
+def test_a_worker_that_dies_without_a_word_fails_the_task(monkeypatch, code, crashed):
+    """Killed, or crashed. Before, the task ended as Stopped, as if the user had stopped it, and gave no reason."""
+    from job import Job
+
+    spawn = asyncio.create_subprocess_exec
+
+    async def dies(*args, **kwargs):
+        return await spawn(sys.executable, "-c", f"import os; os._exit({code} - (1 << 32) * ({code} >> 31))", **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", dies)
+    job = Job(Request("scroll down", "ollama:fixture"))
+    errors = []
+    job.event.connect(lambda kind, data: errors.append(data["message"]) if kind == "error" else None)
+    job.run()
+    assert job.result == ("Failed" if crashed else "Stopped")
+    assert [("worker process ended" in error, "0xc0000005" in error) for error in errors] == [(True, True)] * crashed
 
 
 @pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")

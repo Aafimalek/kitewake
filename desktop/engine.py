@@ -530,6 +530,12 @@ class Desktop:
                     reason = (await p.stderr.read()).decode(errors="replace").strip()
                     if reason:
                         raise RuntimeError(reason[:400]) from None
+                    # Esc twice ends the worker with code 0. One that crashed or was killed says nothing itself.
+                    if not self.finished.is_set() and (code := await p.wait()):
+                        raise RuntimeError(
+                            f"Kitewake's worker process ended in the middle of the task (code {code:#x}). "
+                            "Look at the app before you run it again: a part of the task may be done."
+                        ) from None
             if self.job and self.finished.is_set() and not self.job.cancelled():
                 await self.job
             return self.result
