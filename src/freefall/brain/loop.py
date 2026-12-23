@@ -10,6 +10,7 @@ newest frame, held modifiers and confirmed commands.
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import sys
 import time
@@ -272,6 +273,23 @@ def types_or_presses_keys(cmd: Command) -> bool:
     return cmd.verb in ("type", "el_type", "press")
 
 
+@dataclass(frozen=True)
+class Submit:
+    """Typed text and the line that may have sent it."""
+
+    texts: tuple[str, ...]
+    # The key line, or an element by role and name: a new row in a list gives every element after it another number.
+    name: str = ""
+    at: tuple[float, float] | None = None  # a click
+    sure: bool = False  # a button: it sends also when more text follows
+
+    def same(self, other: Submit) -> bool:
+        if self.texts != other.texts or self.name != other.name or (self.at is None) != (other.at is None):
+            return False
+        return self.at is None or math.dist(self.at, other.at) <= SAME_PLACE_PX
+
+
+SAME_PLACE_PX = 12  # the planner writes the same button a few pixels off
 SENDS = re.compile(r"\b(?:return|enter)\b", re.I)  # a key line that submits what was typed
 
 
@@ -632,8 +650,8 @@ class Brain:
         self._turn_ran = False  # this turn: an action line ran without an error
         # Same text, same button: what this turn and the earlier turns of the run submitted (_submits).
         self._turn_texts: list[str] = []
-        self._turn_sent: set[tuple] = set()
-        self._sent: set[tuple] = set()
+        self._turn_sent: list[Submit] = []
+        self._sent: list[Submit] = []
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -740,7 +758,6 @@ class Brain:
         if not text or self.state is RunState.IDLE or self._closed:
             return False
         self.updates.append(text)
-        self._sent.clear()  # "add it once more" is theirs to ask
         self._refused_streak = 0  # the user's words may change what the planner writes
         self._updated.set()
         self._log("steer", updates=len(self.updates), state=self.state.value)
@@ -1578,9 +1595,12 @@ class Brain:
             submits = self._submits(cmd)
             if self._repeats(cmd):
                 again = "the same action already ran in the last two turns"
-            elif submits in self._sent and not self.cfg.dry_run:
+                self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
+            elif self._sent_before(submits) and not self.cfg.dry_run and "pointed" not in timing.extra:
                 again = "the same text was already sent with it in an earlier turn"
-                self._sent.discard(submits)  # once: written again after a look, it runs
+                # Once: written again after a look, it runs, and it is no repeat of a line that did not run.
+                self._sent = [s for s in self._sent if not s.same(submits)]
+                self._turn_actions.pop()
                 self._refused_turn = True  # a done after it is about a line that did not run
                 self.feedback.append(
                     f"{self._in_words(cmd)} and the rest of that turn did not run: you typed the same text and did "
@@ -1597,7 +1617,6 @@ class Brain:
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
-            self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
             self.confirmed.append(f"{cmd.as_written} (skipped: {again})")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
@@ -1804,6 +1823,7 @@ class Brain:
             sub_index += 1
             now = self.clock.now()
             t = ActionTiming(timing.turn, timing.index, f"{line}  [point {sub_index}]", f.t, now, now, now, now)
+            t.extra["pointed"] = True  # the pointer model's own line: the planner cannot write it again
             self.print(f"  point -> {line}")
             try:
                 await self._dispatch(sub, t, f)
@@ -2292,21 +2312,23 @@ class Brain:
         self._turn_actions.append(cmd.as_written)
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
-    def _submits(self, cmd: Command) -> tuple | None:
-        """The text typed so far this turn and the button, place or Return it
-        is sent with; None when nothing was typed or the line sends nothing.
-        An element goes by role and name: a new row in a list gives every
-        element after it another number."""
-        if not self._turn_texts:
+    def _submits(self, cmd: Command) -> Submit | None:
+        """The text typed so far this turn and what may send it; None when
+        nothing was typed or the line sends nothing."""
+        texts = tuple(self._turn_texts)
+        if not texts:
             return None
-        target: object = None
         if cmd.verb == "el_press":
-            target = (element_role(cmd.args["element"]), element_name(cmd.args["element"]))
-        elif cmd.verb == "click":
-            target = (round(cmd.args["x"] / 8), round(cmd.args["y"] / 8))
-        elif cmd.verb == "press" and SENDS.search(cmd.as_written):
-            target = cmd.as_written
-        return None if target is None else (tuple(self._turn_texts), target)
+            role, name = element_role(cmd.args["element"]), element_name(cmd.args["element"])
+            return Submit(texts, name=f"{role} {name}", sure="button" in role)
+        if cmd.verb == "click":
+            return Submit(texts, at=(cmd.args["x"], cmd.args["y"]))
+        if cmd.verb == "press" and SENDS.search(cmd.as_written):
+            return Submit(texts, name=cmd.as_written)
+        return None
+
+    def _sent_before(self, submits: Submit | None) -> bool:
+        return submits is not None and any(s.same(submits) for s in self._sent)
 
     def _in_words(self, cmd: Command) -> str:
         """The line with the element's name in place of its number, which the next screen can give to another one."""
@@ -2318,15 +2340,17 @@ class Brain:
             return f"type {quote(cmd.args['text'][:80])} in {what}"
         return f"{'focus' if cmd.verb == 'el_focus' else 'press'} {what}"
 
-    def _note_ran(self, cmd: Command, submits: tuple | None) -> None:
+    def _note_ran(self, cmd: Command, submits: Submit | None) -> None:
         """An action line ran without an error."""
         if not self._turn_ran:
             self._ran = []
         self._turn_ran = True
         self._ran.append(self._in_words(cmd))
         if submits is not None:
-            self._turn_sent.add(submits)
+            self._turn_sent.append(submits)
         if cmd.verb in ("type", "el_type") and cmd.args["text"].strip():
+            # More text after a click or a Return: that line went to the next field and sent nothing.
+            self._turn_sent = [s for s in self._turn_sent if s.sure]
             self._turn_texts.append(cmd.args["text"])
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -2776,7 +2800,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
-        self._ran, self._sent, self._turn_sent = [], set(), set()  # another task may ask for the same again
+        self._ran, self._sent, self._turn_sent = [], [], []  # another task may ask for the same again
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2857,8 +2881,9 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs, self._turn_acts = set(), []
             self._turn_actions, self._repeat_blocked = [], []
-            self._sent |= self._turn_sent
-            self._turn_ran, self._turn_texts, self._turn_sent = False, [], set()
+            # After an update the same may be sent again: "add it once more" is the user's to ask.
+            self._sent = [] if self.updated else self._sent + self._turn_sent
+            self._turn_ran, self._turn_texts, self._turn_sent = False, [], []
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0

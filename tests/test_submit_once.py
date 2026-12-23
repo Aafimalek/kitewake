@@ -72,6 +72,61 @@ def test_text_sent_with_return_or_a_click_is_not_sent_twice(monkeypatch, sends):
     assert presses(seen) == [sends]
 
 
+def test_the_same_button_clicked_a_few_pixels_off_is_the_same_button(monkeypatch):
+    seen = fill(
+        monkeypatch,
+        'type "On my way"\nclick 43 50\n',
+        'type "On my way"\nclick 45 51\n',
+        SHOWS,
+        before=None,
+        after=None,
+    )
+    assert presses(seen) == ["click 43 50"]
+
+
+@pytest.mark.parametrize("to_next", ["click 10 40", "press return", "press #2"])
+def test_a_move_to_the_next_field_sends_nothing(monkeypatch, to_next):
+    """Two people with one surname are two entries, also where the first field is left with a click or Return."""
+    entry = 'type "Smith"\n{}\ntype "{}"\nclick 100 90\n'
+    seen = fill(
+        monkeypatch, entry.format(to_next, "John"), entry.format(to_next, "Mary"), SHOWS, before=FORM, after=FORM
+    )
+    assert seen.lines.count("click 100 90") == 2 and 'type "Mary"' in seen.lines
+
+
+def test_a_button_pressed_between_two_texts_did_send_the_first(monkeypatch):
+    two = 'type #1 "Get milk"\npress #3\ntype #1 "Call Sam"\npress #3\n'
+    seen = fill(monkeypatch, two, two, SHOWS, before=FORM, after=FORM)
+    assert presses(seen) == ["press #3", "press #3"]
+
+
+def test_a_retry_runs_also_when_nothing_changed_on_screen(monkeypatch):
+    """The held back line is no repeat for the other guard, which would end the run as stuck."""
+    send = 'type "Grace"\npress return\n'
+    check = Check()
+    check.offered = False
+    seen = run_task(monkeypatch, [send, send, send, SHOWS], check, 0.0, still=True, app_response_timeout_s=0.05)
+    assert presses(seen) == ["press return"] * 2 and seen.result.status != "stuck"
+
+
+def test_the_user_may_ask_for_the_same_once_more(monkeypatch):
+    from freefall.brain import loop
+    from freefall.server.dispatch import SessionBrain
+
+    real, said = loop.Brain._settle, []
+
+    async def settle(self):
+        still = await real(self)
+        if not said:
+            said.append(self.steer("add the same contact once more"))  # while the save settles
+        return still
+
+    monkeypatch.setattr(loop.Brain, "_settle", settle)
+    monkeypatch.setattr(SessionBrain, "_take_update", loop.Brain._take_update)  # this client sends no newer frame
+    seen = fill(monkeypatch, FILL.replace("done\n", ""), FILL_AGAIN, SHOWS)
+    assert said == [True] and presses(seen) == ["press #3", "press #4"]
+
+
 def test_a_line_that_failed_was_not_sent(monkeypatch):
     """Only lines the app accepted count: a refused save may be written again at once."""
     from freefall.brain import loop

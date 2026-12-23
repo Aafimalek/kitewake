@@ -415,8 +415,14 @@ def mcp_server_names(codex: str, run: Callable[..., Any] = _run, flags: Sequence
 def write_catalog(codex: str, path: Path, run: Callable[..., Any] = _run) -> bool:
     """Write Codex's own model list to `path`, with the tools each model brings
     taken out. False when this Codex cannot print the list (older versions) or
-    the file cannot be written: Codex then runs with its own list, as before.
+    the file cannot be written, and there is none from an earlier launch: Codex
+    then runs with its own list, as before. The earlier one keeps the command
+    line the same, so a task still finds the app-server its warm-up started.
     The list comes from Codex at every launch, so a new model is not missed."""
+    return _new_catalog(codex, path, run) or path.is_file()
+
+
+def _new_catalog(codex: str, path: Path, run: Callable[..., Any]) -> bool:
     r = run([codex, "debug", "models"], timeout=CATALOG_TIMEOUT_S)
     try:
         catalog = json.loads(r.stdout) if r is not None and r.returncode == 0 else None
@@ -433,7 +439,8 @@ def write_catalog(codex: str, path: Path, run: Callable[..., Any] = _run) -> boo
         fresh.write_text(json.dumps(catalog), encoding="utf-8")
         fresh.replace(path)  # whole or not at all: another app-server may be reading it
     except OSError:
-        fresh.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):  # a virus scanner may still have it open
+            fresh.unlink(missing_ok=True)
         return False
     return True
 

@@ -78,6 +78,23 @@ def test_without_a_readable_model_list_codex_uses_its_own(tmp_path, models):
     assert "mcp_servers.demo.enabled=false" in settings(argv) and not list(tmp_path.iterdir())
 
 
+def test_the_list_of_the_last_launch_stays_when_codex_cannot_print_a_new_one(tmp_path):
+    """Another command line would start a second app-server beside the one that was warmed up."""
+    path = tmp_path / "models.json"
+    first = chatgpt.launch_argv("codex", codex(json.dumps({"models": [ROW]})), path)
+    assert chatgpt.launch_argv("codex", codex(None), path) == first
+
+
+def test_a_list_that_another_program_holds_open_does_not_stop_the_launch(tmp_path, monkeypatch):
+    def held(self, *args, **kwargs):
+        raise PermissionError(32, "used by another process")
+
+    monkeypatch.setattr(chatgpt.Path, "replace", held)
+    monkeypatch.setattr(chatgpt.Path, "unlink", held)
+    argv = chatgpt.launch_argv("codex", codex(json.dumps({"models": [ROW]})), tmp_path / "models.json")
+    assert not any(s.startswith("model_catalog_json") for s in settings(argv))
+
+
 def start(monkeypatch, stops, account=True):
     """Start the app-server; one with `stops` in its command line ends before it answers. The command lines tried."""
     argv = chatgpt.launch_argv("codex", codex(None))
