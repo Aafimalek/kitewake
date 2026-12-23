@@ -355,12 +355,19 @@ impl WinCapture {
     }
 }
 
+/// Black over every password field. One with no width or height shows
+/// nothing (a sign-in page's hidden field, WPF's `Width="0"`): there is
+/// nothing to cover, and refusing the frame ended every task on that app.
+/// Bounds that could not be read (negative) still refuse it.
 fn mask_nodes(img: &mut Bgra, nodes: &[freefall_client_core::privacy::AxNode]) -> Result<(), String> {
     for node in nodes {
         if node.secure {
             let [x, y, w, h] = node.rect;
-            if w <= 0 || h <= 0 {
+            if w < 0 || h < 0 {
                 return Err("capture: invalid secure field bounds".into());
+            }
+            if w == 0 || h == 0 {
+                continue;
             }
             let rect = [x, y, x.saturating_add(w), y.saturating_add(h)]
                 .map(|v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32);
@@ -499,5 +506,34 @@ impl Capture for WinCapture {
             .collect();
         let img = frame::composite(plan.region, &layers);
         self.encode(img, plan.region, Some(target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freefall_client_core::privacy::AxNode;
+
+    #[test]
+    fn a_password_field_that_shows_nothing_does_not_refuse_the_frame() {
+        let secure = |rect| AxNode {
+            role: "field".into(),
+            secure: true,
+            rect,
+            ..Default::default()
+        };
+        let image = || Bgra {
+            width: 40,
+            height: 40,
+            data: vec![255; 40 * 40 * 4],
+        };
+        // As UI Automation answers for a WPF PasswordBox with Width="0", in a
+        // window at 92,92; then a field that shows.
+        let mut img = image();
+        mask_nodes(&mut img, &[secure([-92, -92, 0, 0]), secure([20, 20, 5, 5])]).unwrap();
+        assert_eq!(img.data[0], 255);
+        assert_eq!(img.data[(22 * 40 + 22) * 4], 0, "the field after it is still covered");
+        // Bounds that could not be read: no frame.
+        assert!(mask_nodes(&mut image(), &[secure([0, 0, -1, -1])]).is_err());
     }
 }

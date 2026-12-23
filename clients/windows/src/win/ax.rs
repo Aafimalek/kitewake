@@ -67,6 +67,12 @@ const _: () = {
 const MAX_NODES: usize = 3000;
 const MAX_DEPTH: usize = 40;
 
+/// Bounds that could not be read. Not the same as empty bounds, UI
+/// Automation's answer for an element that shows nothing: a password field
+/// with these is somewhere in the picture, so no frame is sent
+/// (`capture::mask_nodes`).
+const UNKNOWN_RECT: [i64; 4] = [0, 0, -1, -1];
+
 /// UI Automation text as a `String`. An unpaired surrogate becomes U+FFFD, as `BSTR`'s `Display` did
 /// before windows 0.101 dropped it.
 fn bstr_string(s: BSTR) -> String {
@@ -130,7 +136,17 @@ impl WinAx {
         unsafe {
             let control_type = e.CachedControlType().map(|c| c.0).unwrap_or(0); // unknown: "group", never listed as a control
             let is_password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true); // unknown: treat as secret
-            let r = e.CachedBoundingRectangle().unwrap_or_default();
+            // Screen rect for now; mapped to frame pixels by `tree`.
+            let rect = match e.CachedBoundingRectangle() {
+                Ok(r) => [
+                    r.left as i64,
+                    r.top as i64,
+                    r.right as i64 - r.left as i64,
+                    r.bottom as i64 - r.top as i64,
+                ],
+                Err(_) if is_password => UNKNOWN_RECT,
+                Err(_) => [0; 4],
+            };
             UiaElement {
                 control_type,
                 name: e.CachedName().map(bstr_string).unwrap_or_default(),
@@ -142,13 +158,7 @@ impl WinAx {
                 class_name: e.CachedClassName().map(bstr_string).unwrap_or_default(),
                 is_dialog: cached_bool(e, property::IS_DIALOG),
                 is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
-                // Screen rect for now; mapped to frame pixels by `tree`.
-                rect: [
-                    r.left as i64,
-                    r.top as i64,
-                    r.right as i64 - r.left as i64,
-                    r.bottom as i64 - r.top as i64,
-                ],
+                rect,
                 ..Default::default()
             }
         }
