@@ -227,12 +227,25 @@ def apps():
 class Display(QComboBox):
     def __init__(self):
         super().__init__()
+        self.chosen = None  # the last display selected here, and whether it was the primary one
         self.refresh()
-        QApplication.instance().screenAdded.connect(self.refresh)
-        QApplication.instance().screenRemoved.connect(self.refresh)
+        app = QApplication.instance()
+        app.screenAdded.connect(self.added)
+        app.screenRemoved.connect(self.refresh)
+        app.primaryScreenChanged.connect(self.refresh)
+        for screen in app.screens():
+            screen.geometryChanged.connect(self.refresh)
+
+    def added(self, screen):
+        screen.geometryChanged.connect(self.refresh)
+        self.refresh()
 
     def refresh(self):
-        selected = self.currentData()
+        """List the displays as they are now. The primary one stays selected when it changes its size or place. Any
+        other display that is gone, asleep or unplugged, leaves nothing selected, never a display the user did not
+        choose, and is selected again when it is back."""
+        if self.currentIndex() >= 0:
+            self.chosen = self.currentData(), self.currentIndex() == 0
         self.clear()
         screens = [win32api.GetMonitorInfo(m[0]) for m in win32api.EnumDisplayMonitors()]
         screens.sort(key=lambda m: (not m["Flags"] & 1, m["Monitor"][:2]))
@@ -240,8 +253,10 @@ class Display(QComboBox):
             x, y, right, bottom = m["Monitor"]
             label = "Primary" if m["Flags"] & 1 else f"Display {index}"
             self.addItem(f"{label}  ·  {right - x} × {bottom - y}", f"{x},{y},{right - x},{bottom - y}")
-        if selected is not None:
-            self.setCurrentIndex(self.findData(selected))
+        if self.chosen is not None:
+            place, primary = self.chosen
+            found = self.findData(place)
+            self.setCurrentIndex(0 if found < 0 and primary else found)
 
     def showPopup(self):
         self.refresh()
