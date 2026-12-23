@@ -631,6 +631,7 @@ class SessionBrain(Brain):
         # and a denied or stopped line never reaches the client).
         preview = target(cmd, frame) if cmd.verb in MUTATING and cmd.verb != "copy" and s.mode != "guide" else None
         cmd_id = s.cmd_id
+        held = set(self.gate.held)
         if preview:
             await s.emit("computer.safety.started", cmd_id=cmd_id, target=preview, frame_seq=frame.seq)
         else:
@@ -674,6 +675,10 @@ class SessionBrain(Brain):
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
+                if cmd.verb == "hold" and held != self.gate.held:
+                    # The gate counted a key that never went down, and would take each later line for a chord.
+                    self.gate.held.clear()
+                    self.gate.held.update(held)
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
                 if error in (KEYS_HELD, TYPED_OVER):
                     await asyncio.sleep(HANDS_OFF_S)

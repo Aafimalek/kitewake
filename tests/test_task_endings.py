@@ -18,7 +18,7 @@ from test_server import ack, client, send
 from freefall.brain import loop
 from freefall.providers.base import StreamTiming
 from freefall.providers.fake import FakeProvider
-from freefall.server.dispatch import KEYS_HELD, REFUSED_BEFORE_POST, STOP_REASONS, TYPED_OVER
+from freefall.server.dispatch import KEYS_HELD, NEEDS_DRIVE, REFUSED_BEFORE_POST, STOP_REASONS, TYPED_OVER
 
 
 def to_the_end(
@@ -230,3 +230,18 @@ def test_an_instant_command_that_was_refused_says_what_to_do(monkeypatch):
     )
     assert seen.lines == ["scroll 64 48 0 360"]
     assert "Bring it to the front" in seen.messages[0] and "off_target" not in seen.messages[0]
+
+
+# ------------------------------------------------------------------ a key the client refused is not held
+@pytest.mark.parametrize("line", ['type #1 "two words"', "press return"])
+def test_a_hold_the_client_refused_does_not_make_later_lines_chords(monkeypatch, line):
+    """The gate went on judging every line as if ctrl were down, and asked about ctrl+w for a typed w."""
+
+    def confirms(first):
+        with monkeypatch.context() as m:
+            script = [f"{first}\n", f"{line}\n", 'done "ok"\n']
+            seen = to_the_end(m, script, errors=[("hold ctrl", NEEDS_DRIVE)], table=payload(FIELD))
+        assert seen.result.status == "done" and line in seen.lines
+        return seen.confirms
+
+    assert confirms("hold ctrl") == confirms("wait 10")
