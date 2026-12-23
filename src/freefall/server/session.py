@@ -1691,6 +1691,8 @@ class Session:
         if "pause" not in self.capabilities or b is None:
             return False
         if not self.paused:
+            if self.budget is not None and self.budget.expired():
+                return False  # the time limit is ending the task right now
             if not b.pause():
                 return False  # no planner turn loop (a routine replay): a takeover still stops it
             if self.budget is not None and (when := self.budget.when()) is not None:
