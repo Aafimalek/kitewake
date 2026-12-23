@@ -695,12 +695,14 @@ class CodexClient:
             while (msg := await self.t.recv()) is not None:
                 if "method" in msg:
                     tid = (msg.get("params") or {}).get("threadId") if isinstance(msg.get("params"), dict) else None
-                    q = self._threads.get(tid) if tid else None
+                    q = self._threads.get(tid) if isinstance(tid, str) else None
                     if q is not None:
                         q.put_nowait(msg)
                     elif "id" in msg:  # a server request for no thread we run: refuse it
                         await self._refuse(msg)
-                elif "id" in msg:
+                elif isinstance(
+                    msg.get("id"), int
+                ):  # as we sent it; a list would end this loop, and the client with it
                     fut = self._pending.pop(msg["id"], None)
                     if fut and not fut.done():
                         fut.set_result(msg)
@@ -847,6 +849,10 @@ async def shared_client(
         client = _CLIENTS.get(key)
         if client is not None and not client.closed and client.loop is loop:
             return client
+        if client is not None and client.loop is loop:
+            # It died. Its process may still run, and a process id left in _LIVE_PIDS can be another program's
+            # by the time _kill_leftovers() ends it.
+            await client.close()
         client = await _start_client(argv, cwd, transport_factory)
         _CLIENTS[key] = client
         return client

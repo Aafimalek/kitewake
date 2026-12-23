@@ -9,6 +9,7 @@ an in-memory transport, on a clock that jumps ahead whenever nothing is left to 
 
 import asyncio
 import selectors
+import sys
 
 import pytest
 
@@ -182,3 +183,48 @@ def test_a_task_that_starts_offline_says_so():
     exc, *_ = run(consume=failure, account=offline)
     assert "could not reach its service" in str(exc) and "routing" not in str(exc)
     assert blip_delay(exc) == 1.0 and next_step(exc).startswith("Check your connection")
+
+
+def dying(tmp_path):
+    """A process that signs in like Codex and ends when it is asked for a thread."""
+    script = tmp_path / "dying.py"
+    script.write_text(
+        "import json, os, sys\n"
+        "for line in sys.stdin:\n"
+        "    m = json.loads(line)\n"
+        "    if m['method'] == 'thread/start':\n"
+        "        os._exit(7)\n"
+        "    if 'id' in m:\n"
+        "        print(json.dumps({'id': m['id'], 'result': {'account': {'type': 'chatgpt'}, 'data': []}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    return [sys.executable, str(script)]
+
+
+def test_the_exit_never_ends_another_program_that_got_a_dead_codex_process_id(tmp_path):
+    """Windows gives the id of a process that ended to the next one, and _kill_leftovers() ends what has it."""
+
+    async def go():
+        p = chatgpt.ChatGPTProvider("", argv=dying(tmp_path))
+        try:
+            for _ in range(2):
+                await failure(p)
+            return len(chatgpt._LIVE_PIDS)
+        finally:
+            await chatgpt.close_all()
+
+    before = len(chatgpt._LIVE_PIDS)
+    assert asyncio.run(go()) == before + 1  # only the one that replaced the first
+    assert len(chatgpt._LIVE_PIDS) == before
+
+
+def test_a_message_with_a_strange_id_does_not_end_the_connection():
+    async def twice(p):
+        client = await p._client()
+        for strange in ({"id": ["x"], "result": {}}, {"method": "x", "params": {"threadId": ["a"]}}):
+            await client.t.from_codex.put(strange)
+        return await lines(p)
+
+    out, _, _, sent = run([ASKED, *message("press tab"), usage()], consume=twice)
+    assert out == ["press tab\n"]
+    assert sum(m.get("method") == "initialize" for m in sent) == 1
