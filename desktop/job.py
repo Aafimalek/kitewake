@@ -91,7 +91,8 @@ class Job(QThread):
             self.event.emit("error", {"message": error_text(exc)})
             log.error("%s failed: %s", self.kind, error_text(exc))  # error_text is already redacted and cut
         finally:
-            log.info("%s %s", self.kind, self.result)
+            reason = self.engine.reason if self.result == "Failed" else ""
+            log.info("%s %s%s", self.kind, self.result, f" ({reason})" if reason else "")
 
     async def work(self, *, keep_chatgpt=False):
         self.task = asyncio.current_task()

@@ -148,6 +148,42 @@ def test_the_panel_hears_when_the_worker_asks_to_allow_the_task(monkeypatch, acc
     assert asyncio.run(check()) is asks
 
 
+def test_the_worker_gets_the_folders_windows_needs_and_no_secret(monkeypatch):
+    """Without SystemDrive, Windows made a folder named "%SystemDrive%" beside Kitewake.exe."""
+    started = AsyncMock(side_effect=OSError("no worker"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", started)
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
+    with pytest.raises(OSError, match="no worker"):
+        asyncio.run(Desktop(Request("scroll down", "ollama:fixture"), lambda *_: None).run())
+    env = {k.upper(): v for k, v in started.call_args.kwargs["env"].items()}
+    assert {"SYSTEMDRIVE", "PROGRAMDATA", "SYSTEMROOT"} <= env.keys() and "OPENAI_API_KEY" not in env
+
+
+@pytest.mark.parametrize(
+    ("code", "logged"),
+    [
+        ("max_turns", "drive task Failed (max_turns: Stopped after 6 turns)"),
+        ("instant", "drive task Failed (instant)"),  # its message quotes the request
+        ("a_new_code", "drive task Failed (a_new_code)"),
+    ],
+)
+def test_the_log_says_why_a_task_failed(monkeypatch, code, logged):
+    """A task that the brain ended was logged as Failed and nothing else."""
+    from job import Job
+
+    job, lines = Job(Request("scroll down", "ollama:fixture", mode="drive")), []
+
+    async def run():
+        event = {"type": "error", "data": {"code": code, "message": "Stopped after 6 turns"}}
+        await job.engine.send(json.dumps(event))
+        return "Failed"
+
+    monkeypatch.setattr(job.engine, "run", run)
+    monkeypatch.setattr("job.log.info", lambda text, *args: lines.append(text % args))
+    job.run()
+    assert lines == [logged]
+
+
 def test_the_spoken_click_uses_the_release_point_on_the_selected_display(monkeypatch):
     from types import SimpleNamespace
 

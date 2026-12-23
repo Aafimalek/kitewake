@@ -310,6 +310,14 @@ _ENV_KEEP = {
 }
 
 
+# Folders, no secrets. Codex reads the machine's settings under ProgramData; without SystemDrive Windows cannot name
+# that folder and makes one called "%SystemDrive%" where the process runs.
+_WINDOWS_KEEP = {
+    *("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PROGRAMDATA"),
+    *("USERPROFILE", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA"),
+}
+
+
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
     """A trimmed environment for Codex. PATH holds only trusted folders: where
     `codex` was found, where it really lives (an npm install runs
@@ -322,13 +330,7 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
         system = ctypes.create_unicode_buffer(32768)
         if not ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system)):
             raise OSError("Windows system directory unavailable")
-        out.update(
-            {
-                k: v
-                for k, v in env.items()
-                if k.upper() in {"SYSTEMROOT", "USERPROFILE", "TEMP", "TMP", "WINDIR", "LOCALAPPDATA", "APPDATA"}
-            }
-        )
+        out.update({k: v for k, v in env.items() if k.upper() in _WINDOWS_KEEP})
         out["PATH"] = os.pathsep.join([os.path.dirname(codex), system.value])
         return out
     folders = [
