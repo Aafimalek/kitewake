@@ -1201,6 +1201,7 @@ class Panel(QWidget):
         tick()
         timer.start(1000)
         approved = box.exec() == QMessageBox.Yes
+        box.deleteLater()  # tick holds the box and its timer calls tick: an answered box would count on for ever
         step.waited = (time.monotonic() - since) * 1000
         if not approved:  # the action never ran, so it is no action of this task
             self.steps.pop(data["cmd_id"], None)

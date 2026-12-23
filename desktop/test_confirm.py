@@ -8,6 +8,7 @@ import pytest
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
+from shiboken6 import isValid
 
 ASK = {"confirm_id": "k1", "cmd_id": "c_1", "summary": "press enter (button Send)"}
 
@@ -98,6 +99,17 @@ def test_no_always_counts(app, panel, monkeypatch):
     assert ask(app, panel, lambda box, yes: QTest.mouseClick(box.button(QMessageBox.No), Qt.LeftButton))
     assert ask(app, panel, lambda box, yes: QTest.keyClick(box, Qt.Key_Return))  # Enter is No, the default
     assert panel.replies == [("k1", False), ("k1", False)]
+
+
+def test_an_answered_confirmation_is_gone_and_its_countdown_with_it(app, panel):
+    from PySide6.QtCore import QEvent
+
+    boxes = []
+    for _ in range(3):
+        ask(app, panel, lambda box, yes: boxes.append(box))
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    assert len(boxes) == 3
+    assert not any(isValid(box) for box in boxes)
 
 
 def test_yes_has_no_shortcut_letter(app, panel):
