@@ -1,7 +1,7 @@
 """Is there a newer Kitewake? The rules are a port of app/Sources/FreefallCore/UpdateCheck.swift.
 
-Nothing here runs on its own. The app asks only after the user clicked "Check for updates…" or turned the
-daily check on, and the daily check asks at most once a day. One GET to the public GitHub releases API with
+The app asks when the user clicks "Check for updates…", and by itself at most once a day unless the user
+turned that off in Personalize. One GET to the public GitHub releases API with
 two headers of our own: no key, no cookie, no body, nothing about this PC or its user.
 
 Kitewake only tells. A newer release opens its page in the browser, and the user runs the MSI: this preview
@@ -131,11 +131,11 @@ def look(current):
         return Answer(problem=UNREACHABLE)
 
 
-def due(opt_in, last, now):
-    """Whether the daily check may ask now. Off (the default): never. On: at most once a day.
+def due(on, last, now):
+    """Whether the daily check may ask now. Off: never. On (the default): at most once a day.
 
     A clock moved backwards counts as a day, so a check is never locked out until the clock catches up.
     """
-    if not opt_in:
+    if not on:
         return False
     return not last or now - last >= DAY or now < last

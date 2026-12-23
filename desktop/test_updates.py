@@ -137,16 +137,20 @@ def test_the_daily_check_waits_a_day_and_a_click_never_waits():
 # ------------------------------------------------------------------- the app
 
 
-def test_nothing_is_asked_of_github_until_the_check_is_turned_on(app, panel, github):
-    assert PREFS["updates"] is False
-    panel.check_updates(daily=True)
-    came_back(app, panel)
-    assert github.asked == 0
-
-    settings(app, panel, lambda dialog: field(dialog, "Check GitHub for a newer Kitewake once a day").setChecked(True))
+def test_the_daily_check_is_on_until_personalize_turns_it_off(app, panel, github, monkeypatch):
+    answer_boxes(monkeypatch)
+    assert PREFS["updates"] is True
+    settings(app, panel, lambda dialog: None)  # saved without touching the box: no choice was made
+    assert not panel.prefs.stored("updates")
     panel.check_updates(daily=True)
     came_back(app, panel)
     assert github.asked == 1
+
+    settings(app, panel, lambda dialog: field(dialog, "Check GitHub for a newer Kitewake once a day").setChecked(False))
+    panel.prefs["update_checked"] = 0.0
+    panel.check_updates(daily=True)
+    came_back(app, panel)
+    assert github.asked == 1 and panel.prefs["updates"] is False
 
 
 def test_check_for_updates_in_the_tray_names_the_newer_version_and_opens_its_page(app, panel, github, monkeypatch):
@@ -213,8 +217,9 @@ def test_the_daily_check_names_a_newer_version_but_not_over_a_running_task(app, 
     assert NEWER in box.text()
 
 
-def test_a_launch_arms_the_daily_check_without_asking_anything(app, panel, github, monkeypatch):
+def test_an_off_saved_by_an_earlier_version_stays_off(app, panel, github, monkeypatch):
     answer_boxes(monkeypatch)
+    panel.prefs["updates"] = False
     panel.prefs["onboarding"] = "done"
     panel.launch(show=False)
 

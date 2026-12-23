@@ -189,6 +189,38 @@ def test_a_takeover_while_the_model_plans_replans_that_turn_without_spending_it(
     asyncio.run(run())
 
 
+def test_resume_does_not_wait_for_the_reply_the_takeover_made_useless(monkeypatch):
+    """The panel said Resuming until the old request had answered, up to its 90 s, and none of that answer was used."""
+    ended = []
+
+    class Planner(FakeProvider):
+        async def stream(self, messages, **kw):
+            self.calls.append({"messages": messages})
+            if len(self.calls) == 1:
+                try:
+                    await asyncio.sleep(60)  # a reasoning model, long before its first line
+                finally:
+                    ended.append(len(self.calls))
+            yield 'done "ok"\n'
+
+    planner = planner_for(monkeypatch, Planner())
+
+    async def run():
+        async with client(capabilities=["pause"]) as (ws, s):
+            await send(ws, "input.text.append", text="click the square")
+            async with asyncio.timeout(3):
+                while not planner.calls:
+                    await asyncio.sleep(0.01)
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[])
+            await until(ws, "computer.label.updated", label="Paused")
+            await quiet(ws, 0.1)
+            assert ended == [1]
+            await resume(ws, s)
+            await finish(ws)
+
+    asyncio.run(run())
+
+
 def test_a_takeover_while_done_is_judged_pauses_instead_of_ending_the_task(monkeypatch):
     judging, verdict = asyncio.Event(), asyncio.Event()
 

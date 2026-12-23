@@ -65,6 +65,37 @@ def test_a_failed_background_load_is_retried_when_speech_arrives(monkeypatch):
     assert attempts == [SPEC, SPEC]
 
 
+def broken(spec):
+    raise KeyError("<|startoftranscript|>")  # what onnx-asr says of a vocabulary full of zeros
+
+
+def test_a_damaged_model_is_offered_for_download_again(files, monkeypatch):
+    """It has the right size, so it looked ready for good, with an error at every request and no download button."""
+    monkeypatch.setattr(local_speech, "python_supported", lambda: True)
+    monkeypatch.setattr(local_speech, "runtime_available", lambda: True)
+    monkeypatch.setattr(local_speech, "Model", broken)
+    monkeypatch.setattr(local_speech, "_model", None)
+    folder = local_speech.install(SPEC, http=web(files))
+    (folder / "a.onnx").write_bytes(bytes(5000))
+    assert local_speech.installed(SPEC)
+    with pytest.raises(local_speech.LocalSpeechError, match="damaged. Download it again"):
+        local_speech._run(SPEC, b"sample")
+    assert not local_speech.installed(SPEC) and (folder / "vocab.txt").is_file()
+    seen = []
+    local_speech.install(SPEC, http=web(files, seen))
+    assert local_speech.installed(SPEC) and len(seen) == 1  # only the damaged file
+
+
+def test_a_good_model_that_cannot_load_is_kept(files, monkeypatch):
+    monkeypatch.setattr(local_speech, "problem", lambda spec: None)
+    monkeypatch.setattr(local_speech, "Model", broken)
+    monkeypatch.setattr(local_speech, "_model", None)
+    local_speech.install(SPEC, http=web(files))
+    with pytest.raises(KeyError):
+        local_speech._run(SPEC, b"sample")
+    assert local_speech.installed(SPEC)
+
+
 @pytest.fixture
 def files(monkeypatch, tmp_path):
     data = {"a.onnx": b"a" * 5000, "vocab.txt": b"b" * 10}
@@ -115,6 +146,16 @@ def test_overlapping_speech_installs_keep_each_download_intact(files):
     assert folder == second_folder
     assert all((folder / name).read_bytes() == data for name, data in files.items())
     assert not list(folder.glob("*.part"))
+
+
+def test_what_a_killed_download_left_is_removed_by_the_next_one(files):
+    folder = local_speech.model_dir(SPEC)
+    folder.mkdir(parents=True)
+    left = folder / "a.onnx.k3x9.part"
+    left.write_bytes(b"a" * 4000)
+    os.utime(left, (0, 0))
+    local_speech.install(SPEC, http=web(files))
+    assert sorted(p.name for p in folder.iterdir()) == ["a.onnx", "vocab.txt"]
 
 
 def test_a_wrong_or_failed_download_never_looks_installed(files):

@@ -172,6 +172,31 @@ pub fn paint_order(windows: &[(isize, WindowInfo)], binding: TargetBinding) -> V
         .collect()
 }
 
+/// One picture per window of `wanted`, in its order. A menu, a tooltip or a
+/// dropdown can close between the list and its capture, or before its first
+/// picture comes: it is left out (its place stays black), not an error that
+/// ends the task. `ours` says whether a window still shows and belongs to the
+/// target. It is asked again after the read, because a Store frame can be
+/// handed to another app meanwhile: those pixels are dropped, never
+/// composited. A window that still shows and cannot be read is an error.
+pub fn read_each<T, P: Copy>(
+    wanted: &[(isize, P)],
+    ours: &dyn Fn(isize) -> bool,
+    mut read: impl FnMut(isize) -> Result<T, String>,
+) -> Result<Vec<(T, P)>, String> {
+    let mut out = Vec::new();
+    for &(hwnd, place) in wanted {
+        if !ours(hwnd) {
+            continue;
+        }
+        let picture = read(hwnd);
+        if ours(hwnd) {
+            out.push((picture?, place));
+        }
+    }
+    Ok(out)
+}
+
 /// The first non-null window of `candidates` (focus, caret, active), else
 /// `fallback` (the target's topmost window). Background keys go there.
 pub fn first_window(candidates: &[isize], fallback: isize) -> isize {
@@ -346,6 +371,35 @@ fn considered(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_menu_that_closes_while_it_is_captured_is_left_out_of_the_frame() {
+        use std::cell::RefCell;
+        // The app's window 1, a menu 2 that closes before its first picture,
+        // and a tooltip 3 that is gone before its turn.
+        let open = RefCell::new(vec![1, 2]);
+        let ours = |h: isize| open.borrow().contains(&h);
+        let wanted = [(1, "app"), (2, "menu"), (3, "tooltip")];
+        let read = |h: isize| {
+            assert_ne!(h, 3, "closed: never captured");
+            if h == 2 {
+                open.borrow_mut().retain(|w| *w != 2);
+                return Err("capture: Windows.Graphics.Capture sent no frame".to_string());
+            }
+            Ok(h)
+        };
+        assert_eq!(read_each(&wanted, &ours, read), Ok(vec![(1, "app")]));
+        // Handed to another app during the read: its pixels are dropped.
+        open.borrow_mut().push(2);
+        let handed_over = |h: isize| {
+            open.borrow_mut().retain(|w| *w != h);
+            Ok(h)
+        };
+        assert_eq!(read_each(&[(2, "")], &ours, handed_over), Ok(vec![]));
+        // One that still shows and cannot be read: no frame.
+        let failed = read_each(&[(1, "app")], &ours, |_| Err::<(), _>("capture: map".to_string()));
+        assert_eq!(failed, Err("capture: map".to_string()));
+    }
+
     use super::*;
 
     fn raw(hwnd: isize, pid: u32, bounds: [i32; 4]) -> RawWindow {

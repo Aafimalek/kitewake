@@ -120,7 +120,7 @@ async def _replay(brain, routine: Routine) -> RunResult | None:
         if error:
             # The ordinary dispatcher waits for a newer frame on stale_target.
             # Only explicit, unposted refusals can hand off to the planner.
-            if error == "stale_target" or recoverable(error, session.mode):
+            if error == "stale_target" or recoverable(error, session.mode, cmd.verb):
                 return None
             return RunResult("stopped", "routine action failed")
         if index < len(routine.steps) and not brain.cfg.dry_run:

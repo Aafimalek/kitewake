@@ -41,7 +41,7 @@ from ..tasks import TaskStore
 from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
-from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
+from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted, stop_reason
 from . import routines
 
 HEADER = struct.Struct(">BdI")
@@ -1415,7 +1415,7 @@ class Session:
                         else "stopped"
                     )
                 )
-                why = self.INSTANT_ERRORS.get(why.split(":")[0], why)
+                why = self.INSTANT_ERRORS.get(why.split(":")[0]) or stop_reason(why, self.target_app) or why
                 await self.emit("error", code="instant", message=f"“{t.title[:80]}” did not run: {why}"[:300])
             else:
                 status = "done"
@@ -1691,6 +1691,8 @@ class Session:
         if "pause" not in self.capabilities or b is None:
             return False
         if not self.paused:
+            if self.budget is not None and self.budget.expired():
+                return False  # the time limit is ending the task right now
             if not b.pause():
                 return False  # no planner turn loop (a routine replay): a takeover still stops it
             if self.budget is not None and (when := self.budget.when()) is not None:

@@ -4,7 +4,7 @@ Kitewake is a Windows tray app for desktop tasks. Type or dictate a request, cho
 
 Kitewake is an independent fork of [Freefall](https://github.com/walidboulanouar/freefall). Thanks to [walidboulanouar](https://github.com/walidboulanouar) and the Freefall contributors for the original project. The [Freefall 0.3.0 source](https://github.com/walidboulanouar/freefall/tree/8fc22dd0255aebf05d1aa777dd2920ebdcdd472a) provides the planner, safety checks, and native Windows client. Kitewake adds the desktop interface, offline Windows dictation, and a separate installer. See the [credits](CREDITS.md) and [MIT license](LICENSE).
 
-**Preview 0.9.5 · Windows x64.** Tested on Windows 11. Targets Windows 10 22H2 and Windows 11 on Intel and AMD laptops and desktops. Windows on ARM, 32-bit Windows, remote sessions and Windows Server are unverified. Use an interactive, non-elevated desktop with a working graphics driver.
+**Preview 0.9.6 · Windows x64.** Tested on Windows 11. Targets Windows 10 22H2 and Windows 11 on Intel and AMD laptops and desktops. Windows on ARM, 32-bit Windows, remote sessions and Windows Server are unverified. Use an interactive, non-elevated desktop with a working graphics driver.
 
 <img src="desktop/preview.png" width="420" alt="Kitewake showing the offline demo and Built on Freefall button">
 
@@ -16,8 +16,8 @@ Download the `Kitewake-Windows-x64` artifact from the **Windows desktop** workfl
 
 Choose one package. Both include Python, Qt, the native worker, and the speech helper.
 
-- **Installer**. Open `Kitewake-0.9.5-x64.msi` and launch **Kitewake** from Start. Windows installs it under `%LOCALAPPDATA%\Kitewake` for your account.
-- **Portable**. Extract all of `Kitewake-0.9.5-x64.zip` and run `Kitewake\Kitewake.exe`. Keep `_internal` beside the executable.
+- **Installer**. Open `Kitewake-0.9.6-x64.msi` and launch **Kitewake** from Start. Windows installs it under `%LOCALAPPDATA%\Kitewake` for your account.
+- **Portable**. Extract all of `Kitewake-0.9.6-x64.zip` and run `Kitewake\Kitewake.exe`. Keep `_internal` beside the executable.
 
 If you installed this fork's **Freefall Desktop** MSI, quit the old app before you run the Kitewake installer. The MSI upgrades that installation and preserves your settings, saved keys, and library. The upstream Freefall command-line client has a separate installer and remains unchanged.
 
@@ -76,7 +76,7 @@ The local decision engine can handle direct commands without a planner. Memory l
 - To use your ChatGPT plan, sign in to Codex from the Microsoft Store. In **Settings > Models**, choose `chatgpt:default` under **Planner**. Under **ChatGPT model**, leave **Codex default** selected or pick a model that accepts screenshots. Codex supplies the list for your account. If your plan refuses a model, choose another or return to the default. **Speed** starts on **Balanced**; **Fast** uses a faster model that may need more tries on hard tasks, **Fastest** also uses more of your ChatGPT plan, and a ChatGPT model you pick yourself is always kept.
 - **Setup** lets you repeat the first steps. **Copy diagnostic report** puts versions, settings, the planner name and recent log lines on the clipboard. Kitewake keeps a rotating, redacted log in `%LOCALAPPDATA%\Kitewake\logs`.
 - **Guide** can mark the screen with circles, arrows, boxes, steps, freehand strokes, labels and answer cards. Use **Clear ink** or the tray menu to dismiss marks. **Copy reply** copies the last spoken or written answer, and **Insert reply** types it into the field you were in, as one line through the safety checks in the current mode (Dry-run only plans it). Insert asks no model. Picture copy commands in acting modes require separate confirmation.
-- **Personalize** selects the light, dark or system theme, records the global shortcuts, enables optional saved history and unlocks Drive. Push to talk (hold) is off until you enable it. **Open Kitewake** (Ctrl + Alt + Space by default) brings the panel forward from any app, except during Drive, and **Also stop with** adds a stop shortcut to Esc twice. Select **Change** and press the keys. Kitewake refuses Esc and shortcuts Windows already uses, such as Alt + Tab or Ctrl + C. The installed or portable app can also open in the tray when you sign in to Windows. It can also check GitHub for a newer Kitewake once a day; that is off until you turn it on, and nothing is sent before then. In the panel use Ctrl+L to focus the prompt, Ctrl+H for history, Ctrl+comma for Settings and Ctrl+Shift+X to stop.
+- **Personalize** selects the light, dark or system theme, records the global shortcuts, enables optional saved history and unlocks Drive. Push to talk (hold) is off until you enable it. **Open Kitewake** (Ctrl + Alt + Space by default) brings the panel forward from any app, except during Drive, and **Also stop with** adds a stop shortcut to Esc twice. Select **Change** and press the keys. Kitewake refuses Esc and shortcuts Windows already uses, such as Alt + Tab or Ctrl + C. The installed or portable app can also open in the tray when you sign in to Windows. Once a day it checks GitHub for a newer Kitewake. The request says nothing about you, your PC or your tasks, and nothing is downloaded or installed. Clear the box to turn it off. An off setting saved by an earlier version stays off. In the panel use Ctrl+L to focus the prompt, Ctrl+H for history, Ctrl+comma for Settings and Ctrl+Shift+X to stop.
 - **Safety > Task access** controls the “Allow this task?” prompt. **Ask every time** is the default. **Open commands only** skips it for direct Open requests with the local decision engine. **All tasks** allows the selected mode to run and share the chosen display or app and saved notes with your providers without a prompt. Live voice always asks. Select **Save** to apply a change.
 - **Safety** sets pointer speed, takeover sensitivity and the confirmation timeout. **Careful** glides the pointer to each target. Drive uses Windows UI Automation to recognize a focused text field. **Ask before sending, deleting, paying or entering a password** is on by default. If you turn it off, Kitewake can perform those actions without asking again. You still approve shortcuts that quit an app or close a window or tab. Move the mouse or press a key to take over: the task pauses, the kite turns amber, and **Resume** on the companion or in the panel hands it back. A task paused for 10 minutes stops. Press Esc twice to stop.
 - The tray icon shows an orange dot while a task runs or the microphone is open, and its menu opens Settings or checks for updates.
@@ -106,7 +106,7 @@ Use PowerShell 7, 64-bit CPython 3.13, Rust MSVC, Visual Studio C++ Build Tools 
 py -3.13 -m venv .venv
 .venv\Scripts\python -m pip install -r desktop\requirements.txt -e ".[voice,dev,local-stt]"
 .\desktop\build.ps1
-.\dist\0.9.5\Kitewake\Kitewake.exe
+.\dist\0.9.6\Kitewake\Kitewake.exe
 ```
 
 Use `.\desktop\build.ps1 -PortableOnly` to skip WiX. The script runs the frozen demo before packaging. See [Contributing](CONTRIBUTING.md) for the faster development loop, test matrix and review rules. [MIT license](LICENSE) © Freefall contributors. The build ships dependency notices and dynamically linked Qt libraries.

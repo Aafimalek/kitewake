@@ -125,6 +125,7 @@ class Panel(QWidget):
         self.dictation = Dictation()
         self.listening = None  # push to talk while a task runs: a recording of an update for it, beside self.job
         self.listening_shortcut = False
+        self.recordings = []  # every such recording until its thread ends, which can be after its task's
         self.tip = ""  # advice for a hidden panel, said with the next task's result
         self.chatgpt = False  # Codex signed in with ChatGPT, once pick_first_model has asked
         self.wizard = None  # the first-run window, while it is open: no task starts meanwhile
@@ -535,7 +536,7 @@ class Panel(QWidget):
         """What a launch shows: the first-run window until it is done, else the panel. show=False: the tray only."""
         first_run = self.onboarding_due()  # before pick_first_model, which saves a planner
         self.pick_first_model()
-        # The daily check. It asks nothing while Personalize keeps it off, so the timer can always run.
+        # The daily check. It asks nothing when Personalize turned it off, so the timer can always run.
         self.daily = QTimer(self)
         self.daily.timeout.connect(lambda: self.check_updates(daily=True))
         self.daily.start(3600_000)
@@ -552,10 +553,9 @@ class Panel(QWidget):
             self.configure()
 
     def check_updates(self, daily=False):
-        """Check for updates… in the tray menu, and the opt-in daily check.
+        """Check for updates… in the tray menu, and the daily check.
 
-        Kitewake asks GitHub nothing before one of these two: the daily check is off until Personalize turns
-        it on, and then asks at most once a day.
+        The daily check asks GitHub at most once a day, and nothing once Personalize turned it off.
         """
         now = time.time()
         if self.checking or (daily and not updates.due(self.prefs["updates"], self.prefs["update_checked"], now)):
@@ -801,19 +801,21 @@ class Panel(QWidget):
 
     def listen_for_update(self, shortcut):
         """Push to talk while a task runs: record an update for it, beside the task's own job."""
-        task = self.job
         job = self.listening = Job(
             Request("Speech", language=self.prefs["language"], microphone=self.prefs["microphone"]), self.speech
         )
         self.listening_shortcut = shortcut
-        job.event.connect(lambda kind, data: self.heard_update(task, kind, data))
-        job.finished.connect(lambda: self.update_recorded(job))
+        job.update_for = self.job
+        self.recordings.append(job)
+        # Methods, never lambdas: PySide 6.12 keeps a job for ever once a signal of its own went to a lambda.
+        job.event.connect(self.heard_update)
+        job.finished.connect(self.update_recorded)
         job.start()
 
-    def heard_update(self, task, kind, data):
+    def heard_update(self, kind, data):
         """What the update's recording says. With "Submit dictation" on, its transcript goes to the task at once;
         otherwise it waits in the ask box for Send. It never starts a task of its own."""
-        if self.job is not task:
+        if self.job is not self.sender().update_for:
             return  # the task ended first: complete() said so
         if kind == "transcript":
             if not (self.prefs["autorun"] and self.steer(data)):
@@ -824,7 +826,9 @@ class Panel(QWidget):
         elif kind in ("notice", "advice"):
             self.append(data)
 
-    def update_recorded(self, job):
+    def update_recorded(self):
+        job = self.sender()
+        self.recordings.remove(job)
         if self.listening is job:
             self.listening = None
         job.deleteLater()
@@ -1201,6 +1205,7 @@ class Panel(QWidget):
         tick()
         timer.start(1000)
         approved = box.exec() == QMessageBox.Yes
+        box.deleteLater()  # tick holds the box and its timer calls tick: an answered box would count on for ever
         step.waited = (time.monotonic() - since) * 1000
         if not approved:  # the action never ran, so it is no action of this task
             self.steps.pop(data["cmd_id"], None)

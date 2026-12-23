@@ -56,7 +56,7 @@ from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import __version__
 from ..commands import CHANGES_NOTHING, POINTER, Command, LineParser
-from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import ConnectionLost, Delta, Frame, Message, ProviderError, ServiceStopped, StreamTiming, ToolSpec
 
 MAX_LINES_PER_REPLY = 24
 MAX_LINE_CHARS = 2000
@@ -129,6 +129,14 @@ INSTALL_HINT = (
     "Freefall could not find a trusted Codex CLI. Install it yourself (see developers.openai.com/codex), "
     "run `codex login`, or set codex_bin / FREEFALL_CODEX_BIN to its absolute path."
 )
+# Codex 0.179 sends no sign of life while it waits for the model. It takes a connection that died without a word
+# for a slow answer for 5 minutes, and without a network it tries again after 5, 10, 20, 40 and 60 s for as long as the
+# turn runs. In 200 recorded turns at low effort the first line came after 2 s, and after 5.7 s at most.
+# More effort thinks longer in silence, so there only the turn's own limit ends the wait.
+SILENCE_S = 30.0
+QUICK_EFFORTS = ("none", "minimal", "low")
+NO_NETWORK = re.compile(r"waiting for network|connection failed", re.I)  # in an error Codex tries again after
+ROUTING_FAILED = re.compile(r"workspace routing discovery (?:failed|timed out)", re.I)  # account/read, offline
 # thread/start answers in 25-185 ms; a thread started ahead that is not answered by then is not waited for.
 SPARE_WAIT_S = 2.0
 MAX_SPARES = 2  # the planner's next step, and the done check (brain/done_check.py)
@@ -310,6 +318,14 @@ _ENV_KEEP = {
 }
 
 
+# Folders, no secrets. Codex reads the machine's settings under ProgramData; without SystemDrive Windows cannot name
+# that folder and makes one called "%SystemDrive%" where the process runs.
+_WINDOWS_KEEP = {
+    *("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PROGRAMDATA"),
+    *("USERPROFILE", "TEMP", "TMP", "LOCALAPPDATA", "APPDATA"),
+}
+
+
 def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None = None) -> dict[str, str]:
     """A trimmed environment for Codex. PATH holds only trusted folders: where
     `codex` was found, where it really lives (an npm install runs
@@ -322,13 +338,7 @@ def child_env(codex: str, env: dict[str, str] | None = None, home: Path | None =
         system = ctypes.create_unicode_buffer(32768)
         if not ctypes.windll.kernel32.GetSystemDirectoryW(system, len(system)):
             raise OSError("Windows system directory unavailable")
-        out.update(
-            {
-                k: v
-                for k, v in env.items()
-                if k.upper() in {"SYSTEMROOT", "USERPROFILE", "TEMP", "TMP", "WINDIR", "LOCALAPPDATA", "APPDATA"}
-            }
-        )
+        out.update({k: v for k, v in env.items() if k.upper() in _WINDOWS_KEEP})
         out["PATH"] = os.pathsep.join([os.path.dirname(codex), system.value])
         return out
     folders = [
@@ -466,6 +476,8 @@ def launch_argv(codex: str, run: Callable[..., Any] = _run, catalog: Path | None
     this Codex cannot be locked down (fail closed). catalog: where to keep the
     model list without tools (write_catalog)."""
     features = available_features(codex, run)
+    if not features:  # it did not run: "update Codex" would be the wrong advice
+        raise ProviderError("the Codex CLI did not start or did not answer in time. Try again in a minute.")
     missing = [f for f in REQUIRED_DISABLED if f not in features]
     if missing:
         raise ProviderError(
@@ -529,7 +541,7 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
 
 
 # ---------------------------------------------------------------------- transport
-class CodexStopped(ProviderError):
+class CodexStopped(ServiceStopped):
     """The Codex CLI ended while an answer was due."""
 
 
@@ -673,7 +685,13 @@ class CodexClient:
             timeout=30,
         )
         await self.t.send({"method": "initialized"})
-        acct = await self.request("account/read", {}, timeout=30)
+        try:
+            acct = await self.request("account/read", {}, timeout=30)
+        except ProviderError as exc:
+            if ROUTING_FAILED.search(str(exc)):
+                lost = "Codex could not reach its service to read your account"
+                raise ProviderError(lost) from ConnectionLost(str(exc))
+            raise
         self.account = acct.get("account") if isinstance(acct, dict) else None
 
     async def _read_loop(self) -> None:
@@ -681,12 +699,14 @@ class CodexClient:
             while (msg := await self.t.recv()) is not None:
                 if "method" in msg:
                     tid = (msg.get("params") or {}).get("threadId") if isinstance(msg.get("params"), dict) else None
-                    q = self._threads.get(tid) if tid else None
+                    q = self._threads.get(tid) if isinstance(tid, str) else None
                     if q is not None:
                         q.put_nowait(msg)
                     elif "id" in msg:  # a server request for no thread we run: refuse it
                         await self._refuse(msg)
-                elif "id" in msg:
+                elif isinstance(
+                    msg.get("id"), int
+                ):  # as we sent it; a list would end this loop, and the client with it
                     fut = self._pending.pop(msg["id"], None)
                     if fut and not fut.done():
                         fut.set_result(msg)
@@ -749,11 +769,14 @@ class CodexClient:
     def unsubscribe(self, thread_id: str) -> None:
         self._threads.pop(thread_id, None)
 
-    async def close(self) -> None:
-        self.closed = True
+    def drop_spares(self) -> None:
         for task in self.spares.values():
             task.cancel()
         self.spares.clear()
+
+    async def close(self) -> None:
+        self.closed = True
+        self.drop_spares()
         await self.t.close()
         if self._reader:
             self._reader.cancel()
@@ -830,6 +853,10 @@ async def shared_client(
         client = _CLIENTS.get(key)
         if client is not None and not client.closed and client.loop is loop:
             return client
+        if client is not None and client.loop is loop:
+            # It died. Its process may still run, and a process id left in _LIVE_PIDS can be another program's
+            # by the time _kill_leftovers() ends it.
+            await client.close()
         client = await _start_client(argv, cwd, transport_factory)
         _CLIENTS[key] = client
         return client
@@ -898,6 +925,30 @@ async def close_all() -> None:
 # ------------------------------------------------------------------------ provider
 class TurnFailed(ProviderError):
     """Codex or its connection failed during a turn (not a step Freefall refused)."""
+
+
+# Codex's words for a failure that passes by itself. It has tried several times by then, but on one connection.
+CUT_OFF = re.compile(
+    r"stream (?:disconnected|closed|error|reset)|error sending request|connection (?:lost|reset|closed|failed|refused)"
+    r"|(?:request|operation) timed out",
+    re.I,
+)
+BUSY = re.compile(
+    r"overloaded|high demand|at capacity|try again (?:later|in a)|internal server error|\b50[0234]\b", re.I
+)
+
+
+def turn_failed(prefix: str, err: Any, model: str, *, by_speed: bool) -> TurnFailed:
+    """The turn's error, marked for one more try (base.blip_delay) when it passes by itself. A plan's limit does not."""
+    failed = TurnFailed(codex_error(prefix, err, model, by_speed=by_speed))
+    raw = str(err.get("message") if isinstance(err, dict) else "")
+    if re.search(r"usage limit|quota|billing", raw, re.I):
+        return failed
+    if CUT_OFF.search(raw):
+        failed.__cause__ = ConnectionLost(str(failed))
+    elif BUSY.search(raw):
+        failed.__cause__ = ServiceStopped(str(failed))
+    return failed
 
 
 def as_json(text: str) -> str:
@@ -1096,12 +1147,15 @@ class ChatGPTProvider:
         argv: list[str] | None = None,
         transport_factory: Callable[[list[str], str | None], Transport] | None = None,
         turn_timeout_s: float = 90.0,
+        silence_s: float = SILENCE_S,
+        find: Callable[[], str | None] | None = None,
     ):
         if speed not in SPEEDS:
             raise ProviderError(f"unknown codex_speed {speed!r}; use one of {', '.join(SPEEDS)}")
         self.model = "" if model in ("", "default") else model
         self.name = f"chatgpt:{self.model or 'default'}"
         self.codex_bin = codex_bin
+        self._find = find  # looks for Codex again when codex_bin is gone
         self.workdir = workdir
         self.effort = effort
         self.speed = speed
@@ -1115,9 +1169,16 @@ class ChatGPTProvider:
         self._launch_lock = asyncio.Lock()
         self._factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
+        self.silence_s = silence_s if effort in QUICK_EFFORTS else turn_timeout_s
         self.timing = StreamTiming()
 
+    def _moved(self) -> bool:
+        """The Store updated Codex during this task: its folder is named after the version."""
+        return bool(self._find and self.codex_bin) and not os.path.isfile(self.codex_bin)
+
     def _launch(self) -> list[str]:
+        if self._moved():
+            self.codex_bin, self._argv = self._find(), None
         if self._argv is None:
             if not self.codex_bin:
                 raise ProviderError(ownership_issue() or INSTALL_HINT)
@@ -1128,7 +1189,8 @@ class ChatGPTProvider:
     async def _client(self, *, shared: bool = True) -> CodexClient:
         # The first turn can arrive while warm() is checking the local installation.
         async with self._launch_lock:
-            argv = await asyncio.to_thread(self._launch) if self._argv is None else self._argv
+            known = self._argv is not None and not self._moved()
+            argv = self._argv if known else await asyncio.to_thread(self._launch)
         if self.workdir:
             Path(self.workdir).mkdir(mode=0o700, parents=True, exist_ok=True)
         connect = shared_client if shared else _start_client
@@ -1321,7 +1383,7 @@ class ChatGPTProvider:
         thread_id = spare or await self._start_thread(client, thread_params, speed_model)
         queue = client.subscribe(thread_id)
         turn_id = ""
-        finished = ended = False
+        finished = ended = offline = False
         reply = ReplyLines(self.cut_claims)
         try:
             turn_params: dict[str, Any] = {"threadId": thread_id, "input": items}
@@ -1346,21 +1408,26 @@ class ChatGPTProvider:
             # wait_for: on Python 3.11, wait_for drops a cancel that lands as
             # the message arrives, and the brain then waits forever for a
             # turn it cancelled (an early done during the Codex turn).
-            deadline = asyncio.get_running_loop().time() + self.turn_timeout_s
+            now = asyncio.get_running_loop().time
+            deadline = now() + self.turn_timeout_s
+            waiting_since = now()  # for a sign that the model answers
             while True:
-                if deadline - asyncio.get_running_loop().time() <= 0:
+                if not offline:
+                    waiting_since = now()
+                until = min(deadline, waiting_since + self.silence_s)
+                if deadline - now() <= 0:
                     raise TimeoutError
-                async with asyncio.timeout_at(deadline):
+                async with asyncio.timeout_at(until):
                     msg = await queue.get()
                 if msg is None:
-                    raise TurnFailed(
-                        "the Codex CLI stopped mid-turn"
-                        + (f": {client.t.stderr_tail()}" if client.t.stderr_tail() else "")
-                    )
+                    stopped = "the Codex CLI stopped mid-turn"
+                    stopped += f": {client.t.stderr_tail()}" if client.t.stderr_tail() else ""
+                    raise TurnFailed(stopped) from CodexStopped(stopped)
                 method = msg.get("method")
                 params = msg.get("params") or {}
                 item = params.get("item") or {}
                 lines: list[Delta] = []
+                offline = False
                 if "id" in msg:  # a request from Codex: an approval or a tool, never allowed
                     await self._deny(client, msg)
                     raise ProviderError(
@@ -1396,19 +1463,23 @@ class ChatGPTProvider:
                     self._notice(f"Codex: {str(params['message'])[:300]}")  # it runs the turn without the tier
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
-                    raise TurnFailed(codex_error("Codex error", err, model, by_speed=by_speed))
+                    raise turn_failed("Codex error", err, model, by_speed=by_speed)
                 elif method == "error":
                     if reply.complete and not CUT_REPLY.search(str((params.get("error") or {}).get("message") or "")):
                         # The connection was lost after the model finished its message: nothing is missing.
                         lines, ended = reply.end(), True
                     else:
                         reply.restart()
+                        err = params.get("error") or {}
+                        if NO_NETWORK.search(f"{err.get('message')} {err.get('additionalDetails')}"):
+                            offline = True  # this says that nothing arrives
+                            self._notice("Codex has no connection and keeps trying. Check your internet connection.")
                 elif method == "turn/completed":
                     finished = ended = True
                     t = params.get("turn") or {}
                     if t.get("status") == "failed":
                         err = t.get("error") or {}
-                        raise TurnFailed(codex_error("Codex turn failed", err, model, by_speed=by_speed))
+                        raise turn_failed("Codex turn failed", err, model, by_speed=by_speed)
                     if t.get("status") == "completed":
                         lines = reply.end()
                 for line in lines:
@@ -1417,7 +1488,13 @@ class ChatGPTProvider:
                 if ended:
                     break
         except TimeoutError as exc:
-            raise TurnFailed(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
+            if until == deadline and not offline:
+                raise TurnFailed(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
+            # The threads started ahead may hold a connection that died with this one's.
+            client.drop_spares()
+            why = "had no connection" if offline else "sent nothing"
+            lost = f"Codex {why} for {now() - waiting_since:.0f} s"
+            raise TurnFailed(lost) from ConnectionLost(lost)
         finally:
             client.unsubscribe(thread_id)
             if turn_id and not finished and not client.closed:
@@ -1461,4 +1538,5 @@ def create(model: str, config: Any) -> ChatGPTProvider:
         workdir=str(data_dir / "chatgpt-workdir"),
         effort=getattr(config, "codex_effort", "low"),
         speed=getattr(config, "codex_speed", "balanced"),
+        find=lambda: find_codex(config),
     )

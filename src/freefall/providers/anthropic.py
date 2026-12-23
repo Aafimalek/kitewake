@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import AsyncIterator, Sequence
 
 from ._http import sse_json
-from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .base import OVERLOADED, Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
 
@@ -84,7 +84,8 @@ class AnthropicProvider:
                 if (ev.get("delta") or {}).get("stop_reason") == "max_tokens":
                     self.timing.truncated = True
             elif kind == "error":
-                raise ProviderError(f"Anthropic error: {ev.get('error', {}).get('type', 'unknown')}")
+                why = ev.get("error", {}).get("type", "unknown")
+                raise ProviderError(f"Anthropic error: {why}", status=OVERLOADED if why == "overloaded_error" else None)
             elif kind == "message_stop":
                 self.timing.mark_done()
                 return

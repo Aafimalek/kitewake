@@ -3,13 +3,17 @@
 import asyncio
 import concurrent.futures
 import contextlib
+import os
 import subprocess
 import threading
 import time
+import weakref
 
 from engine import MIC_FALLBACK, SPEECH, Config, Desktop, input_devices, keys, speech_path
 from logs import log
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QDeadlineTimer, QThread, Signal
+from shiboken6 import isValid
+from widgets import free_later
 
 from freefall.audio import local_speech
 from freefall.audio.sources import resample
@@ -30,16 +34,29 @@ PARAKEET_LANGUAGES = set("bg cs da de el en es et fi fr hr hu it lt lv mt nl pl 
 
 class Job(QThread):
     event = Signal(str, object)
+    deleteLater = free_later
     planner = None
     making_planner = threading.Lock()  # the panel's thread warms it while a job's thread may run a task
     idle_seconds = 90
     suggested_parakeet = False  # once per app session
+    made = weakref.WeakSet()  # every job, so shutdown finds the ones that still run
+    leaving_ms = 4000  # how long those get to end: Windows kills an app that takes 5 s to leave at sign-out
 
     @classmethod
     def shutdown(cls):
+        """The app ends. Quit has stopped the task by then, but a Windows sign-out or an installer that closes
+        Kitewake has not, and Qt crashes the process when it frees a thread that still runs."""
+        running = [job for job in cls.made if isValid(job) and job.isRunning()]
+        for job in running:
+            job.stop()
+        deadline = QDeadlineTimer(cls.leaving_ms)
+        stuck = [job for job in running if not job.wait(deadline)]
         if cls.planner:
             cls.planner.close()
             cls.planner = None
+        if stuck:
+            log.error("Left while the %s did not end", stuck[0].kind)
+            os._exit(1)  # the worker and Codex end with this process: their input closes
 
     @classmethod
     def chatgpt_planner(cls):
@@ -62,6 +79,7 @@ class Job(QThread):
 
     def __init__(self, req, speech=None, clock=time.monotonic):
         super().__init__()
+        self.made.add(self)
         self.engine = Desktop(req, self.event.emit)
         self.speech = speech
         self.clock = clock
@@ -88,10 +106,16 @@ class Job(QThread):
             return  # Stop cancelled the task: the result stays "Stopped"
         except Exception as exc:
             self.result = "Failed"
-            self.event.emit("error", {"message": error_text(exc)})
-            log.error("%s failed: %s", self.kind, error_text(exc))  # error_text is already redacted and cut
+            text = error_text(exc)  # already redacted and cut
+            # What Kitewake raises itself is written for the user. The class is for the log.
+            words = (
+                text.removeprefix(f"{type(exc).__name__}: ") if isinstance(exc, (RuntimeError, ValueError)) else text
+            )
+            self.event.emit("error", {"message": words})
+            log.error("%s failed: %s", self.kind, text)
         finally:
-            log.info("%s %s", self.kind, self.result)
+            reason = self.engine.reason if self.result == "Failed" else ""
+            log.info("%s %s%s", self.kind, self.result, f" ({reason})" if reason else "")
 
     async def work(self, *, keep_chatgpt=False):
         self.task = asyncio.current_task()

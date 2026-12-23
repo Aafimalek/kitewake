@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import struct
+import sys
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -148,6 +149,58 @@ def test_the_panel_hears_when_the_worker_asks_to_allow_the_task(monkeypatch, acc
     assert asyncio.run(check()) is asks
 
 
+def test_the_worker_gets_the_folders_windows_needs_and_no_secret(monkeypatch):
+    """Without SystemDrive, Windows made a folder named "%SystemDrive%" beside Kitewake.exe."""
+    started = AsyncMock(side_effect=OSError("no worker"))
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", started)
+    monkeypatch.setenv("OPENAI_API_KEY", "fake")
+    with pytest.raises(OSError, match="no worker"):
+        asyncio.run(Desktop(Request("scroll down", "ollama:fixture"), lambda *_: None).run())
+    env = {k.upper(): v for k, v in started.call_args.kwargs["env"].items()}
+    assert {"SYSTEMDRIVE", "PROGRAMDATA", "SYSTEMROOT"} <= env.keys() and "OPENAI_API_KEY" not in env
+
+
+@pytest.mark.parametrize(
+    ("code", "logged"),
+    [
+        ("max_turns", "drive task Failed (max_turns: Stopped after 6 turns)"),
+        ("instant", "drive task Failed (instant)"),  # its message quotes the request
+        ("a_new_code", "drive task Failed (a_new_code)"),
+    ],
+)
+def test_the_log_says_why_a_task_failed(monkeypatch, code, logged):
+    """A task that the brain ended was logged as Failed and nothing else."""
+    from job import Job
+
+    job, lines = Job(Request("scroll down", "ollama:fixture", mode="drive")), []
+
+    async def run():
+        event = {"type": "error", "data": {"code": code, "message": "Stopped after 6 turns"}}
+        await job.engine.send(json.dumps(event))
+        return "Failed"
+
+    monkeypatch.setattr(job.engine, "run", run)
+    monkeypatch.setattr("job.log.info", lambda text, *args: lines.append(text % args))
+    job.run()
+    assert lines == [logged]
+
+
+@pytest.mark.parametrize(
+    ("error", "shown"),
+    [(RuntimeError("Permission declined."), "Permission declined."), (OSError("disk full"), "OSError: disk full")],
+)
+def test_the_user_reads_kitewakes_own_errors_without_a_class_name(monkeypatch, error, shown):
+    from job import Job
+
+    job, seen, logged = Job(Request("scroll down", "ollama:fixture", mode="drive")), [], []
+    job.event.connect(lambda kind, data: seen.append((kind, data["message"])))
+    monkeypatch.setattr(job.engine, "run", AsyncMock(side_effect=error))
+    monkeypatch.setattr("job.log.error", lambda text, *args: logged.append(text % args))
+    job.run()
+    assert seen == [("error", shown)]
+    assert logged == [f"drive task failed: {type(error).__name__}: {error}"]
+
+
 def test_the_spoken_click_uses_the_release_point_on_the_selected_display(monkeypatch):
     from types import SimpleNamespace
 
@@ -217,6 +270,63 @@ def test_no_silent_approval():
         assert events == [("confirm.request", {"confirm_id": "abc"})]
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(("code", "crashed"), [(0xC0000005, True), (0, False)])
+def test_a_worker_that_dies_without_a_word_fails_the_task(monkeypatch, code, crashed):
+    """Killed, or crashed. Before, the task ended as Stopped, as if the user had stopped it, and gave no reason."""
+    from job import Job
+
+    spawn = asyncio.create_subprocess_exec
+
+    async def dies(*args, **kwargs):
+        return await spawn(sys.executable, "-c", f"import os; os._exit({code} - (1 << 32) * ({code} >> 31))", **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", dies)
+    job = Job(Request("scroll down", "ollama:fixture"))
+    errors = []
+    job.event.connect(lambda kind, data: errors.append(data["message"]) if kind == "error" else None)
+    job.run()
+    assert job.result == ("Failed" if crashed else "Stopped")
+    assert [("worker process ended" in error, "0xc0000005" in error) for error in errors] == [(True, True)] * crashed
+
+
+LEAVE = """
+import asyncio, sys
+from engine import Desktop, Request
+from job import Job
+from PySide6.QtCore import QCoreApplication, QTimer
+
+async def connect(self):
+    try:
+        await asyncio.sleep(60)
+    finally:
+        {ending}
+        print("worker closed", flush=True)
+
+Desktop.connect = connect
+app = QCoreApplication([])
+app.aboutToQuit.connect(Job.shutdown)
+job = Job(Request("scroll down", "ollama:fixture"))
+Job.leaving_ms = {leaving}
+job.started.connect(lambda: QTimer.singleShot(50, app.quit))
+job.start()
+sys.exit(app.exec())
+"""
+
+
+@pytest.mark.parametrize(
+    ("ending", "leaving", "code", "said"),
+    [("await asyncio.sleep(0.1)", 30_000, 0, "worker closed"), ("await asyncio.sleep(60)", 50, 1, "")],
+)
+def test_signing_out_during_a_task_ends_it_instead_of_crashing(ending, leaving, code, said):
+    """Windows ends the app without Quit, so nothing stopped the task. Its process must not abort (0xC0000409)."""
+    import subprocess
+
+    script = LEAVE.format(ending=ending, leaving=leaving)
+    env = os.environ | {"PYTHONPATH": os.pathsep.join(sys.path)}
+    done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout.strip()) == (code, said), done.stderr
 
 
 @pytest.mark.skipif(not worker_path().exists(), reason="build the Rust worker first")

@@ -223,6 +223,11 @@ async def packet(stream):
     return raw if tag == b"B" else raw.decode()
 
 
+# The errors whose message the log may have (logs.py): the brain writes these without the request, a typed text or a
+# name from the screen. Of any other error the log gets only the code.
+NAMED_FAILURES = {"error", "max_turns", "timeout", "stuck", "unverified", "missing_key", "agent_acting", "acting_lock"}
+
+
 class Desktop:
     def __init__(self, request, notify):
         self.req = request
@@ -230,6 +235,7 @@ class Desktop:
         self.finished = asyncio.Event()
         self.result = "Stopped"
         self.failed = False
+        self.reason = ""  # why, for the log
         self.region = None
         self.closing = False
         self.playback = None
@@ -253,6 +259,8 @@ class Desktop:
             return
         if kind == "error":
             self.failed = True  # the brain then reports the failed task as stopped
+            code = data.get("code", "")
+            self.reason = f"{code}: {data['message']}" if code in NAMED_FAILURES else code
         if kind == "task.updated" and not self.req.live and data["origin"] == "user":
             if data["state"] in ("done", "stopped"):
                 self.result = "Failed" if self.failed and data["state"] == "stopped" else data["state"].capitalize()
@@ -473,7 +481,9 @@ class Desktop:
         env = {
             k: v
             for k, v in os.environ.items()
-            if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"}
+            # Without SystemDrive, Windows made a folder named "%SystemDrive%" beside Kitewake.exe.
+            if k.upper()
+            in {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PROGRAMDATA", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"}
         }
         local_open = intent is not None and intent.kind == "open" and r.decision == "local"
         if not r.live and (r.task_access == ALLOW_ALL or (r.task_access == ALLOW_OPEN and local_open)):
@@ -530,6 +540,12 @@ class Desktop:
                     reason = (await p.stderr.read()).decode(errors="replace").strip()
                     if reason:
                         raise RuntimeError(reason[:400]) from None
+                    # Esc twice ends the worker with code 0. One that crashed or was killed says nothing itself.
+                    if not self.finished.is_set() and (code := await p.wait()):
+                        raise RuntimeError(
+                            f"Kitewake's worker process ended in the middle of the task (code {code:#x}). "
+                            "Look at the app before you run it again: a part of the task may be done."
+                        ) from None
             if self.job and self.finished.is_set() and not self.job.cancelled():
                 await self.job
             return self.result

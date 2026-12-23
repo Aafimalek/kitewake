@@ -32,7 +32,7 @@ CHANGES = {
     "voice": ("Reply voice", VOICES[1]),
     "voice_rate": ("Reply speed", "Fast"),
     "autorun": ("Submit dictation as soon as I release the shortcut", True),
-    "updates": ("Check GitHub for a newer Kitewake once a day", True),
+    "updates": ("Check GitHub for a newer Kitewake once a day", False),
     "speed": ("Speed", "Careful"),
     "confirmations": ("Ask before sending, deleting, paying or entering a password", False),
     "pointer": ("Pointer tolerance", "Assistive"),

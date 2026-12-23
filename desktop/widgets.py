@@ -12,9 +12,10 @@ from pathlib import Path
 import win32api
 import win32gui
 import win32process
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton
+from shiboken6 import delete, isValid
 
 STYLE = """
 QWidget {font: 10.5pt 'Segoe UI'; color:#191b23; background:#ffffff}
@@ -167,10 +168,17 @@ def button(text, fn, name="flat"):
     return w
 
 
+def free_later(self):
+    """deleteLater for a class that declares a Signal of its own. After Qt's deleteLater, PySide 6.12 never lets go
+    of such an object: each Job kept its session, its last screenshots and its event loop until Kitewake quit."""
+    QTimer.singleShot(0, lambda: delete(self) if isValid(self) else None)
+
+
 class Background(QObject):
     """Runs fn on a Python thread, then then(result) on the GUI thread. Nothing runs once owner is deleted."""
 
     answered = Signal(object)
+    deleteLater = free_later
 
     def __init__(self, fn, then, owner):
         super().__init__(owner)
@@ -184,8 +192,10 @@ class Background(QObject):
             self.answered.emit(result)
 
     def deliver(self, result):
-        self.deleteLater()
-        self.then(result)
+        try:
+            self.then(result)  # may open a dialog and wait in it, so this object is freed only after it
+        finally:
+            self.deleteLater()
 
 
 def apps():
@@ -217,12 +227,25 @@ def apps():
 class Display(QComboBox):
     def __init__(self):
         super().__init__()
+        self.chosen = None  # the last display selected here, and whether it was the primary one
         self.refresh()
-        QApplication.instance().screenAdded.connect(self.refresh)
-        QApplication.instance().screenRemoved.connect(self.refresh)
+        app = QApplication.instance()
+        app.screenAdded.connect(self.added)
+        app.screenRemoved.connect(self.refresh)
+        app.primaryScreenChanged.connect(self.refresh)
+        for screen in app.screens():
+            screen.geometryChanged.connect(self.refresh)
+
+    def added(self, screen):
+        screen.geometryChanged.connect(self.refresh)
+        self.refresh()
 
     def refresh(self):
-        selected = self.currentData()
+        """List the displays as they are now. The primary one stays selected when it changes its size or place. Any
+        other display that is gone, asleep or unplugged, leaves nothing selected, never a display the user did not
+        choose, and is selected again when it is back."""
+        if self.currentIndex() >= 0:
+            self.chosen = self.currentData(), self.currentIndex() == 0
         self.clear()
         screens = [win32api.GetMonitorInfo(m[0]) for m in win32api.EnumDisplayMonitors()]
         screens.sort(key=lambda m: (not m["Flags"] & 1, m["Monitor"][:2]))
@@ -230,8 +253,10 @@ class Display(QComboBox):
             x, y, right, bottom = m["Monitor"]
             label = "Primary" if m["Flags"] & 1 else f"Display {index}"
             self.addItem(f"{label}  ·  {right - x} × {bottom - y}", f"{x},{y},{right - x},{bottom - y}")
-        if selected is not None:
-            self.setCurrentIndex(self.findData(selected))
+        if self.chosen is not None:
+            place, primary = self.chosen
+            found = self.findData(place)
+            self.setCurrentIndex(0 if found < 0 and primary else found)
 
     def showPopup(self):
         self.refresh()

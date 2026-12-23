@@ -25,7 +25,7 @@ PREFS = {
     "voice": "",
     "voice_rate": "Normal",
     "autorun": False,
-    "updates": False,
+    "updates": True,
     "speed": "Normal",
     "pointer": "Standard",
     "countdown": 59,
