@@ -940,9 +940,12 @@ class Brain:
 
     def _not_run(self, cmd: Command) -> None:
         """A line that did not run (refused, skipped, denied or failed) was
-        planned at stream time as if it would: drop the focus it planned."""
+        planned at stream time as if it would: drop the focus and the pointer
+        position it planned."""
         if moves_focus(cmd):
             self._focus = None
+        if cmd.verb in ("move", "click", "double", "drag", "scroll"):
+            self._pointer_at = None  # `hold mouse` then asks for a move first, and is not judged by the wrong spot
 
     def _refuse(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
         self._not_run(cmd)
@@ -1672,7 +1675,6 @@ class Brain:
             self.feedback.append(
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
-            timing.extra["explained"] = True  # nothing asked the user or reached the client: the planner may go on
         else:
             verdict = await self._finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action

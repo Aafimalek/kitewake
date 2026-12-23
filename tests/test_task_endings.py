@@ -165,11 +165,6 @@ def test_a_refusal_the_planner_can_work_around_does_not_end_the_task(monkeypatch
     assert "did not run" in seen.told[1]
 
 
-def test_a_hold_without_a_start_point_is_explained_and_the_task_goes_on(monkeypatch):
-    seen = to_the_end(monkeypatch, ["hold mouse\n", "move 4 6\n", 'done "ok"\n'], mode="drive")
-    assert seen.result.status == "done" and "move the pointer to the start point first" in seen.told[1]
-
-
 def test_refusals_are_the_clients_own_words():
     clients = Path(__file__).parents[1] / "clients"
     source = "".join(
@@ -245,3 +240,11 @@ def test_a_hold_the_client_refused_does_not_make_later_lines_chords(monkeypatch,
         return seen.confirms
 
     assert confirms("hold ctrl") == confirms("wait 10")
+
+
+# ------------------------------------------------------------------ where the pointer is after skipped lines
+def test_a_move_that_never_ran_is_not_where_a_button_goes_down(monkeypatch):
+    """The gate judged the press by the element at 100 90 while the pointer was somewhere else."""
+    script = ["press alt+x\nmove 100 90\n", "hold mouse\n", 'done "ok"\n']
+    seen = to_the_end(monkeypatch, script, errors=[("press alt+x", NEEDS_DRIVE)])
+    assert seen.lines == ["press alt+x"] and "needs a move or click first" in seen.messages[0]

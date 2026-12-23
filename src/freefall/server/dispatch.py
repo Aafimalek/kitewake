@@ -669,8 +669,6 @@ class SessionBrain(Brain):
             if error in ("stale_target", "no_frame_mapping"):
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no new picture of the screen came. Check that the app is still open")
-            elif timing.extra.get("explained") and self._recoveries < MAX_RECOVERIES:
-                self._recoveries += 1  # refused here, before the client, and the planner was told why
             elif (hint := recoverable(error, s.mode, cmd.verb)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
