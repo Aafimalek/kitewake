@@ -21,7 +21,8 @@ What Freefall does and does not do here:
   is disabled for this process (the list must be read in full, and the running
   app-server must then report no MCP server on, or the provider stops), the sandbox is read-only, approvals are never
   granted, threads are ephemeral (not saved) and the working directory is an
-  empty folder. Freefall gives the model no tool.
+  empty folder. Freefall gives the model no tool, and starts Codex so that it
+  adds none of its own (`QUIET`, `write_catalog`).
 - The model writes its command lines as its message. Each finished line is
   yielded as Codex streams it (`ReplyLines`), so the first action starts while
   the rest is written, and goes through the same LineParser, safety gate and
@@ -47,6 +48,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -91,6 +93,27 @@ DISABLE_FEATURES = (
     "skill_mcp_dependency_install",
     "request_permissions_tool",
 )
+# What Codex 0.179 and later add to every request, features off or not: tools to start and message other agents, a
+# "primary agent in a team" role, a guide to the user's skills, and the folder and shell in use. A model that is told
+# it has no tools and then gets them sometimes calls one, and each call is one more request before the first command.
+QUIET = (
+    "agents.enabled=false",
+    "skills.include_instructions=false",
+    "include_environment_context=false",
+    "include_permissions_instructions=false",
+    "tools.experimental_request_user_input.enabled=false",
+)
+# The rest of Codex's own tools (`exec`, `wait`, `tool_search`, `apply_patch`) come with the model: its row in Codex's
+# model list asks for them, and no setting takes them away. So Codex gets its own list back without these.
+CATALOG_KEY = "model_catalog_json"
+NO_TOOLS = {
+    "tool_mode": "direct",
+    "multi_agent_version": None,
+    "experimental_supported_tools": [],
+    "apply_patch_tool_type": None,
+    "supports_search_tool": False,
+}
+CATALOG_TIMEOUT_S = 5.0  # 0.1 s when Codex's own copy is fresh; it downloads the list when it is not
 # Fail closed: refuse to run a Codex that cannot turn these off.
 REQUIRED_DISABLED = ("shell_tool",)
 # Thread items a Freefall turn may contain. Anything else means Codex used a
@@ -329,7 +352,8 @@ def _run(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess | 
         return subprocess.run(
             argv,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             stdin=subprocess.DEVNULL,
             env=child_env(argv[0]),
@@ -388,9 +412,52 @@ def mcp_server_names(codex: str, run: Callable[..., Any] = _run, flags: Sequence
     return names
 
 
-def launch_argv(codex: str, run: Callable[..., Any] = _run) -> list[str]:
+def write_catalog(codex: str, path: Path, run: Callable[..., Any] = _run) -> bool:
+    """Write Codex's own model list to `path`, with the tools each model brings
+    taken out. False when this Codex cannot print the list (older versions) or
+    the file cannot be written: Codex then runs with its own list, as before.
+    The list comes from Codex at every launch, so a new model is not missed."""
+    r = run([codex, "debug", "models"], timeout=CATALOG_TIMEOUT_S)
+    try:
+        catalog = json.loads(r.stdout) if r is not None and r.returncode == 0 else None
+        models = catalog["models"]
+        if not models:
+            return False
+        for row in models:
+            row.update({k: v for k, v in NO_TOOLS.items() if k in row})
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    fresh = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fresh.write_text(json.dumps(catalog), encoding="utf-8")
+        fresh.replace(path)  # whole or not at all: another app-server may be reading it
+    except OSError:
+        fresh.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def quiet_flags(catalog: str = "") -> list[str]:
+    settings = [*QUIET, *([f"{CATALOG_KEY}={json.dumps(catalog)}"] if catalog else [])]
+    return [x for setting in settings for x in ("-c", setting)]
+
+
+def without_quiet(argv: Sequence[str]) -> list[str]:
+    """The same command line without quiet_flags(). The lockdown stays."""
+    out: list[str] = []
+    for a in argv:
+        if a in QUIET or a.startswith(f"{CATALOG_KEY}="):
+            out.pop()  # its -c
+        else:
+            out.append(a)
+    return out
+
+
+def launch_argv(codex: str, run: Callable[..., Any] = _run, catalog: Path | None = None) -> list[str]:
     """The locked-down `codex app-server` command line. Raises ProviderError when
-    this Codex cannot be locked down (fail closed)."""
+    this Codex cannot be locked down (fail closed). catalog: where to keep the
+    model list without tools (write_catalog)."""
     features = available_features(codex, run)
     missing = [f for f in REQUIRED_DISABLED if f not in features]
     if missing:
@@ -403,6 +470,7 @@ def launch_argv(codex: str, run: Callable[..., Any] = _run) -> list[str]:
     if names is None:
         raise ProviderError(MCP_LIST_FAILED)
     argv = [codex, "app-server", *flags, "-c", 'web_search="disabled"']
+    argv += quiet_flags(str(catalog) if catalog is not None and write_catalog(codex, catalog, run) else "")
     for name in names:  # every server, also those already off: the override is what we can prove
         if not _BARE_KEY.match(name):
             raise ProviderError(
@@ -454,6 +522,10 @@ async def verify_no_mcp(client: "CodexClient", disabled: set[str]) -> None:
 
 
 # ---------------------------------------------------------------------- transport
+class CodexStopped(ProviderError):
+    """The Codex CLI ended while an answer was due."""
+
+
 class Transport:
     """One JSON-RPC peer: newline-delimited JSON objects."""
 
@@ -520,12 +592,12 @@ class ProcessTransport(Transport):
 
     async def send(self, msg: dict) -> None:
         if not self.proc or not self.proc.stdin or self.proc.stdin.is_closing():
-            raise ProviderError("the Codex CLI is not running")
+            raise CodexStopped("the Codex CLI is not running")
         self.proc.stdin.write((json.dumps(msg, separators=(",", ":")) + "\n").encode())
         try:
             await self.proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
-            raise ProviderError("the Codex CLI closed its input") from exc
+            raise CodexStopped("the Codex CLI closed its input") from exc
 
     async def recv(self) -> dict | None:
         assert self.proc and self.proc.stdout
@@ -615,9 +687,7 @@ class CodexClient:
             pass
         finally:
             self.closed = True
-            gone = ProviderError(
-                "the Codex CLI stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else "")
-            )
+            gone = CodexStopped("the Codex CLI stopped" + (f": {self.t.stderr_tail()}" if self.t.stderr_tail() else ""))
             for fut in self._pending.values():
                 if not fut.done():
                     fut.set_exception(gone)
@@ -631,7 +701,7 @@ class CodexClient:
     async def request(self, method: str, params: dict, timeout: float = 60, *, speed_model: str = "") -> Any:
         """speed_model: the model the speed setting chose for this request, named in the error if Codex refuses it."""
         if self.closed:
-            raise ProviderError("the Codex CLI is not running")
+            raise CodexStopped("the Codex CLI is not running")
         self._next += 1
         rid = self._next
         fut = asyncio.get_running_loop().create_future()
@@ -741,6 +811,20 @@ async def shared_client(
 
 
 async def _start_client(
+    argv: list[str], cwd: str | None, transport_factory: Callable[[list[str], str | None], Transport] | None
+) -> CodexClient:
+    """A signed-in app-server. A Codex that does not know quiet_flags() stops
+    at once: then it runs without them, slower but as locked down."""
+    try:
+        return await _connect_client(argv, cwd, transport_factory)
+    except CodexStopped:
+        loud = without_quiet(argv)
+        if loud == argv:
+            raise
+    return await _connect_client(loud, cwd, transport_factory)
+
+
+async def _connect_client(
     argv: list[str], cwd: str | None, transport_factory: Callable[[list[str], str | None], Transport] | None
 ) -> CodexClient:
     transport = (transport_factory or ProcessTransport)(argv, cwd)
@@ -1012,7 +1096,8 @@ class ChatGPTProvider:
         if self._argv is None:
             if not self.codex_bin:
                 raise ProviderError(ownership_issue() or INSTALL_HINT)
-            self._argv = launch_argv(self.codex_bin)
+            catalog = Path(self.workdir).with_name("chatgpt-models.json") if self.workdir else None
+            self._argv = launch_argv(self.codex_bin, catalog=catalog)
         return self._argv
 
     async def _client(self, *, shared: bool = True) -> CodexClient:

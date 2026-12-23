@@ -27,6 +27,7 @@ from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
     CHANGES_NOTHING,
+    ELEMENT_VERBS,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MAX_STROKE_POINTS,
@@ -39,6 +40,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    element_role,
     parse_line,
     quote,
 )
@@ -268,6 +270,9 @@ def types_or_presses_keys(cmd: Command) -> bool:
     if cmd.verb in ("hold", "release"):
         return cmd.args.get("key") != "mouse"
     return cmd.verb in ("type", "el_type", "press")
+
+
+SENDS = re.compile(r"\b(?:return|enter)\b", re.I)  # a key line that submits what was typed
 
 
 class RunState(Enum):
@@ -623,6 +628,12 @@ class Brain:
         # right after an action: a video, a ticker, an animated ad.
         self._changing_areas: list[list[int]] = []
         self._repeat_blocked: list[str] = []  # display lines for the stuck result
+        self._ran: list[str] = []  # what the last turn that acted did, in words (prompt.ALREADY_RAN)
+        self._turn_ran = False  # this turn: an action line ran without an error
+        # Same text, same button: what this turn and the earlier turns of the run submitted (_submits).
+        self._turn_texts: list[str] = []
+        self._turn_sent: set[tuple] = set()
+        self._sent: set[tuple] = set()
 
     # ------------------------------------------------------------------ utils
     def _log(self, type_: str, **fields) -> None:
@@ -729,6 +740,7 @@ class Brain:
         if not text or self.state is RunState.IDLE or self._closed:
             return False
         self.updates.append(text)
+        self._sent.clear()  # "add it once more" is theirs to ask
         self._refused_streak = 0  # the user's words may change what the planner writes
         self._updated.set()
         self._log("steer", updates=len(self.updates), state=self.state.value)
@@ -1561,7 +1573,22 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
-        if cmd.verb in MUTATING and self._repeats(cmd):
+        again, submits = "", None
+        if cmd.verb in MUTATING:
+            submits = self._submits(cmd)
+            if self._repeats(cmd):
+                again = "the same action already ran in the last two turns"
+            elif submits in self._sent and not self.cfg.dry_run:
+                again = "the same text was already sent with it in an earlier turn"
+                self._sent.discard(submits)  # once: written again after a look, it runs
+                self._refused_turn = True  # a done after it is about a line that did not run
+                self.feedback.append(
+                    f"{self._in_words(cmd)} and the rest of that turn did not run: you typed the same text and did "
+                    "this in an earlier turn, so it could happen twice. Look for the result of the first time (a "
+                    "message, a new item). If it is there, reply with only done. If the screen shows that it "
+                    "failed, write the line again and it runs."
+                )
+        if again:
             self._not_run(cmd)
             if assessment is not None:
                 assessment.cancel()
@@ -1571,7 +1598,7 @@ class Brain:
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
             self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
-            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
+            self.confirmed.append(f"{cmd.as_written} (skipped: {again})")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
@@ -1715,6 +1742,7 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
+                self._note_ran(cmd, submits)
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
@@ -2004,6 +2032,7 @@ class Brain:
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
             done_in_reply=invite,
+            already_ran=None if self.cfg.dry_run else self._ran,
         )
         context = build_context(**parts)
         self._updates_shown, self._turn_built = len(parts["updates"]), True
@@ -2262,6 +2291,43 @@ class Brain:
         i = len(self._turn_actions)
         self._turn_actions.append(cmd.as_written)
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
+
+    def _submits(self, cmd: Command) -> tuple | None:
+        """The text typed so far this turn and the button, place or Return it
+        is sent with; None when nothing was typed or the line sends nothing.
+        An element goes by role and name: a new row in a list gives every
+        element after it another number."""
+        if not self._turn_texts:
+            return None
+        target: object = None
+        if cmd.verb == "el_press":
+            target = (element_role(cmd.args["element"]), element_name(cmd.args["element"]))
+        elif cmd.verb == "click":
+            target = (round(cmd.args["x"] / 8), round(cmd.args["y"] / 8))
+        elif cmd.verb == "press" and SENDS.search(cmd.as_written):
+            target = cmd.as_written
+        return None if target is None else (tuple(self._turn_texts), target)
+
+    def _in_words(self, cmd: Command) -> str:
+        """The line with the element's name in place of its number, which the next screen can give to another one."""
+        if cmd.verb not in ELEMENT_VERBS:
+            return cmd.as_written[:200]
+        el = cmd.args["element"]
+        what = f"{element_role(el)} {quote(element_name(el)[:80])}"
+        if cmd.verb == "el_type":
+            return f"type {quote(cmd.args['text'][:80])} in {what}"
+        return f"{'focus' if cmd.verb == 'el_focus' else 'press'} {what}"
+
+    def _note_ran(self, cmd: Command, submits: tuple | None) -> None:
+        """An action line ran without an error."""
+        if not self._turn_ran:
+            self._ran = []
+        self._turn_ran = True
+        self._ran.append(self._in_words(cmd))
+        if submits is not None:
+            self._turn_sent.add(submits)
+        if cmd.verb in ("type", "el_type") and cmd.args["text"].strip():
+            self._turn_texts.append(cmd.args["text"])
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
         """After a turn: update the repeat streak, warn on the first repeat.
@@ -2710,6 +2776,7 @@ class Brain:
 
     async def _run(self, task: str) -> RunResult:
         self.task = task
+        self._ran, self._sent, self._turn_sent = [], set(), set()  # another task may ask for the same again
         start = self.clock.now()
         if self.tasks.active() is None:
             if self.note_task_id is None:
@@ -2790,6 +2857,8 @@ class Brain:
             self._stroke_capped = False
             self._turn_verbs, self._turn_acts = set(), []
             self._turn_actions, self._repeat_blocked = [], []
+            self._sent |= self._turn_sent
+            self._turn_ran, self._turn_texts, self._turn_sent = False, [], set()
             changes0 = getattr(self.ring, "changes", None)
             self._model_failed = False
             self._turn_commands = 0

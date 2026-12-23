@@ -274,6 +274,15 @@ DONE_IN_REPLY = (
 )
 
 
+# After a turn that acted. A saved form is empty again, and the lines that saved it name elements by numbers this
+# screen may have given to others: gpt-6.1-terra read that as a form still to fill and saved the same contact 4 times.
+ALREADY_RAN = (
+    "Already done before this screenshot: {acts}. Look for the result of that first. When a message, a new item or a "
+    "changed value shows that it worked, never do it again (a form that is empty again was usually sent): do what is "
+    'still missing, or reply with only done "what shows it". Repeat it only when the screen shows that it failed.'
+)
+
+
 def _language_hint(language: str) -> str:
     if not language:
         return ""
@@ -381,6 +390,7 @@ def build_context(
     app_notes: tuple[str, list[str]] | None = None,
     updates: list[str] | None = None,
     done_in_reply: bool = False,
+    already_ran: list[str] | None = None,
 ) -> str:
     d = frame.display
     grid = space == "norm1000"
@@ -423,6 +433,8 @@ def build_context(
         lines.extend(elements)
     lines.append(f"Held modifiers: {held}")
     lines.append("Confirmed commands: " + ("; ".join(map(one_line, confirmed[-12:])) if confirmed else "none"))
+    if already_ran:
+        lines.append(ALREADY_RAN.format(acts="; ".join(map(one_line, already_ran[-8:]))))
     if feedback:
         lines.append("Feedback: " + " | ".join(map(one_line, feedback[-6:])))
     for h in hints or []:
