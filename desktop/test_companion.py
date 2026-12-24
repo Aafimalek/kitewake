@@ -386,6 +386,23 @@ def test_a_long_pill_near_the_right_edge_stays_on_screen(kite):
     assert kite.pill.geometry().right() < kite.tip.x()  # beside the kite, not over it
 
 
+def test_region_point_keeps_the_last_physical_pixel_on_its_screen(monkeypatch):
+    from companion import region_point
+
+    right = SimpleNamespace(geometry=lambda: QRect(0, 0, 960, 540), devicePixelRatio=lambda: 2)
+    left = SimpleNamespace(geometry=lambda: QRect(-1920, 0, 960, 540), devicePixelRatio=lambda: 2)
+    monkeypatch.setattr("companion.QApplication", SimpleNamespace(screens=lambda: [right, left]))
+
+    def at(x, y):
+        return region_point((-1920, 0, 3840, 1080, 3840, 1080), dict(x=x + 1920, y=y))
+
+    assert at(1918, 100) == at(1919, 100) == QPoint(959, 50)
+    assert at(100, 1079) == QPoint(50, 539)
+    assert at(-1, 100) == QPoint(-961, 50)
+    assert at(0, 100) == QPoint(0, 50)
+    assert at(1920, 100) is None and at(100, 1080) is None
+
+
 # Qt's desktop with a 100% screen (its taskbar at the bottom) and a 150% one to its right, whose tops line up. Qt's
 # logical points leave a gap under the smaller one.
 SCREENS = [

@@ -129,9 +129,10 @@ def region_point(region, target):
     x, y = left + target["x"] * width / fw, top + target["y"] * height / fh
     for screen in QApplication.screens():
         g, ratio = screen.geometry(), screen.devicePixelRatio()
-        point = QPoint(g.x() + round((x - g.x()) / ratio), g.y() + round((y - g.y()) / ratio))
-        if g.contains(point):
-            return point
+        # Choose the screen before rounding: its last pixel can round past the edge or onto a neighbour.
+        dx, dy = x - g.x(), y - g.y()
+        if 0 <= dx < g.width() * ratio and 0 <= dy < g.height() * ratio:
+            return QPoint(min(g.right(), g.x() + round(dx / ratio)), min(g.bottom(), g.y() + round(dy / ratio)))
     return None
 
 
