@@ -215,6 +215,27 @@ def test_a_point_types_its_label_beside_the_kite_then_fades(kite):
     assert not kite.bubble.isVisible() and kite.flight is not None and kite.flight.home
 
 
+@pytest.mark.parametrize("y", [2, 180, 395])
+def test_a_guide_label_that_fits_neither_side_stays_clear_of_the_target_and_pill(kite, monkeypatch, y):
+    label = "Select Continue to review your changes before saving"
+    bubble = kite.bubble
+    # Make the screen narrow enough for this font that the label fits only across the middle.
+    x = round(bubble.box_size(label).width()) - 40
+    room = QRect(0, 0, 2 * x, 400)
+    screen = SimpleNamespace(geometry=lambda: room, availableGeometry=lambda: room)
+    monkeypatch.setattr("companion.screen_near", lambda point: screen)
+    kite.configure(True, False, "Normal")
+    kite.begin(State.WORKING, stoppable=True)
+    kite.visit(QPoint(x, y), label)
+    until(kite, kite.flight.seconds + len(label) * TYPE + 0.1)
+    assert bubble.isVisible() and bubble.chars == len(label)
+    glow = bubble.GLOW
+    body = bubble.geometry().adjusted(glow, glow, -glow, -glow)
+    assert room.contains(body)
+    assert not body.intersects(QRect(x - 8, y - 8, 16, 16))
+    assert not body.intersects(kite.pill.geometry())
+
+
 def test_a_label_springs_up_from_half_size():
     from motion import pop
 

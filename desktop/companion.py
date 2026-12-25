@@ -731,9 +731,18 @@ class Companion:
         left = bool(screen and x + box.width() > screen.geometry().right())
         if left:
             x = round(self.tip.x()) - 8 - round(box.width())  # no room on the right: on the kite's left
-        top = self.pill_place().y() - 4 - round(box.height())  # just above the pill
+        pill_y = self.pill_place().y()
+        height = round(box.height())
+        top = pill_y - 4 - height  # just above the pill
         if screen:
-            top = max(top, screen.geometry().top())
+            room = screen.geometry()
+            if left and x < room.left() and box.width() <= room.width():
+                # Neither side fits. Centre above the point, or below the pill near the top edge.
+                x = room.left() + (room.width() - round(box.width())) // 2
+                top = min(top, round(self.tip.y()) - 12 - height)
+                if top < room.top():
+                    top = pill_y + self.pill.height() + 4
+            top = max(top, room.top())
         self.bubble.pose(chars, grow, opacity, left)
         self.bubble.move(x - Bubble.GLOW, top - Bubble.GLOW)
         self.bubble.show()
