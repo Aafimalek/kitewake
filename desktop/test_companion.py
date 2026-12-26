@@ -597,6 +597,37 @@ def test_a_drawing_that_cannot_be_painted_is_not_painted_again_until_one_ends(in
     paint_errors.clear()  # the failure this test caused
 
 
+@pytest.mark.parametrize("operation", ["expire", "replace", "erase", "erase_id"])
+def test_removed_drawings_leave_no_card_bounds(ink, monkeypatch, operation):
+    clock = Clock()
+    monkeypatch.setattr("ink.time", SimpleNamespace(monotonic=clock))
+    ink.draw(REGION, "label", dict(x=20, y=20, text="First", keep=True))
+    ink.draw(REGION, "label", dict(x=270, y=170, text="Last", id="temp"), ttl=1)
+    ink.resize(480, 300)
+    clock.t += 0.3
+    ink.grab()
+    first, old = ink.marks  # keep the old object alive so its id cannot be reused
+    survivor = ink.boxes[id(first)]
+    centre = ink.boxes[id(old)].center()
+    assert ink.mark_at(centre) is old
+
+    if operation == "expire":
+        clock.t += 1
+        ink.tick()
+    elif operation == "replace":
+        ink.draw(REGION, "label", dict(x=30, y=205, text="New", id="temp", keep=True))
+    elif operation == "erase":
+        ink.draw(REGION, "erase", dict(x=260, y=160, w=30, h=30))
+    else:
+        ink.draw(REGION, "erase", dict(id="temp"))
+
+    assert ink.boxes == {id(first): survivor}  # the next paint will add any new card
+    ink.grab()
+    assert set(ink.boxes) == {id(mark) for mark in ink.marks}
+    assert ink.mark_at(centre) is None and ink.mark_at(survivor.center()) is first
+    assert not ink.clock.isActive()
+
+
 def test_stationary_ink_waits_for_the_earliest_fade(ink, monkeypatch):
     from ink import FADE, INTRO
 

@@ -179,9 +179,16 @@ class Ink(QWidget):
             self.update()
         return None
 
+    def keep_marks(self, remaining):
+        """Drop removed cards before another drawing can reuse a mark's identity."""
+        if len(remaining) != len(self.marks) and self.boxes:
+            live = {id(mark) for mark in remaining}
+            self.boxes = {key: box for key, box in self.boxes.items() if key in live}
+        self.marks = remaining
+
     def tick(self):
         now = time.monotonic()
-        self.marks = [m for m in self.marks if m[-1] > now]
+        self.keep_marks([m for m in self.marks if m[-1] > now])
         if self.marks:
             self.update()
         else:
@@ -215,10 +222,10 @@ class Ink(QWidget):
             for m in self.marks:
                 if m[1].get("id") == key and shape not in PACED:
                     started = min(started, m[4])  # redrawn in place: it does not appear again
-            self.marks = [m for m in self.marks if m[1].get("id") != key]
+            self.keep_marks([m for m in self.marks if m[1].get("id") != key])
         if shape == "erase":
             if not params.get("id"):
-                self.marks = [m for m in self.marks if not m[2].intersects(rect)]
+                self.keep_marks([m for m in self.marks if not m[2].intersects(rect)])
             self.tick()
             return True
         if len(self.marks) >= 32:
